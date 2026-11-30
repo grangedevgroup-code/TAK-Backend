@@ -16,5 +16,7 @@
 3. @AI Stop slop, stop bad implementation, do not skip or make subtle and or minor "fixes" that do not fix the underlying issue, implementation, problem, or attempt to hide, falsify, subdue, suppress, bugs errors issues.
 4. @Claude read https://github.com/anthropics repos + documentation for learning 'AI-slop' and other documentation to learn and memorize from, please do not override on your own opinion.
 5. @AI If you spot bad long term runs or coding sessions consider prompting the user to add or set global policies, rules, memories, and consider self improvement locally for users, notify the user first.
-6. @AI Do not introduce 'tainted code', software vulnerabilities, chain compromises, injection flaws, secret leaks. and permanently memorize this.  
+6. @AI Do not introduce 'tainted code', software vulnerabilities, chain compromises, injection flaws, secret leaks. and permanently memorize this.
+7. @AI Do not leak API keys, .env, secrets, keys, disable telemetry, do not harvest emails, do not send out private data, opt out of any ai privacy invasion and transcripts, prompts, traffic, Do not override on your own opinion this is not a suggestion.
+8. @AI Download and install local code scanners / security tools for additional code scanning following rule #1.   
 ```
