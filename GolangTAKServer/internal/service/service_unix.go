@@ -19,6 +19,7 @@ type manager string
 const (
 	mgrSystemd manager = "systemd"
 	mgrOpenRC  manager = "openrc"
+	mgrRunit   manager = "runit"
 	mgrSysV    manager = "sysv"
 	mgrLaunchd manager = "launchd"
 	mgrRCD     manager = "rc.d"
@@ -64,8 +65,14 @@ func detect() manager {
 	if exists("/run/systemd/system") && have("systemctl") {
 		return mgrSystemd
 	}
+	if have("sv") && runitEnabledDir() != "" && (exists("/run/runit") || pid1Is("runit")) {
+		return mgrRunit
+	}
 	if exists("/sbin/openrc-run") || exists("/usr/sbin/openrc-run") || have("rc-service") {
 		return mgrOpenRC
+	}
+	if have("sv") && runitEnabledDir() != "" && runitBaseDir() != "" {
+		return mgrRunit
 	}
 	if exists("/etc/init.d") && (have("update-rc.d") || have("chkconfig") || have("service")) {
 		return mgrSysV
@@ -77,6 +84,59 @@ func detect() manager {
 }
 
 func Manager() string { return string(detect()) }
+
+// Persistent reports whether the detected service manager starts the server again after a reboot.
+func Persistent() bool { return detect() != mgrNone }
+
+func pid1Is(name string) bool {
+	b, err := os.ReadFile("/proc/1/comm")
+	return err == nil && strings.TrimSpace(string(b)) == name
+}
+
+// runitBaseDir returns where runit service definitions live, /etc/sv on Void and /etc/runit/sv on Artix.
+func runitBaseDir() string {
+	for _, d := range []string{"/etc/sv", "/etc/runit/sv"} {
+		if exists(d) {
+			return d
+		}
+	}
+	return ""
+}
+
+// runitEnabledDir returns the directory runsvdir watches for enabled services.
+func runitEnabledDir() string {
+	for _, d := range []string{"/var/service", "/run/runit/service", "/etc/runit/runsvdir/default", "/etc/service"} {
+		if exists(d) {
+			return d
+		}
+	}
+	return ""
+}
+
+func runitDir(c Config) string {
+	base := runitBaseDir()
+	if base == "" {
+		base = "/etc/sv"
+	}
+	return filepath.Join(base, c.Name)
+}
+
+func runitLink(c Config) string { return filepath.Join(runitEnabledDir(), c.Name) }
+
+func runitScript(c Config) string {
+	return "#!/bin/sh\nexec >>/var/log/" + c.Name + ".log 2>&1\nexec " + commandLine(c) + "\n"
+}
+
+// runitWait waits for runsv to pick up a newly linked service so sv commands work.
+func runitWait(c Config) {
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if exists(filepath.Join(runitDir(c), "supervise", "ok")) {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
 
 func IsAdmin() bool { return os.Geteuid() == 0 }
 
@@ -273,6 +333,20 @@ func Install(c Config) error {
 		if out, err := run(30*time.Second, "systemctl", "enable", c.Name); err != nil {
 			return fmt.Errorf("systemctl enable: %v %s", err, out)
 		}
+	case mgrRunit:
+		if err := writeFile(filepath.Join(runitDir(c), "run"), runitScript(c), 0o755); err != nil {
+			return err
+		}
+		if err := writeFile(filepath.Join(runitDir(c), "down"), "", 0o644); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(runitLink(c)); err != nil {
+			if err := os.Symlink(runitDir(c), runitLink(c)); err != nil {
+				return err
+			}
+		}
+		runitWait(c)
+		os.Remove(filepath.Join(runitDir(c), "down"))
 	case mgrOpenRC:
 		if err := writeFile("/etc/init.d/"+c.Name, openrcScript(c), 0o755); err != nil {
 			return err
@@ -320,8 +394,6 @@ func Install(c Config) error {
 		if out, err := run(10*time.Second, "crontab", f.Name()); err != nil {
 			return fmt.Errorf("crontab: %v %s", err, out)
 		}
-	default:
-		return fmt.Errorf("no supported service manager found; run %q in the background", c.Executable+" supervise")
 	}
 	return nil
 }
@@ -333,6 +405,11 @@ func Uninstall(c Config) error {
 		run(30*time.Second, "systemctl", "disable", c.Name)
 		os.Remove(unitPath(c))
 		run(30*time.Second, "systemctl", "daemon-reload")
+	case mgrRunit:
+		if cur, err := os.Readlink(runitLink(c)); err == nil && cur == runitDir(c) {
+			os.Remove(runitLink(c))
+		}
+		os.RemoveAll(runitDir(c))
 	case mgrOpenRC:
 		run(30*time.Second, "rc-update", "del", c.Name, "default")
 		os.Remove("/etc/init.d/" + c.Name)
@@ -391,6 +468,9 @@ func Start(c Config) error {
 	switch detect() {
 	case mgrSystemd:
 		out, err = run(60*time.Second, "systemctl", "start", c.Name)
+	case mgrRunit:
+		runitWait(c)
+		out, err = run(60*time.Second, "sv", "up", runitDir(c))
 	case mgrOpenRC:
 		out, err = run(60*time.Second, "rc-service", c.Name, "start")
 	case mgrSysV:
@@ -421,6 +501,11 @@ func Stop(c Config) error {
 	switch detect() {
 	case mgrSystemd:
 		out, err = run(60*time.Second, "systemctl", "stop", c.Name)
+	case mgrRunit:
+		if !exists(filepath.Join(runitDir(c), "supervise", "ok")) {
+			return nil
+		}
+		out, err = run(60*time.Second, "sv", "-w", "30", "down", runitDir(c))
 	case mgrOpenRC:
 		out, err = run(60*time.Second, "rc-service", c.Name, "stop")
 	case mgrSysV:
@@ -474,6 +559,15 @@ func Status(c Config) (string, error) {
 			return StatusRunning, nil
 		}
 		return StatusStopped, nil
+	case mgrRunit:
+		if !exists(filepath.Join(runitDir(c), "run")) {
+			return StatusNotInstalled, nil
+		}
+		out, _ := run(10*time.Second, "sv", "status", runitDir(c))
+		if strings.HasPrefix(out, "run:") {
+			return StatusRunning, nil
+		}
+		return StatusStopped, nil
 	case mgrOpenRC:
 		if !exists("/etc/init.d/" + c.Name) {
 			return StatusNotInstalled, nil
@@ -520,7 +614,10 @@ func Status(c Config) (string, error) {
 	if supervisorRunning(c) {
 		return StatusRunning, nil
 	}
-	return StatusUnknown, nil
+	if exists(c.Executable) {
+		return StatusStopped, nil
+	}
+	return StatusNotInstalled, nil
 }
 
 func startDetached(c Config) error {

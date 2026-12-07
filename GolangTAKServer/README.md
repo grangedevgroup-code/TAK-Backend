@@ -24,6 +24,8 @@ curl -fsSL https://raw.githubusercontent.com/grangedevgroup-code/TAK-Backend/mai
 wget -qO- https://raw.githubusercontent.com/grangedevgroup-code/TAK-Backend/main/GolangTAKServer/scripts/install.sh | sh
 ```
 
+The same command works on glibc and musl systems (Alpine, Void, Chimera) and on read-only (atomic) systems such as Fedora Silverblue, Bazzite and SteamOS. It registers the service with systemd, OpenRC, runit or SysV init, and opens the ports in ufw, firewalld, nftables or iptables, whichever is active. On a read-only system where `/usr/local` cannot be written, the program goes to `/var/opt/golangtakserver/bin`. In a container with no init system, it runs in the background and restarts itself if it stops, but does not start at boot.
+
 **FreeBSD**
 
 ```sh

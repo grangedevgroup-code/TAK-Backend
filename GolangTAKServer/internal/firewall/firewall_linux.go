@@ -154,10 +154,20 @@ func Open(rules []Rule) (string, error) {
 		}
 		used = append(used, bin)
 	}
+	method := ""
 	if len(used) > 0 {
-		return strings.Join(used, "+") + " (" + persistIptables() + ")", nil
+		method = strings.Join(used, "+") + " (" + persistIptables() + ")"
 	}
-	return "", nil
+	if found, err := nftOpen(rules); found {
+		if method != "" {
+			method += ", "
+		}
+		method += "nftables (GolangTAKServer re-applies them when it starts)"
+		if err != nil {
+			return method, err
+		}
+	}
+	return method, nil
 }
 
 func Close(rules []Rule) {
@@ -174,6 +184,9 @@ func Close(rules []Rule) {
 		run("firewall-cmd", "--reload")
 	}
 	deleteTagged(rules, comment)
+	if rs, ok := nftList(); ok {
+		nftDeleteTagged(rs, comment)
+	}
 }
 
 func CloseLegacy(rules []Rule) {
@@ -215,6 +228,7 @@ func Reapply(rules []Rule) {
 			}
 		}
 	}
+	nftOpen(rules)
 }
 
 func have(cmd string) bool {

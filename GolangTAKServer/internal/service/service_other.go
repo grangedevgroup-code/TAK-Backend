@@ -8,6 +8,9 @@ var errUnsupported = errors.New("services are not supported on this platform; ru
 
 func Manager() string { return "none" }
 
+// Persistent reports whether the service starts again after a reboot.
+func Persistent() bool { return false }
+
 func IsAdmin() bool { return true }
 
 func Interactive() bool { return true }

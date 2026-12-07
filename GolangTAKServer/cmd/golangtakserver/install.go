@@ -37,7 +37,7 @@ func installDir() string {
 		}
 		return filepath.Join(base, "GolangTAKServer")
 	}
-	return "/usr/local/bin"
+	return unixInstallDir()
 }
 
 func installPath() string {
@@ -369,6 +369,7 @@ func cmdInstall(a *args) error {
 		return fmt.Errorf("could not install the program to %s: %w", dest, err)
 	}
 	linkCommand(dest)
+	addAtomicPath(installDir())
 	if runtime.GOOS == "windows" {
 		if err := addToPath(installDir()); err != nil {
 			warn("could not add %s to PATH: %v", installDir(), err)
@@ -385,7 +386,11 @@ func cmdInstall(a *args) error {
 	}
 	secureDataDir(dir)
 
-	step("Registering the %s service (starts at boot, restarts automatically)", service.Manager())
+	if service.Persistent() {
+		step("Registering the %s service (starts at boot, restarts automatically)", service.Manager())
+	} else {
+		warn("No service manager found (common in containers); GolangTAKServer runs in the background and restarts itself if it stops, but does not start at boot")
+	}
 	if err := service.Install(svc); err != nil {
 		return fmt.Errorf("could not register the service: %w", err)
 	}
@@ -467,7 +472,11 @@ func cmdInstall(a *args) error {
 	printConnection(os.Stdout, cfg, user, pw, dir)
 	fmt.Printf("\n  iTAK quick connect (scan with iTAK, then sign in):\n\n")
 	printQR(os.Stdout, server.ITAKConnectString(cfg, cfg.Address, false))
-	fmt.Println("\n  It starts automatically at boot and restarts itself if it stops.")
+	if service.Persistent() {
+		fmt.Println("\n  It starts automatically at boot and restarts itself if it stops.")
+	} else {
+		fmt.Println("\n  It restarts itself if it stops. Run 'golangtakserver start' after a reboot, or run it with a process manager.")
+	}
 	fmt.Println("  Cloud servers: also allow the ports above in your provider's firewall or security group.")
 	fmt.Println("  Manage it with: golangtakserver status | golangtakserver user add NAME | golangtakserver qr NAME | golangtakserver logs -f")
 	return nil
@@ -520,6 +529,7 @@ func cmdUninstall(a *args) error {
 		removeFromPath(installDir())
 	}
 	removeProgram(installPath())
+	removeAtomicPath()
 	fmt.Println("\nGolangTAKServer has been removed.")
 	return nil
 }

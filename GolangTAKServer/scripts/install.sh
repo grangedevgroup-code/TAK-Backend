@@ -85,8 +85,23 @@ latest_tag() {
 	api="https://api.github.com/repos/$REPO/releases?per_page=50"
 	tmpjson="$WORK/releases.json"
 	if download "$api" "$tmpjson" 2>/dev/null; then
-		grep -o "\"tag_name\": *\"${TAG_PREFIX}[^\"]*\"" "$tmpjson" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'
+		tag="$(grep -o "\"tag_name\": *\"${TAG_PREFIX}[^\"]*\"" "$tmpjson" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')"
+		if [ -n "$tag" ]; then
+			echo "$tag"
+			return
+		fi
 	fi
+	# The API is rate limited, so fall back to the tag the latest release page redirects to.
+	page="https://github.com/$REPO/releases/latest"
+	loc=""
+	if have curl; then
+		loc="$(curl -fsSIL --retry 3 --connect-timeout 20 -o /dev/null -w '%{url_effective}' "$page" 2>/dev/null || true)"
+	elif have wget; then
+		loc="$(wget -S --spider -T 30 "$page" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tail -n 1 | tr -d '\r')"
+	fi
+	case "$loc" in
+		*/tag/"$TAG_PREFIX"*) echo "${loc##*/tag/}" ;;
+	esac
 }
 
 make_workdir() {

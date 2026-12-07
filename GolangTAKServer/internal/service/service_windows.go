@@ -125,6 +125,9 @@ func Interactive() bool { return true }
 
 func Manager() string { return "windows" }
 
+// Persistent reports whether the service starts again after a reboot.
+func Persistent() bool { return true }
+
 func IsAdmin() bool {
 	r, _, _ := procIsUserAnAdmin.Call()
 	return r != 0

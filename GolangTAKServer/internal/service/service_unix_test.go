@@ -46,3 +46,22 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestRunitScript(t *testing.T) {
+	s := runitScript(testConfig())
+	if !strings.HasPrefix(s, "#!/bin/sh\n") || !strings.Contains(s, "exec >>/var/log/golangtakserver.log 2>&1\n") || !strings.Contains(s, "exec '/opt/Golang TAK Server/golangtakserver' run --service --data /var/lib/golangtakserver\n") {
+		t.Fatalf("runit:\n%s", s)
+	}
+}
+
+func TestStatusWithoutManagerNeedsProgram(t *testing.T) {
+	if detect() != mgrNone {
+		t.Skip("a service manager is present")
+	}
+	c := testConfig()
+	c.Name = "golangtakserver-test-missing"
+	c.Executable = t.TempDir() + "/missing"
+	if st, _ := Status(c); st != StatusNotInstalled {
+		t.Fatalf("status %q, want %q", st, StatusNotInstalled)
+	}
+}

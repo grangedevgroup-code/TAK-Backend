@@ -235,7 +235,7 @@ func reapplyFirewall(dir string) {
 		return
 	}
 	var rec firewallRecord
-	if json.Unmarshal(b, &rec) != nil || !strings.Contains(rec.Method, "iptables") {
+	if json.Unmarshal(b, &rec) != nil || !strings.Contains(rec.Method, "iptables") && !strings.Contains(rec.Method, "nftables") {
 		return
 	}
 	firewall.Reapply(parseRules(rec.Rules))

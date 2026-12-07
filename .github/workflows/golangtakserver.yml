@@ -285,3 +285,42 @@ jobs:
           for f in docker/compose*.yml; do
             GOLANGTAKSERVER_ADDRESS=example.org TS_AUTHKEY=x docker compose -f "$f" config -q
           done
+
+  distros:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - docker.io/library/ubuntu:24.04
+          - docker.io/library/debian:13
+          - docker.io/library/archlinux:latest
+          - docker.io/library/alpine:latest
+          - quay.io/fedora/fedora:43
+          - registry.access.redhat.com/ubi10/ubi:latest
+          - quay.io/rockylinux/rockylinux:10
+          - registry.opensuse.org/opensuse/tumbleweed:latest
+          - ghcr.io/void-linux/void-musl-busybox:latest
+          - ghcr.io/void-linux/void-glibc-busybox:latest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.27.4"
+          check-latest: true
+          cache: false
+      - name: Build
+        run: CGO_ENABLED=0 go build -trimpath -o dist/golangtakserver ./cmd/golangtakserver && cp scripts/install.sh dist/
+      - name: Install and run in the container
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD/dist:/t:ro" "$IMAGE" sh -c '
+            set -e
+            GOLANGTAKSERVER_BINARY=/t/golangtakserver sh /t/install.sh --admin-password ci-admin-password > /tmp/log 2>&1 || { cat /tmp/log; exit 1; }
+            if grep -q "Replacing the old" /tmp/log; then cat /tmp/log; exit 1; fi
+            /usr/local/bin/golangtakserver status | grep -q "running 1\|running dev"
+            /usr/local/bin/golangtakserver selftest
+            /usr/local/bin/golangtakserver uninstall --purge
+            test ! -e /usr/local/bin/golangtakserver'
