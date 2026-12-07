@@ -260,7 +260,7 @@ func (pm *PeerManager) tlsConfig(c PeerConfig, host string) (*tls.Config, error)
 		cfg.RootCAs = pool
 	}
 	if c.Insecure {
-		cfg.InsecureSkipVerify = true
+		cfg.InsecureSkipVerify = true // #nosec G402
 	}
 	return cfg, nil
 }

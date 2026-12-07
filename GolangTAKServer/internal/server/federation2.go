@@ -403,7 +403,7 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 		tcfg.RootCAs = pool
 	}
 	if l.cfg.Insecure {
-		tcfg.InsecureSkipVerify = true
+		tcfg.InsecureSkipVerify = true // #nosec G402
 	}
 	var peerState atomic.Pointer[tls.ConnectionState]
 	tcfg.VerifyConnection = func(cs tls.ConnectionState) error {

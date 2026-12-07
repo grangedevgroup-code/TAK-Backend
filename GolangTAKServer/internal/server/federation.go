@@ -209,7 +209,7 @@ func (s *Server) connectFederation(ctx context.Context, l *peerLink, u *url.URL)
 		cfg.RootCAs = pool
 	}
 	if l.cfg.Insecure {
-		cfg.InsecureSkipVerify = true
+		cfg.InsecureSkipVerify = true // #nosec G402
 	}
 	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}, Config: cfg}
 	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, port))

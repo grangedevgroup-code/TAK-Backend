@@ -38,7 +38,7 @@ func addAtomicPath(dir string) {
 	if dir != atomicInstallDir {
 		return
 	}
-	os.WriteFile("/etc/profile.d/golangtakserver.sh", []byte("case \":$PATH:\" in *:"+dir+":*) ;; *) PATH=\"$PATH:"+dir+"\" ;; esac\n"), 0o644)
+	os.WriteFile("/etc/profile.d/golangtakserver.sh", []byte("case \":$PATH:\" in *:"+dir+":*) ;; *) PATH=\"$PATH:"+dir+"\" ;; esac\n"), 0o644) // #nosec G306 -- login shells of every user read this file
 }
 
 // removeAtomicPath deletes the PATH entry and the empty atomic install folders.

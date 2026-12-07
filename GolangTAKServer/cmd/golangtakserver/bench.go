@@ -264,7 +264,7 @@ func benchTLS(a *args) (*tls.Config, error) {
 	}
 	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	if a.on("insecure") {
-		cfg.InsecureSkipVerify = true
+		cfg.InsecureSkipVerify = true // #nosec G402
 	}
 	if f := a.val("cert"); f != "" {
 		raw, err := os.ReadFile(f)

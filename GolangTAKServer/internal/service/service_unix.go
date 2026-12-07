@@ -635,7 +635,7 @@ func startDetached(c Config) error {
 	if err != nil {
 		return err
 	}
-	os.WriteFile(pidFile(c), []byte(strconv.Itoa(p.Pid)), 0o644)
+	os.WriteFile(pidFile(c), []byte(strconv.Itoa(p.Pid)), 0o644) // #nosec G306 -- a PID file holds no secret, and status reads it without root
 	return p.Release()
 }
 

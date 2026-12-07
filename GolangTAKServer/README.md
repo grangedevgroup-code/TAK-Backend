@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/grangedevgroup-code/TAK-Backend/mai
 wget -qO- https://raw.githubusercontent.com/grangedevgroup-code/TAK-Backend/main/GolangTAKServer/scripts/install.sh | sh
 ```
 
-The same command works on glibc and musl systems (Alpine, Void, Chimera) and on read-only (atomic) systems such as Fedora Silverblue, Bazzite and SteamOS. It registers the service with systemd, OpenRC, runit or SysV init, and opens the ports in ufw, firewalld, nftables or iptables, whichever is active. On a read-only system where `/usr/local` cannot be written, the program goes to `/var/opt/golangtakserver/bin`. In a container with no init system, it runs in the background and restarts itself if it stops, but does not start at boot.
+The same command works on glibc and musl Linux (Alpine, Void, Chimera) and on read-only (atomic) systems such as Fedora Silverblue, Bazzite and SteamOS. See [Platforms and compatibility](#platforms-and-compatibility) for every supported system.
 
 **FreeBSD**
 
@@ -210,6 +210,30 @@ ATAK checks the certificate on the enrollment port (8446) before it enrolls by Q
 
 Every link is bidirectional: traffic from devices on GolangTAKServer reaches the other side and traffic from the other side reaches GolangTAKServer devices, with loop protection so nothing echoes back.
 
+## Platforms and compatibility
+
+GolangTAKServer is one static program built with Go 1.27 and no C libraries, so the same file runs on any Linux distribution, glibc or musl, without extra packages.
+
+| System | Release files | Service | Firewall the installer opens |
+| --- | --- | --- | --- |
+| Linux | `linux-amd64`, `linux-arm64`, `linux-armv7`, `linux-armv6`, `linux-armv5`, `linux-386`, `linux-riscv64`, `linux-ppc64le`, `linux-s390x`, `linux-loong64`, `linux-mips`, `linux-mipsle`, `linux-mips64`, `linux-mips64le` | systemd, OpenRC, runit, SysV init; cron `@reboot` when none of those exist | ufw, firewalld, nftables, iptables (legacy or nft) |
+| macOS | `darwin-amd64` (Intel), `darwin-arm64` (Apple silicon) | launchd | Application Firewall |
+| Windows | `windows-amd64.exe`, `windows-arm64.exe`, `windows-386.exe` | Windows service | Windows Firewall |
+| FreeBSD | `freebsd-amd64`, `freebsd-arm64`, `freebsd-armv7`, `freebsd-386` | rc.d | none; allow the ports in pf or ipfw |
+| OpenBSD, NetBSD | `openbsd-amd64`, `openbsd-arm64`, `netbsd-amd64`, `netbsd-arm64` | cron `@reboot` | none; allow the ports in pf or npf |
+| Android | `android-arm64` | none; run it in the foreground with `golangtakserver run` | none |
+| Docker | `ghcr.io/grangedevgroup-code/golangtakserver` for `linux/amd64`, `linux/arm64`, `linux/arm/v7`, `linux/ppc64le`, `linux/s390x` | the container runtime | publish the ports with `-p` or use host networking |
+
+**Minimum versions** (set by Go 1.27): Linux kernel 3.2 (5.19 on loong64), macOS 13 Ventura, Windows 10 or Windows Server 2016, and the FreeBSD, OpenBSD and NetBSD releases that Go 1.27 supports. Processors: any 64-bit x86 for amd64, SSE2 (Pentium 4 or later) for 386, ARMv8-A for arm64, VFPv3 for armv7, VFPv1 for armv6, no floating point unit needed for armv5 and the MIPS builds (software floating point), POWER8 for ppc64le, z13 for s390x, RVA20U64 for riscv64. The Raspberry Pi 2 and later use `linux-armv7` or `linux-arm64`, the Pi Zero and Pi 1 use `linux-armv6`.
+
+**Linux distributions.** Every push runs the installer in Ubuntu 24.04, Debian 13, Arch Linux, Alpine, Fedora 43, Red Hat Enterprise Linux 10 (UBI), Rocky Linux 10, openSUSE Tumbleweed, and Void Linux (musl and glibc) containers. Releases are also tested with systemd and ufw on Ubuntu, systemd and firewalld on Fedora, OpenRC and nftables on Alpine, runit on Void, Fedora Silverblue, Amazon Linux 2023 and Chimera Linux.
+
+**Read-only (atomic) systems.** On Fedora Silverblue, Kinoite, Bazzite and other image-based systems, `/usr/local` is writable and the program installs there as usual. Where `/usr/local` is read-only, as on SteamOS, it goes to `/var/opt/golangtakserver/bin` and that folder is added to `PATH` for login shells. NixOS is not supported by the installer; run the release file with your own service definition.
+
+**Containers without an init system.** When no service manager is found, for example in a plain Docker or Podman container or a minimal chroot, the installer starts the server in the background with a supervisor that restarts it if it stops. It does not start at boot there; run `golangtakserver start` again after a restart, or use the Docker image instead.
+
+**Firewall rules.** The installer opens the ports in whichever firewall is active and records them, so `uninstall` removes exactly those rules. Rules added to nftables or iptables directly (without ufw or firewalld) are put back each time the server starts, so they survive a reboot without changing your saved firewall configuration. Cloud servers also need the ports allowed in the provider's firewall or security group.
+
 ## Features
 
 - **Messaging**: CoT XML and TAK Protocol version 1 (protobuf) with automatic negotiation, groups (channels) with separate send and receive sets, direct messages, geospatial filters, emergency alerts with a repeater, repeated objects sent to every device that connects, chat store-and-forward for offline contacts, situational awareness replay for new clients.
@@ -237,6 +261,8 @@ Every link is bidirectional: traffic from devices on GolangTAKServer reaches the
 - **Web and security settings**: minimum TLS version and cipher suites, HSTS, CORS origins, extra response headers, session length, access and audit logs, and JSON logs.
 - **API documentation**: an OpenAPI 3.1 description of every endpoint the server is running at `/v3/api-docs` (and `/v3/api-docs.yaml`), with an API explorer at `/swagger-ui/index.html` that works offline.
 - **Web content**: files in the `webcontent` folder of the data directory are served from the web root, like TAK Server's web content folder, so WebTAK or your own pages can be hosted on the server. Folders can be limited to signed-in people or to members of certain groups under **Settings**, **Web and security**.
+- **Access and delivery rules**: anonymous connections on the unencrypted ports can be turned off or put in a group of their own, strict groups deliver messages addressed to a person only when sender and receiver share a group, UDP input can be limited to chosen groups, and TAK Server's VBM settings stop device positions or chat from being relayed between devices and show a network classification marking on the dashboard.
+- **Network and identity**: listen on one address only (`bind`), extra DNS names and addresses in the server certificate (`extraNames`), the dashboard map's tile source (`tileUrl`), and the log level.
 - **Operations**: one binary, service on every operating system with restart on failure, crash-safe storage, automatic housekeeping, backups, built-in self-test.
 
 ## Link servers together
@@ -446,6 +472,8 @@ Set any port to 0 to turn that service off.
 | `golangtakserver config show` / `get KEY` / `set KEY VALUE` | Settings |
 | `golangtakserver cert info` / `renew` / `import-ca CERT KEY` | Certificates |
 | `golangtakserver logs [-f]` | Server log |
+| `golangtakserver update [--check]` | Download the newest release, check it against SHA256SUMS, install it and restart the service |
+| `golangtakserver version` | Show the version |
 | `golangtakserver selftest` | Test every port of the running server |
 | `golangtakserver backup [FILE]` | Save settings, users, certificates and missions |
 | `golangtakserver zerotier status` / `join NETWORK_ID` / `leave NETWORK_ID` | Install ZeroTier and join a virtual network |
