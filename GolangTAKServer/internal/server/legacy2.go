@@ -385,6 +385,7 @@ func (s *Server) legacyServletRoutes(m, a func(string, http.HandlerFunc)) {
 	a("GET /Marti/CotQueryServlet", s.cotQueryServlet)
 	a("POST /Marti/CotQueryServlet", s.cotQueryServlet)
 	a("GET /Marti/api/cot/search", s.cotSearchList)
+	a("GET /Marti/api", s.cotSearchList)
 	a("GET /Marti/api/cot/search/date", s.cotSearchDate)
 	a("GET /Marti/api/cot/search/{id}", s.cotSearchGet)
 	a("POST /Marti/DBAdmin", s.dbAdmin)
