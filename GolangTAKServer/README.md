@@ -8,6 +8,34 @@ New to it? The [step by step documentation](https://tak-backend.pages.dev/docs) 
 
 ![GolangTAKServer dashboard overview](docs/images/overview.png)
 
+## At a glance
+
+| Capability | Included |
+| --- | --- |
+| ATAK, WinTAK, iTAK, TAK Aware and other CoT apps | Yes |
+| CoT over TCP, TLS, UDP, multicast, QUIC and WebSocket | Yes |
+| TAK Protocol version 1 (protobuf) with negotiation | Yes |
+| Web dashboard with a live map | Yes |
+| Certificate authority, enrollment and QR code enrollment (ATAK, WinTAK, iTAK) | Yes |
+| Let's Encrypt certificates, renewed automatically | Yes |
+| Users, groups (channels) and two-step sign-in | Yes |
+| LDAP and Active Directory sign-in, directory groups as TAK groups | Yes |
+| OpenID Connect single sign-on (Keycloak, Entra ID, Okta) | Yes |
+| Data packages, Data Sync and Mission API | Yes |
+| TAK Server federation, version 1 and version 2 | Yes |
+| Links to FreeTAKServer, OpenTAKServer and other TAK servers | Yes |
+| Video server (RTSP, RTSPS, RTMP, HLS) with recording to MP4 | Yes |
+| Voice server (Mumble compatible) | Yes |
+| Meshtastic gateway (built-in MQTT broker) | Yes |
+| ADS-B aircraft (dump1090, readsb, tar1090, ADS-B exchanges) | Yes |
+| AIS ships (rtl_ais, AIS-catcher, AISHub) | Yes |
+| Traccar and OsmAnd phone trackers | Yes |
+| ATAK plugin update server | Yes |
+| Server plugins in any language | Yes |
+| REST API, OpenAPI description and live event WebSocket | Yes |
+| CoT history and replay, kept in the built-in crash-safe store (no database server needed) | Yes |
+| Docker image and native installers for Linux, macOS, Windows and BSD | Yes |
+
 ## Install
 
 Paste one command for your system. It installs GolangTAKServer as a service that starts at boot and restarts itself if it ever stops, opens the firewall, creates the certificate authority and the first administrator account, and tests every port before it finishes.
