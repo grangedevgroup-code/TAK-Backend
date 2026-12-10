@@ -28,3 +28,19 @@ func TestSaveFailedAnswersServerErrorOnlyWhenSavingFailed(t *testing.T) {
 		t.Fatalf("the error does not say what failed: %s", failed.Body.String())
 	}
 }
+
+func TestPluginOutputIsDrainedAfterAnOverLongLine(t *testing.T) {
+	long := strings.Repeat("x", maxPluginLineBytes+1)
+	r := strings.NewReader("first\r\n" + long + "\nafter\n")
+	var lines []string
+	err := readPluginOutput(r, func(l string) { lines = append(lines, l) })
+	if err == nil {
+		t.Fatal("an over-long line was not reported")
+	}
+	if len(lines) != 1 || lines[0] != "first" {
+		t.Fatalf("lines = %q, want just the first line", lines)
+	}
+	if r.Len() != 0 {
+		t.Fatalf("%d bytes were left unread, which would block the plugin", r.Len())
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -70,6 +71,7 @@ type History struct {
 	Written atomic.Uint64
 	done    chan struct{}
 	names   func(GroupMask) []string
+	log     *slog.Logger
 }
 
 const trackLimit = 720
@@ -319,6 +321,10 @@ func (h *History) Query(q historyQuery) []*cot.Event {
 				continue
 			}
 			dayEvents = append(dayEvents, e)
+		}
+		if err := sc.Err(); err != nil && h.log != nil {
+			h.log.Warn("a history file could not be read to the end, so results from that day may be missing",
+				"file", name, "err", err)
 		}
 		f.Close()
 		if latestOnly && len(dayEvents) > 0 {

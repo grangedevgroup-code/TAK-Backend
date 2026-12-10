@@ -27,6 +27,7 @@ func (s *Server) initSubsystems() error {
 		return err
 	}
 	s.history.names = s.dir.Names
+	s.history.log = s.log
 	if s.missions, err = OpenMissions(s.DataDir); err != nil {
 		return err
 	}

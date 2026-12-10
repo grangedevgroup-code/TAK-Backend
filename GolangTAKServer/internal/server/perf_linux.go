@@ -4,6 +4,7 @@ package server
 
 import (
 	"bufio"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -11,36 +12,45 @@ import (
 	"time"
 )
 
+// readMeminfo returns total and available memory in bytes from /proc/meminfo, or zeros when it cannot be read in full.
+func readMeminfo(r io.Reader) (total, avail uint64) {
+	sc := bufio.NewScanner(r)
+	var free, buffers, cached uint64
+	haveAvail := false
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		v, _ := strconv.ParseUint(fields[1], 10, 64)
+		v *= 1024
+		switch fields[0] {
+		case "MemTotal:":
+			total = v
+		case "MemAvailable:":
+			avail, haveAvail = v, true
+		case "MemFree:":
+			free = v
+		case "Buffers:":
+			buffers = v
+		case "Cached:":
+			cached = v
+		}
+	}
+	if sc.Err() != nil {
+		return 0, 0
+	}
+	if !haveAvail {
+		avail = free + buffers + cached
+	}
+	return total, avail
+}
+
 func readOSStats(dir string) osStats {
 	var st osStats
 	if f, err := os.Open("/proc/meminfo"); err == nil {
-		sc := bufio.NewScanner(f)
-		var free, buffers, cached uint64
-		haveAvail := false
-		for sc.Scan() {
-			fields := strings.Fields(sc.Text())
-			if len(fields) < 2 {
-				continue
-			}
-			v, _ := strconv.ParseUint(fields[1], 10, 64)
-			v *= 1024
-			switch fields[0] {
-			case "MemTotal:":
-				st.MemTotal = v
-			case "MemAvailable:":
-				st.MemAvail, haveAvail = v, true
-			case "MemFree:":
-				free = v
-			case "Buffers:":
-				buffers = v
-			case "Cached:":
-				cached = v
-			}
-		}
+		st.MemTotal, st.MemAvail = readMeminfo(f)
 		f.Close()
-		if !haveAvail {
-			st.MemAvail = free + buffers + cached
-		}
 		st.HaveAvail = st.MemTotal > 0
 	}
 	if b, err := os.ReadFile("/proc/stat"); err == nil {

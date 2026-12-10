@@ -159,7 +159,8 @@ func (h *lineHandler) Enabled(_ context.Context, l slog.Level) bool { return l >
 
 // quoteValue quotes a log value that holds spaces, quotes or anything unprintable, so it cannot start a new line.
 func quoteValue(s string) string {
-	if s == "" || strings.ContainsAny(s, " \"=") || strings.IndexFunc(s, func(r rune) bool { return !strconv.IsPrint(r) }) >= 0 {
+	unprintable := strings.IndexFunc(s, func(r rune) bool { return !strconv.IsPrint(r) }) >= 0
+	if s == "" || unprintable || strings.ContainsAny(s, " \"=") {
 		return fmt.Sprintf("%q", s)
 	}
 	return s

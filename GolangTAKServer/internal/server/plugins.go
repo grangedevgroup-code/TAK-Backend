@@ -350,12 +350,12 @@ func (m *pluginManager) runOnce(ctx context.Context, pr *pluginProc) error {
 	var wg sync.WaitGroup
 	pipe := func(r io.Reader) {
 		defer wg.Done()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := strings.TrimRight(sc.Text(), "\r")
+		err := readPluginOutput(r, func(line string) {
 			pr.addLog(line)
 			s.log.Debug("plugin output", "plugin", p.Name, "line", line)
+		})
+		if err != nil {
+			s.log.Warn("stopped showing plugin output after an unreadable or over-long line", "plugin", p.Name, "err", err)
 		}
 	}
 	wg.Add(2)
@@ -430,6 +430,23 @@ func (s *Server) pluginEnv(p PluginConfig, dir, token string) []string {
 
 func pluginUser(name string) string {
 	return "plugin-" + strings.ToLower(name)
+}
+
+// maxPluginLineBytes is the longest plugin output line shown in its log.
+const maxPluginLineBytes = 1 << 20
+
+// readPluginOutput passes each output line to onLine and drains anything it cannot read, so the plugin never blocks.
+func readPluginOutput(r io.Reader, onLine func(string)) error {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), maxPluginLineBytes)
+	for sc.Scan() {
+		onLine(strings.TrimRight(sc.Text(), "\r"))
+	}
+	err := sc.Err()
+	if err != nil {
+		_, _ = io.Copy(io.Discard, r)
+	}
+	return err
 }
 
 func (s *Server) pluginToken(p PluginConfig) (string, error) {
