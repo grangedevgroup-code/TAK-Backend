@@ -54,15 +54,37 @@ func TestCryptNonceLayout(t *testing.T) {
 }
 
 func TestEnvelopeRoundTrip(t *testing.T) {
-	pos := &Position{LatI: 388977000, LonI: -770365000, Altitude: -12, GroundSpeed: 3, GroundTrack: 9000000, HasTrack: true}
+	pos := &Position{
+		LatI:        388977000,
+		LonI:        -770365000,
+		Altitude:    -12,
+		GroundSpeed: 3,
+		GroundTrack: 9000000,
+		HasTrack:    true,
+	}
 	data := &Data{Portnum: PortPosition, Payload: pos.Marshal()}
 	enc, _ := Crypt(DefaultKey, 42, 0x11223344, data.Marshal())
-	env := &Envelope{Packet: &Packet{From: 0x11223344, To: Broadcast, Channel: 8, ID: 42, HopLimit: 3, HopStart: 3, Encrypted: enc}, ChannelID: "LongFast", GatewayID: "!11223344"}
+	env := &Envelope{
+		Packet: &Packet{
+			From:      0x11223344,
+			To:        Broadcast,
+			Channel:   8,
+			ID:        42,
+			HopLimit:  3,
+			HopStart:  3,
+			Encrypted: enc,
+		},
+		ChannelID: "LongFast",
+		GatewayID: "!11223344",
+	}
 	got, err := ParseEnvelope(env.Marshal())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ChannelID != "LongFast" || got.GatewayID != "!11223344" || got.Packet.From != 0x11223344 || got.Packet.To != Broadcast || got.Packet.ID != 42 || got.Packet.Channel != 8 {
+	if got.ChannelID != "LongFast" || got.GatewayID != "!11223344" || got.Packet.From != 0x11223344 ||
+		got.Packet.To != Broadcast ||
+		got.Packet.ID != 42 ||
+		got.Packet.Channel != 8 {
 		t.Fatalf("%+v %+v", got, got.Packet)
 	}
 	plain, _ := Crypt(DefaultKey, got.Packet.ID, got.Packet.From, got.Packet.Encrypted)
@@ -71,7 +93,8 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 		t.Fatalf("data %+v %v", d, err)
 	}
 	p, err := ParsePosition(d.Payload)
-	if err != nil || !p.HasPosition || p.Altitude != -12 || math.Abs(p.Lat()-38.8977) > 1e-9 || math.Abs(p.Lon()+77.0365) > 1e-9 {
+	if err != nil || !p.HasPosition || p.Altitude != -12 || math.Abs(p.Lat()-38.8977) > 1e-9 ||
+		math.Abs(p.Lon()+77.0365) > 1e-9 {
 		t.Fatalf("position %+v %v", p, err)
 	}
 	if c, ok := p.Course(); !ok || c != 90 {
@@ -87,13 +110,24 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 }
 
 func TestTAKPacketAndUser(t *testing.T) {
-	in := &TAKPacket{Callsign: "ALPHA-1", DeviceCallsign: "ANDROID-1", Role: RoleNumber("Team Lead"), Team: TeamNumber("Dark Blue"), Battery: 77,
-		PLI: &PLI{LatI: 100, LonI: -200, Altitude: 30, Speed: 2, Course: 180}}
+	in := &TAKPacket{
+		Callsign:       "ALPHA-1",
+		DeviceCallsign: "ANDROID-1",
+		Role:           RoleNumber("Team Lead"),
+		Team:           TeamNumber("Dark Blue"),
+		Battery:        77,
+		PLI:            &PLI{LatI: 100, LonI: -200, Altitude: 30, Speed: 2, Course: 180},
+	}
 	out, err := ParseTAK(in.Marshal())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Callsign != "ALPHA-1" || out.DeviceCallsign != "ANDROID-1" || RoleName(out.Role) != "Team Lead" || TeamName(out.Team) != "Dark Blue" || out.Battery != 77 || out.PLI == nil || out.PLI.LonI != -200 || out.PLI.Course != 180 {
+	if out.Callsign != "ALPHA-1" || out.DeviceCallsign != "ANDROID-1" || RoleName(out.Role) != "Team Lead" ||
+		TeamName(out.Team) != "Dark Blue" ||
+		out.Battery != 77 ||
+		out.PLI == nil ||
+		out.PLI.LonI != -200 ||
+		out.PLI.Course != 180 {
 		t.Fatalf("%+v %+v", out, out.PLI)
 	}
 	chat := &TAKPacket{Callsign: "B", Chat: &GeoChat{Message: "hi", To: "All Chat Rooms"}}

@@ -39,7 +39,8 @@ func TestRoundTrip(t *testing.T) {
 	if n, r := g.Team(); n != "Cyan" || r != "Team Member" {
 		t.Fatal("group")
 	}
-	if g.D("status").Attr("battery") != "88" || g.D("track").Attr("speed") != "1.5" || g.D("track").Attr("course") != "123.4" {
+	if g.D("status").Attr("battery") != "88" || g.D("track").Attr("speed") != "1.5" ||
+		g.D("track").Attr("course") != "123.4" {
 		t.Fatalf("status/track: %s", g)
 	}
 	if g.D("uid").Attr("Droid") != "ALPHA" {
@@ -54,7 +55,11 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestNonConformingStaysXML(t *testing.T) {
-	e, _ := cot.Parse([]byte(`<event uid="u" type="a-f-G"><detail><contact callsign="A" phone="123"/><status battery="88" readiness="true"/><track speed="x" course="1"/><takv platform="WinTAK"/></detail></event>`))
+	e, _ := cot.Parse(
+		[]byte(
+			`<event uid="u" type="a-f-G"><detail><contact callsign="A" phone="123"/><status battery="88" readiness="true"/><track speed="x" course="1"/><takv platform="WinTAK"/></detail></event>`,
+		),
+	)
 	b := Marshal(e)
 	for _, want := range []string{`phone="123"`, `readiness="true"`, `speed="x"`, `platform="WinTAK"`} {
 		if !bytes.Contains(b, []byte(want)) {
@@ -92,7 +97,7 @@ func TestXMLDetailOverridesTyped(t *testing.T) {
 	}
 }
 
-func TestControl(t *testing.T) {
+func TestControlMessageRoundTrip(t *testing.T) {
 	m, err := Unmarshal(MarshalControl(Control{MinVersion: 1, MaxVersion: 1, ContactUID: "x"}))
 	if err != nil || m.Control == nil || m.Control.MaxVersion != 1 || m.Control.ContactUID != "x" || m.Event != nil {
 		t.Fatalf("control %+v %v", m, err)
@@ -117,7 +122,7 @@ func TestBadInput(t *testing.T) {
 	}
 }
 
-func TestMesh(t *testing.T) {
+func TestMeshFrameRoundTrip(t *testing.T) {
 	e, _ := cot.Parse([]byte(sa))
 	frame := MeshFrame(Marshal(e))
 	payload, ok := ParseMesh(frame)
@@ -162,7 +167,8 @@ func TestReaderMixedStream(t *testing.T) {
 		if !strings.Contains(string(frames[0].Data), "<![CDATA[</event>]]></detail></event>") {
 			t.Fatalf("cdata frame: %s", frames[0].Data)
 		}
-		if !strings.HasPrefix(string(frames[1].Data), "<auth>") || string(frames[2].Data) != `<event uid="self" type="t-x-c-t"/>` {
+		if !strings.HasPrefix(string(frames[1].Data), "<auth>") ||
+			string(frames[2].Data) != `<event uid="self" type="t-x-c-t"/>` {
 			t.Fatalf("frames: %q %q", frames[1].Data, frames[2].Data)
 		}
 		if !frames[3].Proto {

@@ -57,33 +57,199 @@ type command struct {
 
 func commands() []command {
 	return []command{
-		{name: "run", usage: "run [--data DIR] [--address HOST] [--name NAME] [--admin-password PW]", summary: "Run the server in this window (Ctrl+C stops it). In containers the options can also come from GOLANGTAKSERVER_ADDRESS, GOLANGTAKSERVER_NAME and GOLANGTAKSERVER_ADMIN_PASSWORD", values: []string{"address", "name", "admin-password"}, bools: []string{"service", "quiet"}, run: cmdRun},
-		{name: "install", usage: "install [--address HOST] [--name NAME] [--admin-password PW] [--zerotier NETWORK_ID] [--tailscale AUTH_KEY|login] [--tailscale-hostname NAME] [--no-anonymous] [--no-firewall] [--no-start]", summary: "Install as a system service that starts at boot, open the firewall, create the admin account and test everything (--zerotier NETWORK_ID joins a ZeroTier network; --tailscale AUTH_KEY, or login to sign in with a link, joins your tailnet)", values: []string{"address", "name", "admin-password", "zerotier", "tailscale", "tailscale-hostname"}, bools: []string{"no-anonymous", "no-firewall", "no-start", "yes"}, run: cmdInstall},
-		{name: "uninstall", usage: "uninstall [--purge]", summary: "Remove the service, firewall rules and program (--purge also deletes all data)", bools: []string{"purge", "yes"}, run: cmdUninstall},
+		{
+			name:    "run",
+			usage:   "run [--data DIR] [--address HOST] [--name NAME] [--admin-password PW]",
+			summary: "Run the server in this window (Ctrl+C stops it). In containers the options can also come from GOLANGTAKSERVER_ADDRESS, GOLANGTAKSERVER_NAME and GOLANGTAKSERVER_ADMIN_PASSWORD",
+			values:  []string{"address", "name", "admin-password"},
+			bools:   []string{"service", "quiet"},
+			run:     cmdRun,
+		},
+		{
+			name:    "install",
+			usage:   "install [--address HOST] [--name NAME] [--admin-password PW] [--zerotier NETWORK_ID] [--tailscale AUTH_KEY|login] [--tailscale-hostname NAME] [--no-anonymous] [--no-firewall] [--no-start]",
+			summary: "Install as a system service that starts at boot, open the firewall, create the admin account and test everything (--zerotier NETWORK_ID joins a ZeroTier network; --tailscale AUTH_KEY, or login to sign in with a link, joins your tailnet)",
+			values:  []string{"address", "name", "admin-password", "zerotier", "tailscale", "tailscale-hostname"},
+			bools:   []string{"no-anonymous", "no-firewall", "no-start", "yes"},
+			run:     cmdInstall,
+		},
+		{
+			name:    "uninstall",
+			usage:   "uninstall [--purge]",
+			summary: "Remove the service, firewall rules and program (--purge also deletes all data)",
+			bools:   []string{"purge", "yes"},
+			run:     cmdUninstall,
+		},
 		{name: "start", usage: "start", summary: "Start the service", run: cmdStart},
 		{name: "stop", usage: "stop", summary: "Stop the service", run: cmdStop},
 		{name: "restart", usage: "restart", summary: "Restart the service", run: cmdRestart},
-		{name: "status", usage: "status", summary: "Show service state, addresses and connected clients", run: cmdStatus},
-		{name: "connect", usage: "connect [--host HOST] [--user NAME]", summary: "Show connection details and QR codes for TAK clients", values: []string{"host", "user"}, run: cmdConnect},
-		{name: "qr", usage: "qr [USER] [--host HOST]", summary: "Print a QR code to connect a device (ATAK enrollment for USER, or iTAK quick connect)", values: []string{"host"}, run: cmdQR},
-		{name: "user", usage: "user list | add NAME [--password PW] [--admin] [--groups G1,G2] [--callsign CS] | del NAME | passwd NAME [PW] | admin NAME on|off | disable NAME | enable NAME | groups NAME [--in G1,G2] [--out G1,G2] | revoke NAME | package NAME [--type cert|enroll|tcp] [--host HOST] [--out FILE]", summary: "Manage user accounts and connection packages", values: []string{"password", "groups", "callsign", "in", "out", "type", "host", "out-file", "team", "role"}, bools: []string{"admin"}, run: cmdUser},
-		{name: "group", usage: "group list | add NAME [--description TEXT] | del NAME", summary: "Manage groups (channels)", values: []string{"description"}, run: cmdGroup},
-		{name: "peer", usage: "peer list | invite NAME [--groups G1,G2] | join CODE [--name NAME] [--groups G1,G2] | add NAME URL [--groups G1,G2] [--user U --password PW] [--cert FILE.p12 --cert-password PW] [--trust FILE] [--insecure] [--direction both|in|out] [--no-presence] | del NAME | enable NAME | disable NAME", summary: "Link to other TAK servers and TAK-compatible software (invite and join link two GolangTAKServer instances with one code)", values: []string{"groups", "user", "password", "cert", "cert-password", "trust", "direction", "protocol", "name"}, bools: []string{"insecure", "no-presence"}, run: cmdPeer},
-		{name: "plugin", usage: "plugin list | install FOLDER|ZIP|URL [--name NAME] | add NAME COMMAND [ARGS...] [--env K=V,K2=V2] [--dir DIR] [--admin] [--groups G1,G2] [--disabled] | settings NAME [KEY=VALUE...] | del NAME [--files] | uninstall NAME | enable NAME | disable NAME | restart NAME | logs NAME", summary: "Run your own programs alongside the server; they get an API token and are restarted if they stop (put -- before arguments that start with a dash)", values: []string{"env", "dir", "groups", "name"}, bools: []string{"admin", "disabled", "files"}, run: cmdPlugin},
-		{name: "config", usage: "config show | get KEY | set KEY VALUE [KEY VALUE ...] | path", summary: "View or change settings (for example: config set ports.tls 8089)", run: cmdConfig},
-		{name: "cert", usage: "cert info | renew | revoke SERIAL | import-ca CERT.pem KEY.pem [KEY-PASSWORD]", summary: "Certificate authority and server certificate tools", run: cmdCert},
-		{name: "logs", usage: "logs [-f] [-n LINES]", summary: "Show the server log (-f follows new lines)", values: []string{"n"}, bools: []string{"f", "follow"}, run: cmdLogs},
-		{name: "selftest", usage: "selftest", summary: "Check that the running server accepts TAK connections", run: cmdSelfTest},
-		{name: "zerotier", usage: "zerotier status | join NETWORK_ID | leave NETWORK_ID", summary: "Install ZeroTier and join a virtual network so devices anywhere can reach this server without opening ports", run: cmdZeroTier},
-		{name: "tailscale", usage: "tailscale status | up [AUTH_KEY] [--auth-key KEY] [--hostname NAME] | down", summary: "Install Tailscale and join your tailnet so devices anywhere can reach this server without opening ports (no key: sign in with a link)", values: []string{"auth-key", "hostname"}, run: cmdTailscale},
-		{name: "cluster", usage: "cluster status | invite | join CODE | leave", summary: "Run several servers as one: shared users, certificates, missions and files, and live traffic between all nodes", run: cmdCluster},
-		{name: "bench", usage: "bench [--host HOST] [--port PORT] [--clients N] [--every SECONDS] [--duration SECONDS] [--ramp SECONDS] [--tls --cert USER.p12 [--cert-password PW] [--trust CA.pem|TRUST.p12] [--insecure]]", summary: "Load test a TAK server with simulated clients and report throughput and delivery latency", values: []string{"host", "port", "clients", "every", "duration", "ramp", "cert", "cert-password", "trust", "trust-password"}, bools: []string{"tls", "insecure"}, run: cmdBench},
-		{name: "backup", usage: "backup [FILE] [--files]", summary: "Save settings, users, certificates and missions to a zip file", bools: []string{"files"}, run: cmdBackup},
-		{name: "update", usage: "update [--check] [--force]", summary: "Install the newest release (--check only reports whether one is available). Automatic updates can be turned on under Settings, Updates", bools: []string{"check", "force"}, run: cmdUpdate},
+		{
+			name:    "status",
+			usage:   "status",
+			summary: "Show service state, addresses and connected clients",
+			run:     cmdStatus,
+		},
+		{
+			name:    "connect",
+			usage:   "connect [--host HOST] [--user NAME]",
+			summary: "Show connection details and QR codes for TAK clients",
+			values:  []string{"host", "user"},
+			run:     cmdConnect,
+		},
+		{
+			name:    "qr",
+			usage:   "qr [USER] [--host HOST]",
+			summary: "Print a QR code to connect a device (ATAK enrollment for USER, or iTAK quick connect)",
+			values:  []string{"host"},
+			run:     cmdQR,
+		},
+		{
+			name:    "user",
+			usage:   "user list | add NAME [--password PW] [--admin] [--groups G1,G2] [--callsign CS] | del NAME | passwd NAME [PW] | admin NAME on|off | disable NAME | enable NAME | groups NAME [--in G1,G2] [--out G1,G2] | revoke NAME | package NAME [--type cert|enroll|tcp] [--host HOST] [--out FILE]",
+			summary: "Manage user accounts and connection packages",
+			values: []string{
+				"password",
+				"groups",
+				"callsign",
+				"in",
+				"out",
+				"type",
+				"host",
+				"out-file",
+				"team",
+				"role",
+			},
+			bools: []string{"admin"},
+			run:   cmdUser,
+		},
+		{
+			name:    "group",
+			usage:   "group list | add NAME [--description TEXT] | del NAME",
+			summary: "Manage groups (channels)",
+			values:  []string{"description"},
+			run:     cmdGroup,
+		},
+		{
+			name:    "peer",
+			usage:   "peer list | invite NAME [--groups G1,G2] | join CODE [--name NAME] [--groups G1,G2] | add NAME URL [--groups G1,G2] [--user U --password PW] [--cert FILE.p12 --cert-password PW] [--trust FILE] [--insecure] [--direction both|in|out] [--no-presence] | del NAME | enable NAME | disable NAME",
+			summary: "Link to other TAK servers and TAK-compatible software (invite and join link two GolangTAKServer instances with one code)",
+			values: []string{
+				"groups",
+				"user",
+				"password",
+				"cert",
+				"cert-password",
+				"trust",
+				"direction",
+				"protocol",
+				"name",
+			},
+			bools: []string{"insecure", "no-presence"},
+			run:   cmdPeer,
+		},
+		{
+			name:    "plugin",
+			usage:   "plugin list | install FOLDER|ZIP|URL [--name NAME] | add NAME COMMAND [ARGS...] [--env K=V,K2=V2] [--dir DIR] [--admin] [--groups G1,G2] [--disabled] | settings NAME [KEY=VALUE...] | del NAME [--files] | uninstall NAME | enable NAME | disable NAME | restart NAME | logs NAME",
+			summary: "Run your own programs alongside the server; they get an API token and are restarted if they stop (put -- before arguments that start with a dash)",
+			values:  []string{"env", "dir", "groups", "name"},
+			bools:   []string{"admin", "disabled", "files"},
+			run:     cmdPlugin,
+		},
+		{
+			name:    "config",
+			usage:   "config show | get KEY | set KEY VALUE [KEY VALUE ...] | path",
+			summary: "View or change settings (for example: config set ports.tls 8089)",
+			run:     cmdConfig,
+		},
+		{
+			name:    "cert",
+			usage:   "cert info | renew | revoke SERIAL | import-ca CERT.pem KEY.pem [KEY-PASSWORD]",
+			summary: "Certificate authority and server certificate tools",
+			run:     cmdCert,
+		},
+		{
+			name:    "logs",
+			usage:   "logs [-f] [-n LINES]",
+			summary: "Show the server log (-f follows new lines)",
+			values:  []string{"n"},
+			bools:   []string{"f", "follow"},
+			run:     cmdLogs,
+		},
+		{
+			name:    "selftest",
+			usage:   "selftest",
+			summary: "Check that the running server accepts TAK connections",
+			run:     cmdSelfTest,
+		},
+		{
+			name:    "zerotier",
+			usage:   "zerotier status | join NETWORK_ID | leave NETWORK_ID",
+			summary: "Install ZeroTier and join a virtual network so devices anywhere can reach this server without opening ports",
+			run:     cmdZeroTier,
+		},
+		{
+			name:    "tailscale",
+			usage:   "tailscale status | up [AUTH_KEY] [--auth-key KEY] [--hostname NAME] | down",
+			summary: "Install Tailscale and join your tailnet so devices anywhere can reach this server without opening ports (no key: sign in with a link)",
+			values:  []string{"auth-key", "hostname"},
+			run:     cmdTailscale,
+		},
+		{
+			name:    "cluster",
+			usage:   "cluster status | invite | join CODE | leave",
+			summary: "Run several servers as one: shared users, certificates, missions and files, and live traffic between all nodes",
+			run:     cmdCluster,
+		},
+		{
+			name:    "bench",
+			usage:   "bench [--host HOST] [--port PORT] [--clients N] [--every SECONDS] [--duration SECONDS] [--ramp SECONDS] [--tls --cert USER.p12 [--cert-password PW] [--trust CA.pem|TRUST.p12] [--insecure]]",
+			summary: "Load test a TAK server with simulated clients and report throughput and delivery latency",
+			values: []string{
+				"host",
+				"port",
+				"clients",
+				"every",
+				"duration",
+				"ramp",
+				"cert",
+				"cert-password",
+				"trust",
+				"trust-password",
+			},
+			bools: []string{"tls", "insecure"},
+			run:   cmdBench,
+		},
+		{
+			name:    "backup",
+			usage:   "backup [FILE] [--files]",
+			summary: "Save settings, users, certificates and missions to a zip file",
+			bools:   []string{"files"},
+			run:     cmdBackup,
+		},
+		{
+			name:    "update",
+			usage:   "update [--check] [--force]",
+			summary: "Install the newest release (--check only reports whether one is available). Automatic updates can be turned on under Settings, Updates",
+			bools:   []string{"check", "force"},
+			run:     cmdUpdate,
+		},
 		{name: "version", usage: "version", summary: "Print the version", run: cmdVersion},
 		{name: "help", usage: "help [COMMAND]", summary: "Show help", run: cmdHelp},
-		{name: "service", usage: "service --data DIR", summary: "Entry point used by the Windows service manager", run: cmdService, hidden: true},
-		{name: "supervise", usage: "supervise COMMAND...", summary: "Keep a command running, restarting it if it stops", run: cmdSupervise, raw: true, hidden: true},
+		{
+			name:    "service",
+			usage:   "service --data DIR",
+			summary: "Entry point used by the Windows service manager",
+			run:     cmdService,
+			hidden:  true,
+		},
+		{
+			name:    "supervise",
+			usage:   "supervise COMMAND...",
+			summary: "Keep a command running, restarting it if it stops",
+			run:     cmdSupervise,
+			raw:     true,
+			hidden:  true,
+		},
 	}
 }
 
@@ -249,13 +415,20 @@ func friendlyError(err error) string {
 		if runtime.GOOS == "windows" {
 			return msg + "\n  Run this command from an administrator terminal."
 		}
-		return msg + "\n  Run this command with sudo, for example: sudo golangtakserver " + strings.Join(invocation, " ")
+		return msg + "\n  Run this command with sudo, for example: sudo golangtakserver " + strings.Join(
+			invocation,
+			" ",
+		)
 	}
 	return msg
 }
 
 func printHelp(w io.Writer) {
-	fmt.Fprintf(w, "GolangTAKServer %s - open source server for TAK clients (ATAK, WinTAK, iTAK, TAK Aware and compatible software)\n\n", version)
+	fmt.Fprintf(
+		w,
+		"GolangTAKServer %s - open source server for TAK clients (ATAK, WinTAK, iTAK, TAK Aware and compatible software)\n\n",
+		version,
+	)
 	fmt.Fprintln(w, "usage: golangtakserver [COMMAND] [OPTIONS]")
 	fmt.Fprintln(w, "\ncommands:")
 	for _, c := range commands() {
@@ -265,7 +438,10 @@ func printHelp(w io.Writer) {
 		fmt.Fprintf(w, "  %-10s %s\n", c.name, c.summary)
 	}
 	fmt.Fprintln(w, "\nWith no command, golangtakserver runs the server in this window.")
-	fmt.Fprintln(w, "Every command accepts --data DIR to use a different data directory (default: "+server.DefaultDataDir()+").")
+	fmt.Fprintln(
+		w,
+		"Every command accepts --data DIR to use a different data directory (default: "+server.DefaultDataDir()+").",
+	)
 	fmt.Fprintln(w, "Run 'golangtakserver help COMMAND' for the options of one command.")
 }
 
@@ -307,4 +483,9 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// usesSystemData reports whether the command should use the system data folder because no other was chosen.
+func usesSystemData(a *args) bool {
+	return !a.has("data") && server.DataEnv() == "" && server.SystemDataDir() != ""
 }

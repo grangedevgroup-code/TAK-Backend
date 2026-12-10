@@ -18,6 +18,9 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 )
 
+// The largest radius the aircraft feed accepts, in nautical miles.
+const maxFeedRadiusNM = 250
+
 type userView struct {
 	Name      string       `json:"name"`
 	Admin     bool         `json:"admin"`
@@ -58,9 +61,27 @@ func (s *Server) viewUser(u User) userView {
 		c.DER = nil
 		certs = append(certs, c)
 	}
-	return userView{Name: u.Name, Admin: u.Admin, Disabled: u.Disabled, In: nz(u.In), Out: nz(u.Out), Inactive: nz(u.Inactive),
-		Callsign: u.Callsign, Team: u.Team, TeamRole: u.TeamRole, Note: u.Note, Created: u.Created, LastLogin: u.LastLogin,
-		Certs: certs, External: u.External, Online: online, Password: u.Hash != "", Email: u.Email, TwoFactor: u.TwoFactor, Pending: u.Pending}
+	return userView{
+		Name:      u.Name,
+		Admin:     u.Admin,
+		Disabled:  u.Disabled,
+		In:        nz(u.In),
+		Out:       nz(u.Out),
+		Inactive:  nz(u.Inactive),
+		Callsign:  u.Callsign,
+		Team:      u.Team,
+		TeamRole:  u.TeamRole,
+		Note:      u.Note,
+		Created:   u.Created,
+		LastLogin: u.LastLogin,
+		Certs:     certs,
+		External:  u.External,
+		Online:    online,
+		Password:  u.Hash != "",
+		Email:     u.Email,
+		TwoFactor: u.TwoFactor,
+		Pending:   u.Pending,
+	}
 }
 
 func (s *Server) apiUsers(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +125,7 @@ func (s *Server) apiUserCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.dir.UpdateUser(body.Name, func(u *User) error {
+	_, err := s.dir.UpdateUser(body.Name, func(u *User) error {
 		if body.Callsign != nil {
 			u.Callsign = strings.TrimSpace(*body.Callsign)
 		}
@@ -119,6 +140,9 @@ func (s *Server) apiUserCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if s.saveFailed(w, "user", err) {
+		return
+	}
 	s.log.Info("user created", "name", body.Name, "admin", admin, "by", identityOf(r).Name)
 	u, _ := s.dir.User(body.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"user": s.viewUser(u), "password": generated})
@@ -351,7 +375,10 @@ func (s *Server) apiTokenDelete(w http.ResponseWriter, r *http.Request) {
 	tid := r.PathValue("id")
 	for _, t := range s.dir.Tokens() {
 		if t.ID == tid && (id.Admin || t.User == id.Name) {
-			s.dir.DeleteToken(tid)
+			err := s.dir.DeleteToken(tid)
+			if s.saveFailed(w, "token", err) {
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 			return
 		}
@@ -391,7 +418,7 @@ func (s *Server) apiFileUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasSuffix(strings.ToLower(res.Name), ".zip") {
-		s.res.Update(res.UID, func(x *Resource) {
+		_, err := s.res.Update(res.UID, func(x *Resource) {
 			x.Package = true
 			if !slices.Contains(x.Keywords, "missionpackage") {
 				x.Keywords = append(x.Keywords, "missionpackage")
@@ -400,6 +427,9 @@ func (s *Server) apiFileUpload(w http.ResponseWriter, r *http.Request) {
 				x.MIMEType = "application/x-zip-compressed"
 			}
 		})
+		if s.saveFailed(w, "file details", err) {
+			return
+		}
 		res, _ = s.res.Get(res.UID)
 	}
 	s.log.Info("file uploaded from dashboard", "name", res.Name, "by", id.Name)
@@ -467,12 +497,28 @@ func (s *Server) apiFileShare(w http.ResponseWriter, r *http.Request) {
 		To   []string `json:"to"`
 		Host string   `json:"host"`
 	}
-	decodeBody(r, &body)
+	// The body is optional, so a missing one keeps the server address.
+	_ = decodeBody(r, &body)
 	host := firstNonEmpty(body.Host, s.Config().Address)
 	url := fmt.Sprintf("https://%s:%d/Marti/sync/content?hash=%s", HostForURL(host), s.Config().Ports.HTTPS, res.UID)
 	e := cot.New(cot.NewUID(), "b-f-t-r", "h-e", 10*time.Minute)
-	e.Detail.AddNew("fileshare", "filename", res.Name, "senderUrl", url, "sizeInBytes", itoa(int(res.Size)), "sha256", res.Hash,
-		"senderUid", s.UID(), "senderCallsign", s.Config().Name, "name", strings.TrimSuffix(res.Name, filepath.Ext(res.Name)))
+	e.Detail.AddNew(
+		"fileshare",
+		"filename",
+		res.Name,
+		"senderUrl",
+		url,
+		"sizeInBytes",
+		itoa(int(res.Size)),
+		"sha256",
+		res.Hash,
+		"senderUid",
+		s.UID(),
+		"senderCallsign",
+		s.Config().Name,
+		"name",
+		strings.TrimSuffix(res.Name, filepath.Ext(res.Name)),
+	)
 	e.Detail.AddNew("ackrequest", "uid", cot.NewUID(), "ackrequested", "true", "tag", res.Name)
 	var dests []cot.Dest
 	for _, t := range body.To {
@@ -526,7 +572,7 @@ func (s *Server) apiMissionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(body.Name)
-	if name == "" || len(name) > 255 {
+	if name == "" || len(name) > maxNameChars {
 		apiError(w, http.StatusBadRequest, errors.New("mission name is required"))
 		return
 	}
@@ -547,8 +593,20 @@ func (s *Server) apiMissionCreate(w http.ResponseWriter, r *http.Request) {
 		if exists {
 			return m, true, errors.New("a mission with that name already exists")
 		}
-		m = Mission{Name: name, GUID: cot.NewUID(), Description: body.Description, Tool: "public", Created: time.Now().UTC(), CreatorUID: s.UID(),
-			CreatorUser: id.Name, Groups: body.Groups, DefaultRole: role, InviteOnly: body.InviteOnly, Expiration: -1, Keywords: []string{}}
+		m = Mission{
+			Name:        name,
+			GUID:        cot.NewUID(),
+			Description: body.Description,
+			Tool:        "public",
+			Created:     time.Now().UTC(),
+			CreatorUID:  s.UID(),
+			CreatorUser: id.Name,
+			Groups:      body.Groups,
+			DefaultRole: role,
+			InviteOnly:  body.InviteOnly,
+			Expiration:  -1,
+			Keywords:    []string{},
+		}
 		if body.Password != "" {
 			m.PasswordHash = HashPassword(body.Password)
 		}
@@ -573,7 +631,16 @@ func (s *Server) apiMissionGet(w http.ResponseWriter, r *http.Request) {
 	subs := []map[string]any{}
 	for _, sub := range m.Subs {
 		dev, _ := s.devices.Get(sub.ClientUID)
-		subs = append(subs, map[string]any{"clientUid": sub.ClientUID, "callsign": dev.Callsign, "username": sub.Username, "role": sub.Role, "created": sub.Created})
+		subs = append(
+			subs,
+			map[string]any{
+				"clientUid": sub.ClientUID,
+				"callsign":  dev.Callsign,
+				"username":  sub.Username,
+				"role":      sub.Role,
+				"created":   sub.Created,
+			},
+		)
 	}
 	j["subscriptions"] = subs
 	j["invitations"] = m.Invites
@@ -591,7 +658,10 @@ func (s *Server) apiMissionDelete(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, errors.New("only the mission creator or an administrator can delete it"))
 		return
 	}
-	s.missions.db.Delete(m.Name)
+	err := s.missions.db.Delete(m.Name)
+	if s.saveFailed(w, "mission", err) {
+		return
+	}
 	s.missions.DeleteAllCoT(m.Name)
 	s.notifyMissionAll(m, "t-x-m-d", "DELETE", s.UID())
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -681,7 +751,10 @@ func (s *Server) apiProfileCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiProfileDelete(w http.ResponseWriter, r *http.Request) {
-	s.profiles.DeleteItem(r.PathValue("id"))
+	err := s.profiles.DeleteItem(r.PathValue("id"))
+	if s.saveFailed(w, "device profile", err) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -702,14 +775,23 @@ func (s *Server) apiPluginUpload(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err)
 		return
 	}
-	fname = safeFileName(firstNonEmpty(q.Get("file"), fname, hash[:12]+".apk"))
+	fname = safeFileName(firstNonEmpty(q.Get("file"), fname, hash[:shortHashChars]+".apk"))
 	meta := apkInfo(s.res.blobs.Path(hash))
 	pl := Plugin{
 		Platform: firstNonEmpty(q.Get("platform"), "Android"), Type: firstNonEmpty(q.Get("type"), "plugin"),
-		Package: firstNonEmpty(q.Get("package"), meta.Package), Name: firstNonEmpty(q.Get("name"), meta.Label, strings.TrimSuffix(fname, filepath.Ext(fname))),
-		Version: firstNonEmpty(q.Get("version"), meta.Version, "1.0"), Revision: firstNonEmpty(q.Get("revision"), meta.Code, "1"),
+		Package: firstNonEmpty(
+			q.Get("package"),
+			meta.Package,
+		), Name: firstNonEmpty(q.Get("name"), meta.Label, strings.TrimSuffix(fname, filepath.Ext(fname))),
+		Version: firstNonEmpty(
+			q.Get("version"),
+			meta.Version,
+			"1.0",
+		), Revision: firstNonEmpty(q.Get("revision"), meta.Code, "1"),
 		File: fname, Hash: hash, Size: size, Description: q.Get("description"), OSRequired: firstNonEmpty(q.Get("osRequired"), meta.MinSDK),
-		TAKPrereq: q.Get("takPrereq"), ATAKVersion: q.Get("atakVersion"), Enrollment: boolParam(r, "enrollment"), Connection: boolParam(r, "connection"),
+		TAKPrereq: q.Get(
+			"takPrereq",
+		), ATAKVersion: q.Get("atakVersion"), Enrollment: boolParam(r, "enrollment"), Connection: boolParam(r, "connection"),
 	}
 	if pl.Package == "" {
 		apiError(w, http.StatusBadRequest, errors.New("could not read the package name from the APK; pass ?package="))
@@ -730,7 +812,10 @@ func (s *Server) apiPluginUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiPluginDelete(w http.ResponseWriter, r *http.Request) {
-	s.profiles.DeletePlugin(r.PathValue("id"))
+	err := s.profiles.DeletePlugin(r.PathValue("id"))
+	if s.saveFailed(w, "plugin", err) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -825,7 +910,12 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		old := append([]PeerConfig(nil), c.Peers...)
 		oldFeeds := append([]DataFeedConfig(nil), c.DataFeeds...)
 		oldPlugins := append([]PluginConfig(nil), c.Plugins...)
-		oldBind, oldKey, oldMail, oldTG, oldMetrics, oldCA := c.LDAP.BindPassword, c.Feeds.ADSB.APIKey, c.Email.Password, c.Telegram.Token, c.Metrics.Token, c.Certificates.External.Password
+		oldBind := c.LDAP.BindPassword
+		oldKey := c.Feeds.ADSB.APIKey
+		oldMail := c.Email.Password
+		oldTG := c.Telegram.Token
+		oldMetrics := c.Metrics.Token
+		oldCA := c.Certificates.External.Password
 		oldOAuth, oldCW := c.OAuth.ClientSecret, c.Metrics.CloudWatch.SecretAccessKey
 		if err := jsonUnmarshalStrict(body, c); err != nil {
 			return err
@@ -914,8 +1004,14 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	tb, _ := json.Marshal(before.Telegram)
 	tn, _ := json.Marshal(next.Telegram)
 	mn, _ := json.Marshal(next.Meshtastic)
-	restart := before.Ports != next.Ports || before.Bind != next.Bind || before.Mesh.Enabled != next.Mesh.Enabled || before.Mesh.Send != next.Mesh.Send || string(mb) != string(mn) ||
-		strings.Join(before.Mesh.Groups, ",") != strings.Join(next.Mesh.Groups, ",") || before.Federation.Enabled != next.Federation.Enabled || string(vb) != string(vn) || string(ob) != string(on) || string(tb) != string(tn)
+	restart := before.Ports != next.Ports || before.Bind != next.Bind ||
+		before.Mesh.Enabled != next.Mesh.Enabled || before.Mesh.Send != next.Mesh.Send ||
+		string(mb) != string(mn) ||
+		strings.Join(before.Mesh.Groups, ",") != strings.Join(next.Mesh.Groups, ",") ||
+		before.Federation.Enabled != next.Federation.Enabled ||
+		string(vb) != string(vn) ||
+		string(ob) != string(on) ||
+		string(tb) != string(tn)
 	if string(ab) != string(an) && next.ACME.Enabled && s.acme != nil {
 		select {
 		case s.acme.kick <- struct{}{}:
@@ -941,7 +1037,7 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 func validateConfig(c *Config) error {
 	seen := map[string]string{}
 	check := func(name string, port int, proto string) error {
-		if port < 0 || port > 65535 {
+		if port < 0 || port > maxPort {
 			return fmt.Errorf("%s port %d is out of range", name, port)
 		}
 		if port == 0 {
@@ -982,7 +1078,7 @@ func validateConfig(c *Config) error {
 	if t := c.Federation.Token; c.Federation.Enabled && t.Enabled {
 		port := t.Port
 		if port <= 0 {
-			port = 9002
+			port = defaultFedTokenPort
 		}
 		if err := check("federation token port", port, "tcp"); err != nil {
 			return err
@@ -1051,10 +1147,10 @@ func validateConfig(c *Config) error {
 		return errors.New("replay must be all, sa or none")
 	}
 	if a := c.Feeds.ADSB; a.Enabled {
-		if a.Lat < -90 || a.Lat > 90 || a.Lon < -180 || a.Lon > 180 {
+		if !onGlobe(a.Lat, a.Lon) {
 			return errors.New("ADS-B center must be a valid latitude and longitude")
 		}
-		if a.RadiusNM <= 0 || a.RadiusNM > 250 {
+		if a.RadiusNM <= 0 || a.RadiusNM > maxFeedRadiusNM {
 			return errors.New("ADS-B radius must be between 1 and 250 nautical miles")
 		}
 		if !strings.HasPrefix(a.URL, "http://") && !strings.HasPrefix(a.URL, "https://") {
@@ -1070,7 +1166,7 @@ func validateConfig(c *Config) error {
 		}
 	}
 	if m := c.Meshtastic; m.Enabled {
-		if m.BrokerPort < 0 || m.BrokerPort > 65535 {
+		if m.BrokerPort < 0 || m.BrokerPort > maxPort {
 			return errors.New("the Meshtastic broker port is out of range")
 		}
 		if m.BrokerPort > 0 {
@@ -1103,7 +1199,7 @@ func validateConfig(c *Config) error {
 		if strings.TrimSpace(a.Username) == "" {
 			return errors.New("the AIS feed needs an AISHub user name")
 		}
-		if a.South < -90 || a.North > 90 || a.South >= a.North || a.West < -180 || a.East > 180 || a.West >= a.East {
+		if !validArea(a.South, a.West, a.North, a.East) {
 			return errors.New("the AIS area must be south < north and west < east")
 		}
 	}
@@ -1117,12 +1213,21 @@ func (s *Server) apiRenewServerCert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	leaf := s.pki.ServerLeaf()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "expires": leaf.NotAfter, "names": append(append([]string{}, leaf.DNSNames...), ipStrings(leaf.IPAddresses)...)})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{
+			"ok":      true,
+			"expires": leaf.NotAfter,
+			"names":   append(append([]string{}, leaf.DNSNames...), ipStrings(leaf.IPAddresses)...),
+		},
+	)
 }
 
 func (s *Server) apiBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="golangtakserver-backup-`+time.Now().UTC().Format("20060102-150405")+`.zip"`)
+	w.Header().
+		Set("Content-Disposition", `attachment; filename="golangtakserver-backup-`+time.Now().UTC().Format("20060102-150405")+`.zip"`)
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 	include := boolParam(r, "files")
@@ -1140,7 +1245,8 @@ func (s *Server) apiBackup(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), ".tmp") || strings.HasPrefix(d.Name(), ".upload") || rel == "control.token" || rel == "golangtakserver.lock" {
+		if strings.HasPrefix(d.Name(), ".tmp") || strings.HasPrefix(d.Name(), ".upload") || rel == "control.token" ||
+			rel == "golangtakserver.lock" {
 			return nil
 		}
 		f, err := os.Open(path) // #nosec G122 -- walks the server's own data directory

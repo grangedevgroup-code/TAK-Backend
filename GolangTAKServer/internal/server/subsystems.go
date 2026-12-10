@@ -10,6 +10,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
 
+const restartPause = 500 * time.Millisecond
+
 func (s *Server) initSubsystems() error {
 	var err error
 	if s.tokenKey, err = loadTokenKey(s.DataDir); err != nil {
@@ -103,7 +105,21 @@ func (s *Server) initSubsystems() error {
 		s.deliverStored(c)
 		s.announceLocalContact(c)
 		info := c.Info()
-		s.log.Info("device identified", "callsign", info.Callsign, "uid", info.UID, "platform", info.Platform, "version", info.Version, "user", c.User(), "remote", c.Remote)
+		s.log.Info(
+			"device identified",
+			"callsign",
+			info.Callsign,
+			"uid",
+			info.UID,
+			"platform",
+			info.Platform,
+			"version",
+			info.Version,
+			"user",
+			c.User(),
+			"remote",
+			c.Remote,
+		)
 	}
 	s.hub.OnRemove = func(c *Client) {
 		s.clusterPresence(c, false)
@@ -291,7 +307,7 @@ func (s *Server) apiRestart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) requestRestart() {
 	go func() {
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(restartPause)
 		select {
 		case s.restart <- struct{}{}:
 		default:

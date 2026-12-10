@@ -62,6 +62,72 @@ func boxes(b []byte, fn func(typ string, body []byte) error) error {
 	return nil
 }
 
+// Flags of a track run box that say which fields it carries.
+const (
+	trunDataOffset       = 0x1
+	trunFirstSampleFlags = 0x4
+	trunSampleDuration   = 0x100
+	trunSampleSize       = 0x200
+	trunSampleFlags      = 0x400
+	trunSampleCTSOffset  = 0x800
+
+	// A sample with this flag set is not a sync sample, so it is not a key frame.
+	sampleNonSync = 0x00010000
+
+	trunHeaderBytes = 8
+	trunFieldBytes  = 4
+)
+
+var errShortTrun = errors.New("a track run box is shorter than the samples it lists")
+
+// parseTrun reads the samples listed in one track run box.
+func parseTrun(b []byte) ([]recSample, error) {
+	if len(b) < trunHeaderBytes {
+		return nil, nil
+	}
+	flags := uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	count := int(binary.BigEndian.Uint32(b[4:]))
+	p := b[trunHeaderBytes:]
+	field := func(present bool) (uint32, error) {
+		if !present {
+			return 0, nil
+		}
+		if len(p) < trunFieldBytes {
+			return 0, errShortTrun
+		}
+		v := binary.BigEndian.Uint32(p)
+		p = p[trunFieldBytes:]
+		return v, nil
+	}
+	if _, err := field(flags&trunDataOffset != 0); err != nil {
+		return nil, err
+	}
+	if _, err := field(flags&trunFirstSampleFlags != 0); err != nil {
+		return nil, err
+	}
+	var out []recSample
+	for i := 0; i < count; i++ {
+		var s recSample
+		var sampleFlags uint32
+		var err error
+		if s.dur, err = field(flags&trunSampleDuration != 0); err != nil {
+			return out, err
+		}
+		if s.size, err = field(flags&trunSampleSize != 0); err != nil {
+			return out, err
+		}
+		if sampleFlags, err = field(flags&trunSampleFlags != 0); err != nil {
+			return out, err
+		}
+		s.key = flags&trunSampleFlags != 0 && sampleFlags&sampleNonSync == 0
+		if _, err = field(flags&trunSampleCTSOffset != 0); err != nil {
+			return out, err
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
 func (w *MP4Writer) WriteFragment(frag []byte) error {
 	var entries []recSample
 	var mdat []byte
@@ -73,35 +139,12 @@ func (w *MP4Writer) WriteFragment(frag []byte) error {
 					return nil
 				}
 				return boxes(b, func(t string, b []byte) error {
-					if t != "trun" || len(b) < 8 {
+					if t != "trun" {
 						return nil
 					}
-					flags := uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
-					count := int(binary.BigEndian.Uint32(b[4:]))
-					p := b[8:]
-					if flags&0x1 != 0 {
-						p = p[4:]
-					}
-					if flags&0x4 != 0 {
-						p = p[4:]
-					}
-					for i := 0; i < count; i++ {
-						var s recSample
-						if flags&0x100 != 0 {
-							s.dur, p = binary.BigEndian.Uint32(p), p[4:]
-						}
-						if flags&0x200 != 0 {
-							s.size, p = binary.BigEndian.Uint32(p), p[4:]
-						}
-						if flags&0x400 != 0 {
-							s.key, p = binary.BigEndian.Uint32(p)&0x00010000 == 0, p[4:]
-						}
-						if flags&0x800 != 0 {
-							p = p[4:]
-						}
-						entries = append(entries, s)
-					}
-					return nil
+					samples, err := parseTrun(b)
+					entries = append(entries, samples...)
+					return err
 				})
 			})
 		case "mdat":
@@ -134,13 +177,59 @@ func (w *MP4Writer) moov(dataOffset uint64) []byte {
 	ts := uint32(liveTimescale)
 	dur := w.total
 	durMS := uint32(dur * 1000 / uint64(ts))
-	mvhd := fullBox("mvhd", 0, 0, u32(0), u32(0), u32(1000), u32(durMS), u32(0x00010000), u16(0x0100), make([]byte, 10), unityMatrix, make([]byte, 24), u32(2))
-	tkhd := fullBox("tkhd", 0, 3, u32(0), u32(0), u32(1), u32(0), u32(durMS), make([]byte, 8), u16(0), u16(0), u16(0), u16(0), unityMatrix, u32(uint32(w.info.Width)<<16), u32(uint32(w.info.Height)<<16))
+	mvhd := fullBox(
+		"mvhd",
+		0,
+		0,
+		u32(0),
+		u32(0),
+		u32(1000),
+		u32(durMS),
+		u32(0x00010000),
+		u16(0x0100),
+		make([]byte, 10),
+		unityMatrix,
+		make([]byte, 24),
+		u32(2),
+	)
+	tkhd := fullBox(
+		"tkhd",
+		0,
+		3,
+		u32(0),
+		u32(0),
+		u32(1),
+		u32(0),
+		u32(durMS),
+		make([]byte, 8),
+		u16(0),
+		u16(0),
+		u16(0),
+		u16(0),
+		unityMatrix,
+		u32(uint32(w.info.Width)<<16),
+		u32(uint32(w.info.Height)<<16),
+	)
 	mdhd := fullBox("mdhd", 0, 0, u32(0), u32(0), u32(ts), u32(uint32(dur)), u16(0x55c4), u16(0))
-	hdlr := fullBox("hdlr", 0, 0, u32(0), []byte("vide"), make([]byte, 12), []byte("VideoHandler\x00"))
+	hdlr := fullBox("hdlr", 0, 0, u32(0), []byte("vide"), make([]byte, hdlrReservedBytes), []byte("VideoHandler\x00"))
 	vmhd := fullBox("vmhd", 0, 1, make([]byte, 8))
 	dinf := box("dinf", fullBox("dref", 0, 0, u32(1), fullBox("url ", 0, 1)))
-	avc1 := box("avc1", make([]byte, 6), u16(1), make([]byte, 16), u16(uint16(w.info.Width)), u16(uint16(w.info.Height)), u32(0x00480000), u32(0x00480000), u32(0), u16(1), make([]byte, 32), u16(0x18), u16(0xffff), avcC(w.sps, w.pps))
+	avc1 := box(
+		"avc1",
+		make([]byte, 6),
+		u16(1),
+		make([]byte, 16),
+		u16(uint16(w.info.Width)),
+		u16(uint16(w.info.Height)),
+		u32(0x00480000),
+		u32(0x00480000),
+		u32(0),
+		u16(1),
+		make([]byte, 32),
+		u16(0x18),
+		u16(0xffff),
+		avcC(w.sps, w.pps),
+	)
 	stsd := fullBox("stsd", 0, 0, u32(1), avc1)
 	var stts []byte
 	runs := 0
@@ -179,7 +268,7 @@ func (w *MP4Writer) Close() error {
 		w.data.Close()
 		return errors.New("nothing was recorded")
 	}
-	ftyp := box("ftyp", []byte("isom"), u32(512), []byte("isomiso2avc1mp41"))
+	ftyp := box("ftyp", []byte("isom"), u32(mp4MinorVersion), []byte("isomiso2avc1mp41"))
 	mdatHdr := make([]byte, 16)
 	binary.BigEndian.PutUint32(mdatHdr, 1)
 	copy(mdatHdr[4:], "mdat")

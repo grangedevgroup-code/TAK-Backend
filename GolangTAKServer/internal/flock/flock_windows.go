@@ -24,7 +24,14 @@ const (
 
 func lockFile(f *os.File) error {
 	ol := syscall.Overlapped{OffsetHigh: 1}
-	r, _, err := procLockFileEx.Call(f.Fd(), lockfileExclusiveLock|lockfileFailImmediately, 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
+	r, _, err := procLockFileEx.Call(
+		f.Fd(),
+		lockfileExclusiveLock|lockfileFailImmediately,
+		0,
+		1,
+		0,
+		uintptr(unsafe.Pointer(&ol)),
+	)
 	if r != 0 {
 		return nil
 	}

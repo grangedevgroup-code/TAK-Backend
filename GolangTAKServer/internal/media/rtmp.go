@@ -20,9 +20,53 @@ import (
 )
 
 const (
-	rtmpChunkOut   = 4096
-	rtmpWindow     = 2500000
-	rtmpMaxMessage = 16 << 20
+	rtmpChunkOutBytes   = 4096
+	rtmpWindowBytes     = 2500000
+	rtmpMaxMessageBytes = 16 << 20
+
+	// The one stream id handed out to a publishing client.
+	rtmpPublishStreamID = 1
+
+	rtmpVersion         = 3
+	rtmpHandshakeBytes  = 1536
+	rtmpMaxChunkStreams = 64
+
+	// Chunk stream ids, with the first id that needs an extra byte to encode.
+	rtmpControlStream  = 2
+	rtmpCommandStream  = 3
+	rtmpFirstLongCSID  = 64
+	rtmpCSIDByteValues = 256
+
+	// Header sizes of chunk formats 0, 1 and 2, before any extended timestamp.
+	rtmpFullHeaderBytes  = 11
+	rtmpShortHeaderBytes = 7
+	rtmpDeltaHeaderBytes = 3
+
+	// Message types.
+	rtmpSetChunkSize     = 1
+	rtmpAcknowledgement  = 3
+	rtmpUserControl      = 4
+	rtmpWindowAckSize    = 5
+	rtmpSetPeerBandwidth = 6
+	rtmpAudio            = 8
+	rtmpVideo            = 9
+	rtmpCommandAMF3      = 17
+	rtmpCommandAMF0      = 20
+
+	// FLV codec ids and the packet type that carries media rather than setup data.
+	flvCodecAVC   = 7
+	flvCodecAAC   = 10
+	flvMediaFrame = 1
+
+	// Media held back while waiting for the codec setup of every track.
+	rtmpMaxPending       = 200
+	rtmpAudioWait        = 2 * time.Second
+	rtmpWriteTimeout     = 10 * time.Second
+	rtmpAcceptPause      = 50 * time.Millisecond
+	rtmpHandshakeTimeout = 15 * time.Second
+
+	// AAC frames larger than the 13-bit size field of an RTP AU header cannot be sent.
+	maxAACFrameBytes = 1<<13 - 1
 )
 
 type RTMPServer struct {
@@ -56,7 +100,7 @@ func (s *RTMPServer) Serve(ln net.Listener) error {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(rtmpAcceptPause)
 			continue
 		}
 		s.mu.Lock()
@@ -72,8 +116,15 @@ func (s *RTMPServer) Serve(ln net.Listener) error {
 				delete(s.conns, nc)
 				s.mu.Unlock()
 			}()
-			c := &rtmpConn{s: s, nc: nc, br: bufio.NewReaderSize(nc, 64<<10), inChunk: 128, chunks: map[uint32]*rtmpChunkState{}}
-			if err := c.run(); err != nil && s.Log != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+			c := &rtmpConn{
+				s:       s,
+				nc:      nc,
+				br:      bufio.NewReaderSize(nc, 64<<10),
+				inChunk: 128,
+				chunks:  map[uint32]*rtmpChunkState{},
+			}
+			if err := c.run(); err != nil && s.Log != nil && !errors.Is(err, io.EOF) &&
+				!errors.Is(err, net.ErrClosed) {
 				s.Log.Warn("rtmp connection ended", "remote", nc.RemoteAddr().String(), "err", err)
 			}
 		}()
@@ -130,7 +181,7 @@ type rtmpMedia struct {
 }
 
 func (c *rtmpConn) run() error {
-	c.nc.SetDeadline(time.Now().Add(15 * time.Second))
+	c.nc.SetDeadline(time.Now().Add(rtmpHandshakeTimeout))
 	if err := c.handshake(); err != nil {
 		return err
 	}
@@ -155,22 +206,22 @@ func (c *rtmpConn) run() error {
 }
 
 func (c *rtmpConn) handshake() error {
-	c1 := make([]byte, 1537)
+	c1 := make([]byte, 1+rtmpHandshakeBytes)
 	if _, err := io.ReadFull(c.br, c1); err != nil {
 		return err
 	}
-	if c1[0] != 3 {
+	if c1[0] != rtmpVersion {
 		return fmt.Errorf("unsupported rtmp version %d", c1[0])
 	}
-	s1 := make([]byte, 1536)
+	s1 := make([]byte, rtmpHandshakeBytes)
 	binary.BigEndian.PutUint32(s1, uint32(time.Now().Unix()))
 	rand.Read(s1[8:])
-	out := append([]byte{3}, s1...)
+	out := append([]byte{rtmpVersion}, s1...)
 	out = append(out, c1[1:]...)
 	if _, err := c.nc.Write(out); err != nil {
 		return err
 	}
-	c2 := make([]byte, 1536)
+	c2 := make([]byte, rtmpHandshakeBytes)
 	_, err := io.ReadFull(c.br, c2)
 	return err
 }
@@ -198,52 +249,52 @@ func (c *rtmpConn) readMessage() (byte, uint32, uint32, []byte, error) {
 			if err != nil {
 				return 0, 0, 0, nil, err
 			}
-			csid = 64 + uint32(b[0])
+			csid = rtmpFirstLongCSID + uint32(b[0])
 		case 1:
 			b, err := c.read(2)
 			if err != nil {
 				return 0, 0, 0, nil, err
 			}
-			csid = 64 + uint32(b[0]) + uint32(b[1])*256
+			csid = rtmpFirstLongCSID + uint32(b[0]) + uint32(b[1])*rtmpCSIDByteValues
 		}
-		st := c.chunks[csid]
-		if st == nil {
+		chunk := c.chunks[csid]
+		if chunk == nil {
 			if format != 0 {
 				return 0, 0, 0, nil, errors.New("rtmp chunk stream started without a full header")
 			}
-			if len(c.chunks) > 64 {
+			if len(c.chunks) > rtmpMaxChunkStreams {
 				return 0, 0, 0, nil, errors.New("too many rtmp chunk streams")
 			}
-			st = &rtmpChunkState{}
-			c.chunks[csid] = st
+			chunk = &rtmpChunkState{}
+			c.chunks[csid] = chunk
 		}
 		var tsField uint32
 		switch format {
 		case 0:
-			b, err := c.read(11)
+			b, err := c.read(rtmpFullHeaderBytes)
 			if err != nil {
 				return 0, 0, 0, nil, err
 			}
 			tsField = be24(b)
-			st.length, st.typ, st.streamID = be24(b[3:]), b[6], binary.LittleEndian.Uint32(b[7:])
+			chunk.length, chunk.typ, chunk.streamID = be24(b[3:]), b[6], binary.LittleEndian.Uint32(b[7:])
 		case 1:
-			b, err := c.read(7)
+			b, err := c.read(rtmpShortHeaderBytes)
 			if err != nil {
 				return 0, 0, 0, nil, err
 			}
 			tsField = be24(b)
-			st.length, st.typ = be24(b[3:]), b[6]
+			chunk.length, chunk.typ = be24(b[3:]), b[6]
 		case 2:
-			b, err := c.read(3)
+			b, err := c.read(rtmpDeltaHeaderBytes)
 			if err != nil {
 				return 0, 0, 0, nil, err
 			}
 			tsField = be24(b)
 		}
 		if format < 3 {
-			st.extended = tsField == 0xffffff
+			chunk.extended = tsField == 0xffffff
 		}
-		if st.extended {
+		if chunk.extended {
 			b, err := c.read(4)
 			if err != nil {
 				return 0, 0, 0, nil, err
@@ -252,34 +303,40 @@ func (c *rtmpConn) readMessage() (byte, uint32, uint32, []byte, error) {
 				tsField = binary.BigEndian.Uint32(b)
 			}
 		}
-		if len(st.buf) == 0 {
+		if len(chunk.buf) == 0 {
 			switch format {
 			case 0:
-				st.ts = tsField
+				chunk.ts = tsField
 			case 1, 2:
-				st.delta = tsField
-				st.ts += tsField
+				chunk.delta = tsField
+				chunk.ts += tsField
 			case 3:
-				st.ts += st.delta
+				chunk.ts += chunk.delta
 			}
 		}
-		if st.length > rtmpMaxMessage {
+		if chunk.length > rtmpMaxMessageBytes {
 			return 0, 0, 0, nil, errors.New("rtmp message too large")
 		}
-		n := min(st.length-uint32(len(st.buf)), c.inChunk)
+		n := min(chunk.length-uint32(len(chunk.buf)), c.inChunk)
 		b, err := c.read(int(n))
 		if err != nil {
 			return 0, 0, 0, nil, err
 		}
-		st.buf = append(st.buf, b...)
-		if c.received-c.acked >= rtmpWindow {
+		chunk.buf = append(chunk.buf, b...)
+		if c.received-c.acked >= rtmpWindowBytes {
 			c.acked = c.received
-			c.send(2, 3, 0, 0, binary.BigEndian.AppendUint32(nil, uint32(c.received)))
+			c.send(
+				rtmpControlStream,
+				rtmpAcknowledgement,
+				0,
+				0,
+				binary.BigEndian.AppendUint32(nil, uint32(c.received)),
+			)
 		}
-		if uint32(len(st.buf)) >= st.length {
-			msg := st.buf
-			st.buf = nil
-			return st.typ, st.ts, st.streamID, msg, nil
+		if uint32(len(chunk.buf)) >= chunk.length {
+			msg := chunk.buf
+			chunk.buf = nil
+			return chunk.typ, chunk.ts, chunk.streamID, msg, nil
 		}
 	}
 }
@@ -297,32 +354,32 @@ func (c *rtmpConn) send(csid uint32, typ byte, ts, sid uint32, payload []byte) e
 		} else {
 			out = append(out, 0xc0|byte(csid))
 		}
-		n := min(len(payload), rtmpChunkOut)
+		n := min(len(payload), rtmpChunkOutBytes)
 		out = append(out, payload[:n]...)
 		payload = payload[n:]
 		first = false
 	}
-	c.nc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	c.nc.SetWriteDeadline(time.Now().Add(rtmpWriteTimeout))
 	_, err := c.nc.Write(out)
 	return err
 }
 
 func (c *rtmpConn) command(sid uint32, vals ...any) error {
-	return c.send(3, 20, 0, sid, amfEncode(vals...))
+	return c.send(rtmpCommandStream, rtmpCommandAMF0, 0, sid, amfEncode(vals...))
 }
 
 func (c *rtmpConn) handle(typ byte, ts, sid uint32, msg []byte) error {
 	switch typ {
-	case 1:
+	case rtmpSetChunkSize:
 		if len(msg) >= 4 {
 			size := binary.BigEndian.Uint32(msg) & 0x7fffffff
-			if size < 1 || size > rtmpMaxMessage {
+			if size < 1 || size > rtmpMaxMessageBytes {
 				return errors.New("bad rtmp chunk size")
 			}
 			c.inChunk = size
 		}
-	case 20, 17:
-		if typ == 17 && len(msg) > 0 {
+	case rtmpCommandAMF0, rtmpCommandAMF3:
+		if typ == rtmpCommandAMF3 && len(msg) > 0 {
 			msg = msg[1:]
 		}
 		vals, err := amfDecode(msg)
@@ -330,7 +387,7 @@ func (c *rtmpConn) handle(typ byte, ts, sid uint32, msg []byte) error {
 			return err
 		}
 		return c.handleCommand(sid, vals)
-	case 8, 9:
+	case rtmpAudio, rtmpVideo:
 		return c.media(typ, ts, msg)
 	}
 	return nil
@@ -370,14 +427,31 @@ func (c *rtmpConn) handleCommand(sid uint32, vals []any) error {
 				c.query = v
 			}
 		}
-		c.send(2, 5, 0, 0, binary.BigEndian.AppendUint32(nil, rtmpWindow))
-		c.send(2, 6, 0, 0, append(binary.BigEndian.AppendUint32(nil, rtmpWindow), 2))
-		c.send(2, 1, 0, 0, binary.BigEndian.AppendUint32(nil, rtmpChunkOut))
-		return c.command(0, "_result", tx, amfObject{"fmsVer": "FMS/3,0,1,123", "capabilities": 31.0}, amfObject{"level": "status", "code": "NetConnection.Connect.Success", "description": "Connection succeeded.", "objectEncoding": 0.0})
+		c.send(rtmpControlStream, rtmpWindowAckSize, 0, 0, binary.BigEndian.AppendUint32(nil, rtmpWindowBytes))
+		c.send(
+			rtmpControlStream,
+			rtmpSetPeerBandwidth,
+			0,
+			0,
+			append(binary.BigEndian.AppendUint32(nil, rtmpWindowBytes), 2),
+		)
+		c.send(rtmpControlStream, rtmpSetChunkSize, 0, 0, binary.BigEndian.AppendUint32(nil, rtmpChunkOutBytes))
+		return c.command(
+			0,
+			"_result",
+			tx,
+			amfObject{"fmsVer": "FMS/3,0,1,123", "capabilities": 31.0},
+			amfObject{
+				"level":          "status",
+				"code":           "NetConnection.Connect.Success",
+				"description":    "Connection succeeded.",
+				"objectEncoding": 0.0,
+			},
+		)
 	case "releaseStream", "FCPublish", "_checkbw":
 		return c.command(0, "_result", tx, nil, amfUndefined{})
 	case "createStream":
-		return c.command(0, "_result", tx, nil, 1.0)
+		return c.command(0, "_result", tx, nil, float64(rtmpPublishStreamID))
 	case "publish":
 		key := amfStr(vals, 3)
 		name, q, _ := strings.Cut(key, "?")
@@ -393,9 +467,20 @@ func (c *rtmpConn) handleCommand(sid uint32, vals []any) error {
 			return err
 		}
 		if c.s.Auth != nil {
-			user, err := c.s.Auth(query.Get("user"), firstNonEmpty(query.Get("pass"), query.Get("password")), true, path, c.nc.RemoteAddr().String())
+			user, err := c.s.Auth(
+				query.Get("user"),
+				firstNonEmpty(query.Get("pass"), query.Get("password")),
+				true,
+				path,
+				c.nc.RemoteAddr().String(),
+			)
 			if err != nil {
-				c.status(sid, "error", "NetStream.Publish.Unauthorized", "sign in with ?user=NAME&pass=PASSWORD on the stream URL")
+				c.status(
+					sid,
+					"error",
+					"NetStream.Publish.Unauthorized",
+					"sign in with ?user=NAME&pass=PASSWORD on the stream URL",
+				)
 				return err
 			}
 			c.user = user
@@ -406,7 +491,7 @@ func (c *rtmpConn) handleCommand(sid uint32, vals []any) error {
 		}
 		c.path = path
 		c.started = time.Now()
-		c.send(2, 4, 0, 0, []byte{0, 0, 0, 0, 0, byte(sid)})
+		c.send(rtmpControlStream, rtmpUserControl, 0, 0, []byte{0, 0, 0, 0, 0, byte(sid)})
 		return c.status(sid, "status", "NetStream.Publish.Start", "Publishing "+path)
 	case "FCUnpublish", "deleteStream", "closeStream":
 		return io.EOF
@@ -418,16 +503,16 @@ func (c *rtmpConn) handleCommand(sid uint32, vals []any) error {
 }
 
 func (c *rtmpConn) status(sid uint32, level, code, desc string) error {
-	return c.command(sid, "onStatus", 0.0, nil, amfObject{"level": level, "code": code, "description": desc})
+	return c.command(sid, "onStatus", float64(0), nil, amfObject{"level": level, "code": code, "description": desc})
 }
 
 func (c *rtmpConn) media(typ byte, ts uint32, msg []byte) error {
 	if c.path == "" || len(msg) == 0 {
 		return nil
 	}
-	if typ == 9 {
+	if typ == rtmpVideo {
 		if c.video == nil {
-			if msg[0]&0x0f != 7 {
+			if msg[0]&0x0f != flvCodecAVC {
 				return errors.New("only H.264 video is supported over RTMP")
 			}
 			if len(msg) >= 5 && msg[1] == 0 {
@@ -443,7 +528,7 @@ func (c *rtmpConn) media(typ byte, ts uint32, msg []byte) error {
 			}
 			return nil
 		}
-	} else if c.audio == nil && msg[0]>>4 == 10 && len(msg) >= 2 && msg[1] == 0 {
+	} else if c.audio == nil && msg[0]>>4 == flvCodecAAC && len(msg) >= 2 && msg[1] == 0 {
 		a, err := parseAACConfig(msg[2:])
 		if err == nil {
 			c.audio = a
@@ -452,13 +537,13 @@ func (c *rtmpConn) media(typ byte, ts uint32, msg []byte) error {
 	}
 	if c.stream == nil {
 		if c.video == nil {
-			if len(c.pending) < 200 {
+			if len(c.pending) < rtmpMaxPending {
 				c.pending = append(c.pending, rtmpMedia{typ: typ, ts: ts, data: msg})
 				return nil
 			}
 			return errors.New("the RTMP stream sent no H.264 configuration")
 		}
-		if c.audio == nil && time.Since(c.started) < 2*time.Second && len(c.pending) < 200 {
+		if c.audio == nil && time.Since(c.started) < rtmpAudioWait && len(c.pending) < rtmpMaxPending {
 			c.pending = append(c.pending, rtmpMedia{typ: typ, ts: ts, data: msg})
 			return nil
 		}
@@ -478,17 +563,34 @@ func (c *rtmpConn) media(typ byte, ts uint32, msg []byte) error {
 func (c *rtmpConn) startStream() error {
 	var sdp strings.Builder
 	sdp.WriteString("v=0\r\ns=RTMP\r\nt=0 0\r\n")
-	fmt.Fprintf(&sdp, "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;profile-level-id=%s;sprop-parameter-sets=%s,%s\r\na=control:trackID=0\r\n",
-		hex.EncodeToString(c.video.sps[1:4]), base64.StdEncoding.EncodeToString(c.video.sps), base64.StdEncoding.EncodeToString(c.video.pps))
+	fmt.Fprintf(
+		&sdp,
+		"m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;profile-level-id=%s;sprop-parameter-sets=%s,%s\r\na=control:trackID=0\r\n",
+		hex.EncodeToString(
+			c.video.sps[1:4],
+		),
+		base64.StdEncoding.EncodeToString(c.video.sps),
+		base64.StdEncoding.EncodeToString(c.video.pps),
+	)
 	if c.audio != nil {
-		fmt.Fprintf(&sdp, "m=audio 0 RTP/AVP 97\r\na=rtpmap:97 MPEG4-GENERIC/%d/%d\r\na=fmtp:97 streamtype=5;profile-level-id=1;mode=AAC-hbr;sizelength=13;indexlength=3;indexdeltalength=3;config=%s\r\na=control:trackID=1\r\n",
-			c.audio.rate, c.audio.channels, hex.EncodeToString(c.audio.config))
+		fmt.Fprintf(
+			&sdp,
+			"m=audio 0 RTP/AVP 97\r\na=rtpmap:97 MPEG4-GENERIC/%d/%d\r\na=fmtp:97 streamtype=5;profile-level-id=1;mode=AAC-hbr;sizelength=13;indexlength=3;indexdeltalength=3;config=%s\r\na=control:trackID=1\r\n",
+			c.audio.rate,
+			c.audio.channels,
+			hex.EncodeToString(c.audio.config),
+		)
 	}
 	desc, err := ParseSDP([]byte(sdp.String()))
 	if err != nil {
 		return err
 	}
-	st, err := c.s.Registry.Publish(c.path, desc, firstNonEmpty(c.user, "anonymous"), "rtmp "+c.nc.RemoteAddr().String())
+	st, err := c.s.Registry.Publish(
+		c.path,
+		desc,
+		firstNonEmpty(c.user, "anonymous"),
+		"rtmp "+c.nc.RemoteAddr().String(),
+	)
 	if err != nil {
 		return err
 	}
@@ -498,7 +600,17 @@ func (c *rtmpConn) startStream() error {
 		c.audio.ssrc = randUint32()
 	}
 	if c.s.Log != nil {
-		c.s.Log.Info("video stream started", "path", st.Name, "user", st.Publisher, "remote", c.nc.RemoteAddr().String(), "protocol", "rtmp")
+		c.s.Log.Info(
+			"video stream started",
+			"path",
+			st.Name,
+			"user",
+			st.Publisher,
+			"remote",
+			c.nc.RemoteAddr().String(),
+			"protocol",
+			"rtmp",
+		)
 	}
 	return nil
 }
@@ -510,9 +622,9 @@ func randUint32() uint32 {
 }
 
 func (c *rtmpConn) forward(typ byte, ts uint32, msg []byte) {
-	if typ == 9 && c.video != nil && len(msg) >= 5 && msg[1] == 1 {
+	if typ == rtmpVideo && c.video != nil && len(msg) >= 5 && msg[1] == flvMediaFrame {
 		cts := int32(be24(msg[2:])<<8) >> 8
-		au := AccessUnit{Timestamp: uint32(int64(ts)*90 + int64(cts)*90), Key: msg[0]>>4 == 1}
+		au := AccessUnit{Timestamp: uint32((int64(ts) + int64(cts)) * videoTicksPerMs), Key: msg[0]>>4 == 1}
 		data := msg[5:]
 		for len(data) >= 4 {
 			n := int(binary.BigEndian.Uint32(data))
@@ -526,19 +638,28 @@ func (c *rtmpConn) forward(typ byte, ts uint32, msg []byte) {
 		if au.Key && !hasType(au.NALUs, nalSPS) {
 			au.NALUs = append([][]byte{c.video.sps, c.video.pps}, au.NALUs...)
 		}
-		for _, pkt := range PacketizeH264(au, 96, c.video.ssrc, &c.video.seq, 1400) {
+		for _, pkt := range PacketizeH264(au, h264PayloadType, c.video.ssrc, &c.video.seq, maxRTPPayloadBytes) {
 			c.stream.Write(Packet{Track: 0, Data: pkt})
 		}
 		return
 	}
-	if typ == 8 && c.audio != nil && len(msg) > 2 && msg[0]>>4 == 10 && msg[1] == 1 {
+	if typ == rtmpAudio && c.audio != nil && len(msg) > 2 && msg[0]>>4 == flvCodecAAC && msg[1] == flvMediaFrame {
 		frame := msg[2:]
-		if len(frame) > 8191 {
+		if len(frame) > maxAACFrameBytes {
 			return
 		}
 		payload := []byte{0, 16, byte(len(frame) >> 5), byte(len(frame)<<3) & 0xf8}
 		payload = append(payload, frame...)
-		pkt := MarshalRTP(RTPHeader{Marker: true, PayloadType: 97, Seq: c.audio.seq, Timestamp: uint32(uint64(ts) * uint64(c.audio.rate) / 1000), SSRC: c.audio.ssrc}, payload)
+		pkt := MarshalRTP(
+			RTPHeader{
+				Marker:      true,
+				PayloadType: aacPayloadType,
+				Seq:         c.audio.seq,
+				Timestamp:   uint32(uint64(ts) * uint64(c.audio.rate) / 1000),
+				SSRC:        c.audio.ssrc,
+			},
+			payload,
+		)
 		c.audio.seq++
 		c.stream.Write(Packet{Track: 1, Data: pkt})
 	}

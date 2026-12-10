@@ -19,7 +19,18 @@ func meshPublish(t *testing.T, c *mqtt.Client, from, id uint32, port uint32, pay
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &meshtastic.Envelope{Packet: &meshtastic.Packet{From: from, To: meshtastic.Broadcast, ID: id, Channel: 8, HopLimit: 3, Encrypted: enc}, ChannelID: "LongFast", GatewayID: meshtastic.NodeID(from)}
+	env := &meshtastic.Envelope{
+		Packet: &meshtastic.Packet{
+			From:      from,
+			To:        meshtastic.Broadcast,
+			ID:        id,
+			Channel:   8,
+			HopLimit:  3,
+			Encrypted: enc,
+		},
+		ChannelID: "LongFast",
+		GatewayID: meshtastic.NodeID(from),
+	}
 	if err := c.Publish("msh/US/2/e/LongFast/"+meshtastic.NodeID(from), env.Marshal()); err != nil {
 		t.Fatal(err)
 	}
@@ -28,10 +39,21 @@ func meshPublish(t *testing.T, c *mqtt.Client, from, id uint32, port uint32, pay
 func TestMeshtasticBridge(t *testing.T) {
 	port := freePort(t)
 	s := newTestServer(t, func(c *Config) {
-		c.Meshtastic = MeshtasticConfig{Enabled: true, BrokerPort: port, BrokerAnonymous: true, Root: "msh/US", Downlink: true, IntervalSec: 10,
-			Channels: []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}}}
+		c.Meshtastic = MeshtasticConfig{
+			Enabled:         true,
+			BrokerPort:      port,
+			BrokerAnonymous: true,
+			Root:            "msh/US",
+			Downlink:        true,
+			IntervalSec:     10,
+			Channels:        []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}},
+		}
 	})
-	gw, err := mqtt.Dial(context.Background(), "mqtt://127.0.0.1:"+strconv.Itoa(port), mqtt.ClientOptions{ClientID: "!0a0b0c0d"})
+	gw, err := mqtt.Dial(
+		context.Background(),
+		"mqtt://127.0.0.1:"+strconv.Itoa(port),
+		mqtt.ClientOptions{ClientID: "!0a0b0c0d"},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +89,8 @@ func TestMeshtasticBridge(t *testing.T) {
 			if err != nil {
 				t.Fatalf("downlink envelope: %v", err)
 			}
-			if env.ChannelID != "LongFast" || env.Packet.Channel != 8 || env.Packet.To != meshtastic.Broadcast || !strings.HasSuffix(m.Topic, env.GatewayID) {
+			if env.ChannelID != "LongFast" || env.Packet.Channel != 8 || env.Packet.To != meshtastic.Broadcast ||
+				!strings.HasSuffix(m.Topic, env.GatewayID) {
 				t.Fatalf("downlink envelope %+v %+v", env, env.Packet)
 			}
 			plain, _ := meshtastic.Crypt(meshtastic.DefaultKey, env.Packet.ID, env.Packet.From, env.Packet.Encrypted)
@@ -81,7 +104,8 @@ func TestMeshtasticBridge(t *testing.T) {
 				if err != nil || tp.PLI == nil {
 					t.Fatalf("TAK packet %+v %v", tp, err)
 				}
-				if tp.Callsign != "TAK-ONE" || tp.DeviceCallsign != "ANDROID-tak1" || tp.Battery != 90 || meshtastic.TeamName(tp.Team) != "Cyan" {
+				if tp.Callsign != "TAK-ONE" || tp.DeviceCallsign != "ANDROID-tak1" || tp.Battery != 90 ||
+					meshtastic.TeamName(tp.Team) != "Cyan" {
 					t.Fatalf("TAK packet %+v", tp)
 				}
 				gotPLI = true
@@ -108,16 +132,25 @@ func TestMeshtasticBridge(t *testing.T) {
 		t.Fatalf("mesh node uid must route through the bridge, got %v", owner)
 	}
 	st := s.meshStatus()
-	if !st.Enabled || st.BrokerClients != 1 || st.PacketsIn != 3 || st.PacketsOut < 2 || len(st.Nodes) != 1 || st.Nodes[0].Name != "Ridge Relay" {
+	if !st.Enabled || st.BrokerClients != 1 || st.PacketsIn != 3 || st.PacketsOut < 2 || len(st.Nodes) != 1 ||
+		st.Nodes[0].Name != "Ridge Relay" {
 		t.Fatalf("status %+v", st)
 	}
 
 	other, _ := meshtastic.ParseKey("Ag==")
 	d := &meshtastic.Data{Portnum: meshtastic.PortText, Payload: []byte("secret channel")}
 	enc, _ := meshtastic.Crypt(other, 5000, node, d.Marshal())
-	env := &meshtastic.Envelope{Packet: &meshtastic.Packet{From: node, To: meshtastic.Broadcast, ID: 5000, Channel: 99, Encrypted: enc}, ChannelID: "Private", GatewayID: "!0a0b0c0d"}
+	env := &meshtastic.Envelope{
+		Packet:    &meshtastic.Packet{From: node, To: meshtastic.Broadcast, ID: 5000, Channel: 99, Encrypted: enc},
+		ChannelID: "Private",
+		GatewayID: "!0a0b0c0d",
+	}
 	gw.Publish("msh/US/2/e/Private/!0a0b0c0d", env.Marshal())
-	tak.expectNone(func(e *cot.Event) bool { return e.Remarks() == "secret channel" }, "message from an unknown channel key", 700*time.Millisecond)
+	tak.expectNone(
+		func(e *cot.Event) bool { return e.Remarks() == "secret channel" },
+		"message from an unknown channel key",
+		700*time.Millisecond,
+	)
 	if s.meshStatus().Undecryptable == 0 {
 		t.Fatal("undecryptable packet not counted")
 	}
@@ -126,7 +159,12 @@ func TestMeshtasticBridge(t *testing.T) {
 func TestMeshtasticBrokerRequiresAccount(t *testing.T) {
 	port := freePort(t)
 	s := newTestServer(t, func(c *Config) {
-		c.Meshtastic = MeshtasticConfig{Enabled: true, BrokerPort: port, Root: "msh/US", Channels: []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}}}
+		c.Meshtastic = MeshtasticConfig{
+			Enabled:    true,
+			BrokerPort: port,
+			Root:       "msh/US",
+			Channels:   []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}},
+		}
 	})
 	if _, err := s.dir.AddUser("meshnode", "mesh-password", false, nil); err != nil {
 		t.Fatal(err)
@@ -135,7 +173,11 @@ func TestMeshtasticBrokerRequiresAccount(t *testing.T) {
 	if _, err := mqtt.Dial(context.Background(), url, mqtt.ClientOptions{ClientID: "x"}); err == nil {
 		t.Fatal("anonymous MQTT client accepted")
 	}
-	c, err := mqtt.Dial(context.Background(), url, mqtt.ClientOptions{ClientID: "y", Username: "meshnode", Password: "mesh-password"})
+	c, err := mqtt.Dial(
+		context.Background(),
+		url,
+		mqtt.ClientOptions{ClientID: "y", Username: "meshnode", Password: "mesh-password"},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

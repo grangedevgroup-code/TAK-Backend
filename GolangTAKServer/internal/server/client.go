@@ -206,6 +206,11 @@ func (c *Client) UID() string {
 	return c.info.UID
 }
 
+// LogAttrs returns the callsign, uid, user, address and connection kind that identify the client in log lines.
+func (c *Client) LogAttrs() []any {
+	return []any{"callsign", c.Callsign(), "uid", c.UID(), "user", c.User(), "remote", c.Remote, "kind", c.Kind}
+}
+
 func (c *Client) Callsign() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -293,7 +298,8 @@ type ClientView struct {
 }
 
 func (c *Client) Internal() bool {
-	return c.Relay && (c.Kind == KindUDP || c.Kind == KindMesh || c.Kind == KindAPI || c.Kind == KindServer || c.Kind == KindMeshtastic)
+	return c.Relay &&
+		(c.Kind == KindUDP || c.Kind == KindMesh || c.Kind == KindAPI || c.Kind == KindServer || c.Kind == KindMeshtastic)
 }
 
 func (c *Client) fedPol() *fedPolicy { return c.fedp.Load() }

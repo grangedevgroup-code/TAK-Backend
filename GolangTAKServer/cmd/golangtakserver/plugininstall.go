@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	maxPluginDownload = 512 << 20
-	maxPluginFiles    = 10000
+	maxPluginDownloadBytes = 512 << 20
+	maxPluginFiles         = 10000
 )
 
 func downloadPlugin(src, dst string) error {
@@ -40,12 +40,12 @@ func downloadPlugin(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	n, err := io.Copy(f, io.LimitReader(resp.Body, maxPluginDownload+1))
+	n, err := io.Copy(f, io.LimitReader(resp.Body, maxPluginDownloadBytes+1))
 	f.Close()
 	if err != nil {
 		return err
 	}
-	if n > maxPluginDownload {
+	if n > maxPluginDownloadBytes {
 		return errors.New("the plugin download is larger than 512 MB")
 	}
 	return nil
@@ -209,7 +209,14 @@ func installPlugin(a *args, c *client, src string) error {
 		return fmt.Errorf("plugin.json has no command for %s", runtime.GOOS)
 	}
 	dest := filepath.Join(dataDir(a), "plugin-apps", name)
-	p := server.PluginConfig{Name: name, Command: command, Args: m.Args, Admin: m.Admin, Groups: m.Groups, Enabled: !a.on("disabled")}
+	p := server.PluginConfig{
+		Name:    name,
+		Command: command,
+		Args:    m.Args,
+		Admin:   m.Admin,
+		Groups:  m.Groups,
+		Enabled: !a.on("disabled"),
+	}
 	var existing []server.PluginStatus
 	if err := c.call("GET", "/api/server-plugins", nil, &existing); err == nil {
 		for _, e := range existing {
@@ -237,7 +244,11 @@ func installPlugin(a *args, c *client, src string) error {
 	os.RemoveAll(old)
 	if _, err := os.Stat(dest); err == nil {
 		if err := os.Rename(dest, old); err != nil {
-			return fmt.Errorf("could not replace the installed plugin (stop it first with golangtakserver plugin disable %s): %w", name, err)
+			return fmt.Errorf(
+				"could not replace the installed plugin (stop it first with golangtakserver plugin disable %s): %w",
+				name,
+				err,
+			)
 		}
 	}
 	if err := os.Rename(root, dest); err != nil {
@@ -263,7 +274,9 @@ func installPlugin(a *args, c *client, src string) error {
 	}
 	fmt.Printf("Installed %s%s in %s.\n", name, ver, dest)
 	if len(m.Settings) > 0 {
-		fmt.Println("Change its settings in the dashboard under Plugins and profiles, or with: golangtakserver plugin settings " + name + " KEY=VALUE")
+		fmt.Println(
+			"Change its settings in the dashboard under Plugins and profiles, or with: golangtakserver plugin settings " + name + " KEY=VALUE",
+		)
 	}
 	return nil
 }

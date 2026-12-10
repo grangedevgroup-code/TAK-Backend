@@ -169,5 +169,9 @@ func (s *Server) apiLDAPTest(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "groups": res.Groups, "admin": res.Admin, "callsign": res.Callsign})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{"ok": true, "groups": res.Groups, "admin": res.Admin, "callsign": res.Callsign},
+	)
 }

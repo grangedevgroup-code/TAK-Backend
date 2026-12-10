@@ -14,6 +14,13 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
 )
 
+const (
+	acceptRetryPause = 50 * time.Millisecond
+	writeTimeout     = 20 * time.Second
+	connectTimeout   = 20 * time.Second
+	sessionQueue     = 512
+)
+
 type Message struct {
 	Topic   string
 	Payload []byte
@@ -65,7 +72,7 @@ func (b *Broker) Serve(ln net.Listener) error {
 			}
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(50 * time.Millisecond)
+				time.Sleep(acceptRetryPause)
 				continue
 			}
 			return err
@@ -141,7 +148,7 @@ func (s *session) writer() {
 		case <-s.done:
 			return
 		case p := <-s.out:
-			s.conn.SetWriteDeadline(time.Now().Add(20 * time.Second))
+			s.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 			if _, err := s.conn.Write(p); err != nil {
 				s.close()
 				return
@@ -165,30 +172,30 @@ func (b *Broker) handle(c net.Conn) {
 		limit = 1 << 20
 	}
 	r := bufio.NewReader(c)
-	c.SetReadDeadline(time.Now().Add(20 * time.Second))
+	c.SetReadDeadline(time.Now().Add(connectTimeout))
 	p, err := readPacket(r, limit)
 	if err != nil || p.kind != typeConnect {
 		c.Close()
 		return
 	}
-	rd := &reader{b: p.body}
-	proto := rd.string()
-	level := rd.byte()
-	flags := rd.byte()
-	keepAlive := rd.uint16()
-	clientID := rd.string()
+	payload := &reader{b: p.body}
+	proto := payload.string()
+	level := payload.byte()
+	flags := payload.byte()
+	keepAlive := payload.uint16()
+	clientID := payload.string()
 	if flags&0x04 != 0 {
-		rd.string()
-		rd.bytes()
+		payload.string()
+		payload.bytes()
 	}
 	var user, pass string
 	if flags&0x80 != 0 {
-		user = rd.string()
+		user = payload.string()
 	}
 	if flags&0x40 != 0 {
-		pass = string(rd.bytes())
+		pass = string(payload.bytes())
 	}
-	if rd.err != nil || (proto != "MQTT" && proto != "MQIsdp") {
+	if payload.err != nil || (proto != "MQTT" && proto != "MQIsdp") {
 		c.Close()
 		return
 	}
@@ -203,7 +210,14 @@ func (b *Broker) handle(c net.Conn) {
 		c.Close()
 		return
 	}
-	s := &session{b: b, conn: c, id: clientID, user: user, out: make(chan []byte, 512), done: make(chan struct{})}
+	s := &session{
+		b:    b,
+		conn: c,
+		id:   clientID,
+		user: user,
+		out:  make(chan []byte, sessionQueue),
+		done: make(chan struct{}),
+	}
 	b.mu.Lock()
 	if b.sessions == nil {
 		b.sessions = map[*session]struct{}{}

@@ -79,7 +79,14 @@ func TestExternalSignIn(t *testing.T) {
 	if _, err := s.dir.CheckPassword("1.1.1.5", "carol", "carol-ldap"); err == nil {
 		t.Fatal("disabled external user signed in")
 	}
-	st, body := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/me"), nil, map[string]string{"basic": "dan:dan-ldap", "X-Requested-With": "t"})
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		plainURL(s, "/api/me"),
+		nil,
+		map[string]string{"basic": "dan:dan-ldap", "X-Requested-With": "t"},
+	)
 	if st != 200 || !strings.Contains(string(body), `"admin":true`) {
 		t.Fatalf("dashboard sign-in for an LDAP admin: %d %s", st, body)
 	}

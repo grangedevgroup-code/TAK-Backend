@@ -49,7 +49,12 @@ func elevate(argv []string) error {
 		fmt.Fprintf(os.Stderr, "Administrator (root) rights are required; running with %s.\n", tool)
 		return syscall.Exec(p, append([]string{tool, exe}, argv...), os.Environ())
 	}
-	return errors.New("this command needs root rights; run it as root, for example: su -c 'golangtakserver " + strings.Join(argv, " ") + "'")
+	return errors.New(
+		"this command needs root rights; run it as root, for example: su -c 'golangtakserver " + strings.Join(
+			argv,
+			" ",
+		) + "'",
+	)
 }
 
 func addToPath(dir string) error { return nil }

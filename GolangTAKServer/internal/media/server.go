@@ -16,6 +16,12 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
 )
 
+const (
+	udpPacketBytes = 65536
+	// After a failed accept, the listener pauses briefly so a persistent error does not spin the CPU.
+	retryPause = 50 * time.Millisecond
+)
+
 var (
 	ErrUnauthorized = errors.New("sign in required")
 	ErrForbidden    = errors.New("forbidden")
@@ -86,7 +92,13 @@ func NewServer(reg *Registry, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Server{Registry: reg, Log: log, IdleTimeout: 2 * time.Minute, conns: map[*rtspConn]struct{}{}, udpPubs: map[string]udpRoute{}}
+	return &Server{
+		Registry:    reg,
+		Log:         log,
+		IdleTimeout: 2 * time.Minute,
+		conns:       map[*rtspConn]struct{}{},
+		udpPubs:     map[string]udpRoute{},
+	}
 }
 
 func (s *Server) ListenUDP(host string, rtpPort int) error {
@@ -115,7 +127,7 @@ func (s *Server) ListenUDP(host string, rtpPort int) error {
 
 func (s *Server) readUDP(c *net.UDPConn, rtcp bool) {
 	defer s.wg.Done()
-	buf := make([]byte, 65536)
+	buf := make([]byte, udpPacketBytes)
 	for {
 		n, from, err := c.ReadFromUDP(buf)
 		if err != nil {
@@ -149,14 +161,21 @@ func (s *Server) Serve(ln net.Listener) error {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(retryPause)
 			continue
 		}
 		if s.MaxConns > 0 && s.nconns.Load() >= int64(s.MaxConns) {
 			nc.Close()
 			continue
 		}
-		c := &rtspConn{s: s, nc: nc, br: bufio.NewReaderSize(nc, 64<<10), bw: bufio.NewWriterSize(nc, 64<<10), sessions: map[string]*session{}, channels: map[int]udpRoute{}}
+		c := &rtspConn{
+			s:        s,
+			nc:       nc,
+			br:       bufio.NewReaderSize(nc, 64<<10),
+			bw:       bufio.NewWriterSize(nc, 64<<10),
+			sessions: map[string]*session{},
+			channels: map[int]udpRoute{},
+		}
 		s.mu.Lock()
 		s.conns[c] = struct{}{}
 		s.mu.Unlock()
@@ -270,9 +289,14 @@ func (c *rtspConn) authorize(req *Request, publish bool, path string) (bool, err
 		return true, nil
 	}
 	if errors.Is(err, ErrUnauthorized) {
-		return false, c.respond(req, 401, map[string]string{"WWW-Authenticate": `Basic realm="GolangTAKServer"`}, nil)
+		return false, c.respond(
+			req,
+			statusUnauthorized,
+			map[string]string{"WWW-Authenticate": `Basic realm="GolangTAKServer"`},
+			nil,
+		)
 	}
-	return false, c.respond(req, 403, nil, nil)
+	return false, c.respond(req, statusForbidden, nil, nil)
 }
 
 func (c *rtspConn) sessionFor(req *Request) *session {
@@ -287,13 +311,20 @@ func (c *rtspConn) sessionHeader(sess *session) map[string]string {
 func (c *rtspConn) handle(req *Request) error {
 	switch req.Method {
 	case "OPTIONS":
-		return c.respond(req, 200, map[string]string{"Public": "OPTIONS, DESCRIBE, ANNOUNCE, SETUP, PLAY, RECORD, PAUSE, GET_PARAMETER, SET_PARAMETER, TEARDOWN"}, nil)
+		return c.respond(
+			req,
+			200,
+			map[string]string{
+				"Public": "OPTIONS, DESCRIBE, ANNOUNCE, SETUP, PLAY, RECORD, PAUSE, GET_PARAMETER, SET_PARAMETER, TEARDOWN",
+			},
+			nil,
+		)
 	case "GET_PARAMETER", "SET_PARAMETER":
 		h := map[string]string{}
 		if sess := c.sessionFor(req); sess != nil {
 			h = c.sessionHeader(sess)
 		}
-		return c.respond(req, 200, h, nil)
+		return c.respond(req, statusOK, h, nil)
 	case "DESCRIBE":
 		return c.describe(req)
 	case "ANNOUNCE":
@@ -307,28 +338,35 @@ func (c *rtspConn) handle(req *Request) error {
 	case "PAUSE":
 		sess := c.sessionFor(req)
 		if sess == nil {
-			return c.respond(req, 454, nil, nil)
+			return c.respond(req, statusSessionNotFound, nil, nil)
 		}
 		if sess.sub != nil && sess.stream != nil {
 			sess.stream.Unsubscribe(sess.sub)
 			sess.sub = nil
 			sess.playing = false
 		}
-		return c.respond(req, 200, c.sessionHeader(sess), nil)
+		return c.respond(req, statusOK, c.sessionHeader(sess), nil)
 	case "TEARDOWN":
 		if sess := c.sessionFor(req); sess != nil {
 			c.s.closeSession(sess)
 			delete(c.sessions, sess.id)
 		}
-		return c.respond(req, 200, nil, nil)
+		return c.respond(req, statusOK, nil, nil)
 	}
-	return c.respond(req, 405, map[string]string{"Allow": "OPTIONS, DESCRIBE, ANNOUNCE, SETUP, PLAY, RECORD, PAUSE, GET_PARAMETER, SET_PARAMETER, TEARDOWN"}, nil)
+	return c.respond(
+		req,
+		405,
+		map[string]string{
+			"Allow": "OPTIONS, DESCRIBE, ANNOUNCE, SETUP, PLAY, RECORD, PAUSE, GET_PARAMETER, SET_PARAMETER, TEARDOWN",
+		},
+		nil,
+	)
 }
 
 func (c *rtspConn) describe(req *Request) error {
 	p, err := urlPath(req.URL)
 	if err != nil {
-		return c.respond(req, 400, nil, nil)
+		return c.respond(req, statusBadRequest, nil, nil)
 	}
 	p, _ = splitControl(p)
 	if ok, err := c.authorize(req, false, p); !ok {
@@ -336,32 +374,37 @@ func (c *rtspConn) describe(req *Request) error {
 	}
 	st, ok := c.s.Registry.Get(p)
 	if !ok {
-		return c.respond(req, 404, nil, nil)
+		return c.respond(req, statusNotFound, nil, nil)
 	}
 	base := strings.TrimRight(req.URL, "/") + "/"
-	return c.respond(req, 200, map[string]string{"Content-Type": "application/sdp", "Content-Base": base}, st.Desc.Marshal(st.Name))
+	return c.respond(
+		req,
+		200,
+		map[string]string{"Content-Type": "application/sdp", "Content-Base": base},
+		st.Desc.Marshal(st.Name),
+	)
 }
 
 func (c *rtspConn) announceReq(req *Request) error {
 	p, err := urlPath(req.URL)
 	if err != nil {
-		return c.respond(req, 400, nil, nil)
+		return c.respond(req, statusBadRequest, nil, nil)
 	}
 	if p, err = CleanPath(p); err != nil {
-		return c.respond(req, 400, nil, nil)
+		return c.respond(req, statusBadRequest, nil, nil)
 	}
 	if ok, err := c.authorize(req, true, p); !ok {
 		return err
 	}
 	desc, err := ParseSDP(req.Body)
 	if err != nil {
-		return c.respond(req, 400, nil, nil)
+		return c.respond(req, statusBadRequest, nil, nil)
 	}
 	if _, busy := c.s.Registry.Get(p); busy {
-		return c.respond(req, 453, nil, nil)
+		return c.respond(req, statusNotEnoughBandwidth, nil, nil)
 	}
 	c.announce, c.annPath = desc, p
-	return c.respond(req, 200, nil, nil)
+	return c.respond(req, statusOK, nil, nil)
 }
 
 func (c *rtspConn) trackFor(sess *session, control string, used map[int]*sessTrack, count int) int {
@@ -387,19 +430,19 @@ func (c *rtspConn) trackFor(sess *session, control string, used map[int]*sessTra
 func (c *rtspConn) setup(req *Request) error {
 	full, err := urlPath(req.URL)
 	if err != nil {
-		return c.respond(req, 400, nil, nil)
+		return c.respond(req, statusBadRequest, nil, nil)
 	}
 	tr, err := parseTransport(req.Get("transport"))
 	if err != nil {
-		return c.respond(req, 461, nil, nil)
+		return c.respond(req, statusUnsupportedTransport, nil, nil)
 	}
 	if !tr.tcp && c.s.udpRTP == nil {
-		return c.respond(req, 461, nil, nil)
+		return c.respond(req, statusUnsupportedTransport, nil, nil)
 	}
 	sess := c.sessionFor(req)
 	if sess == nil {
 		if req.Get("session") != "" {
-			return c.respond(req, 454, nil, nil)
+			return c.respond(req, statusSessionNotFound, nil, nil)
 		}
 		sess = &session{id: newID(8), conn: c, tracks: map[int]*sessTrack{}}
 		if c.announce != nil && (strings.HasPrefix(full, c.annPath+"/") || full == c.annPath) {
@@ -411,7 +454,7 @@ func (c *rtspConn) setup(req *Request) error {
 			}
 			st, ok := c.s.Registry.Get(p)
 			if !ok {
-				return c.respond(req, 404, nil, nil)
+				return c.respond(req, statusNotFound, nil, nil)
 			}
 			sess.path, sess.desc, sess.stream = st.Name, st.Desc, st
 		}
@@ -419,12 +462,12 @@ func (c *rtspConn) setup(req *Request) error {
 		c.sessions[sess.id] = sess
 	}
 	if sess.playing || (sess.publish && sess.stream != nil) {
-		return c.respond(req, 455, nil, nil)
+		return c.respond(req, statusNotValidInState, nil, nil)
 	}
 	control := strings.TrimPrefix(strings.TrimPrefix(full, sess.path), "/")
 	idx := c.trackFor(sess, control, sess.tracks, len(sess.desc.Tracks))
 	if idx < 0 {
-		return c.respond(req, 404, nil, nil)
+		return c.respond(req, statusNotFound, nil, nil)
 	}
 	st := &sessTrack{tcp: tr.tcp}
 	var reply string
@@ -437,7 +480,7 @@ func (c *rtspConn) setup(req *Request) error {
 		reply = fmt.Sprintf("RTP/AVP/TCP;unicast;interleaved=%d-%d", ch[0], ch[1])
 	} else {
 		if tr.clientPort[0] <= 0 {
-			return c.respond(req, 461, nil, nil)
+			return c.respond(req, statusUnsupportedTransport, nil, nil)
 		}
 		ip := net.ParseIP(hostOnly(c.nc.RemoteAddr()))
 		st.clientRTP = &net.UDPAddr{IP: ip, Port: tr.clientPort[0]}
@@ -447,20 +490,25 @@ func (c *rtspConn) setup(req *Request) error {
 	sess.tracks[idx] = st
 	h := c.sessionHeader(sess)
 	h["Transport"] = reply
-	return c.respond(req, 200, h, nil)
+	return c.respond(req, statusOK, h, nil)
 }
 
 func (c *rtspConn) record(req *Request) error {
 	sess := c.sessionFor(req)
 	if sess == nil || !sess.publish {
-		return c.respond(req, 454, nil, nil)
+		return c.respond(req, statusSessionNotFound, nil, nil)
 	}
 	if len(sess.tracks) == 0 {
-		return c.respond(req, 455, nil, nil)
+		return c.respond(req, statusNotValidInState, nil, nil)
 	}
-	st, err := c.s.Registry.Publish(sess.path, sess.desc, firstNonEmpty(sess.user, "anonymous"), "rtsp "+c.nc.RemoteAddr().String())
+	st, err := c.s.Registry.Publish(
+		sess.path,
+		sess.desc,
+		firstNonEmpty(sess.user, "anonymous"),
+		"rtsp "+c.nc.RemoteAddr().String(),
+	)
 	if err != nil {
-		return c.respond(req, 453, nil, nil)
+		return c.respond(req, statusNotEnoughBandwidth, nil, nil)
 	}
 	sess.stream = st
 	for idx, t := range sess.tracks {
@@ -475,28 +523,28 @@ func (c *rtspConn) record(req *Request) error {
 		}
 	}
 	c.s.Log.Info("video stream started", "path", st.Name, "user", st.Publisher, "remote", c.nc.RemoteAddr().String())
-	return c.respond(req, 200, c.sessionHeader(sess), nil)
+	return c.respond(req, statusOK, c.sessionHeader(sess), nil)
 }
 
 func (c *rtspConn) play(req *Request) error {
 	sess := c.sessionFor(req)
 	if sess == nil || sess.publish {
-		return c.respond(req, 454, nil, nil)
+		return c.respond(req, statusSessionNotFound, nil, nil)
 	}
 	if len(sess.tracks) == 0 {
-		return c.respond(req, 455, nil, nil)
+		return c.respond(req, statusNotValidInState, nil, nil)
 	}
 	if sess.playing {
-		return c.respond(req, 200, c.sessionHeader(sess), nil)
+		return c.respond(req, statusOK, c.sessionHeader(sess), nil)
 	}
 	sub, err := sess.stream.Subscribe(1024)
 	if err != nil {
-		return c.respond(req, 404, nil, nil)
+		return c.respond(req, statusNotFound, nil, nil)
 	}
 	sess.sub, sess.playing = sub, true
 	h := c.sessionHeader(sess)
 	h["Range"] = "npt=0.000-"
-	if err := c.respond(req, 200, h, nil); err != nil {
+	if err := c.respond(req, statusOK, h, nil); err != nil {
 		return err
 	}
 	go c.forward(sess, sub)

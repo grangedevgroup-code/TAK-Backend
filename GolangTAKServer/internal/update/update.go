@@ -144,7 +144,14 @@ func Latest(ctx context.Context, hc *http.Client) (Release, error) {
 		if !Valid(v) || (best.Version != "" && !Newer(v, best.Version)) {
 			continue
 		}
-		rel := Release{Tag: r.Tag, Version: v, URL: r.HTMLURL, Published: r.Published, Notes: r.Body, assets: map[string]string{}}
+		rel := Release{
+			Tag:       r.Tag,
+			Version:   v,
+			URL:       r.HTMLURL,
+			Published: r.Published,
+			Notes:     r.Body,
+			assets:    map[string]string{},
+		}
 		for _, a := range r.Assets {
 			rel.assets[a.Name] = a.URL
 		}

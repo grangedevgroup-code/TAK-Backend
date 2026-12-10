@@ -34,7 +34,19 @@ func newFeedServer(t *testing.T) (*Server, int) {
 	t.Helper()
 	port := freePort(t)
 	s := newTestServer(t, func(c *Config) {
-		c.DataFeeds = []DataFeedConfig{{UUID: "feed-sensors", Name: "Sensors", Protocol: "tcp", Port: port, Groups: []string{"Sensors"}, Tags: []string{"uas"}, Sync: true, Archive: true, Enabled: true}}
+		c.DataFeeds = []DataFeedConfig{
+			{
+				UUID:     "feed-sensors",
+				Name:     "Sensors",
+				Protocol: "tcp",
+				Port:     port,
+				Groups:   []string{"Sensors"},
+				Tags:     []string{"uas"},
+				Sync:     true,
+				Archive:  true,
+				Enabled:  true,
+			},
+		}
 	})
 	s.dir.EnsureGroup("Sensors", "", false)
 	return s, port
@@ -47,7 +59,23 @@ func TestDataFeedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	conn.Write([]byte(feedEvent("UAS-1", "a-h-A-M-F-Q", "Drone", 38.9, -77.0) + feedEvent("SENSOR-2", "a-u-G", "Ground sensor", 39.5, -76.5)))
+	conn.Write(
+		[]byte(
+			feedEvent(
+				"UAS-1",
+				"a-h-A-M-F-Q",
+				"Drone",
+				38.9,
+				-77.0,
+			) + feedEvent(
+				"SENSOR-2",
+				"a-u-G",
+				"Ground sensor",
+				39.5,
+				-76.5,
+			),
+		),
+	)
 	waitFor(t, "feed messages to be counted", 5*time.Second, func() bool {
 		st := s.dfeeds.state("feed-sensors")
 		st.mu.Lock()
@@ -108,21 +136,59 @@ func TestMissionFeedDelivery(t *testing.T) {
 	if st, body := doReq(t, http.DefaultClient, "PUT", base+"/subscription?uid=ANDROID-sub", nil, nil); st >= 300 {
 		t.Fatalf("subscribe: %d %s", st, body)
 	}
-	q := url.Values{"creatorUid": {"ANDROID-sub"}, "dataFeedUid": {"feed-sensors"}, "filterCotTypes": {`["a-h"]`}, "filterPolygon": {"-78,38", "-76,38", "-76,40", "-78,40"}}
+	q := url.Values{
+		"creatorUid":     {"ANDROID-sub"},
+		"dataFeedUid":    {"feed-sensors"},
+		"filterCotTypes": {`["a-h"]`},
+		"filterPolygon":  {"-78,38", "-76,38", "-76,40", "-78,40"},
+	}
 	st, body := doReq(t, http.DefaultClient, "POST", base+"/feed?"+q.Encode(), nil, feedAdmin(t, s))
-	if st != 200 || !strings.Contains(string(body), `"dataFeedUid":"feed-sensors"`) || !strings.Contains(string(body), `"name":"Sensors"`) {
+	if st != 200 || !strings.Contains(string(body), `"dataFeedUid":"feed-sensors"`) ||
+		!strings.Contains(string(body), `"name":"Sensors"`) {
 		t.Fatalf("add feed: %d %s", st, body)
 	}
-	sub.expect(func(e *cot.Event) bool { return strings.Contains(e.String(), "CREATE_DATA_FEED") }, "data feed change notification")
+	sub.expect(
+		func(e *cot.Event) bool { return strings.Contains(e.String(), "CREATE_DATA_FEED") },
+		"data feed change notification",
+	)
 
 	conn, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	conn.Write([]byte(feedEvent("UAS-OUT", "a-h-A", "Far away", 10, 10) + feedEvent("FRIEND-IN", "a-f-G", "Friendly", 39, -77) + feedEvent("UAS-IN", "a-h-A", "Inside", 39, -77)))
-	sub.expect(func(e *cot.Event) bool { return e.UID == "UAS-IN" }, "matching feed object delivered to the mission subscriber")
-	sub.expectNone(func(e *cot.Event) bool { return e.UID == "UAS-OUT" || e.UID == "FRIEND-IN" }, "filtered feed objects", time.Second)
+	conn.Write(
+		[]byte(
+			feedEvent(
+				"UAS-OUT",
+				"a-h-A",
+				"Far away",
+				10,
+				10,
+			) + feedEvent(
+				"FRIEND-IN",
+				"a-f-G",
+				"Friendly",
+				39,
+				-77,
+			) + feedEvent(
+				"UAS-IN",
+				"a-h-A",
+				"Inside",
+				39,
+				-77,
+			),
+		),
+	)
+	sub.expect(
+		func(e *cot.Event) bool { return e.UID == "UAS-IN" },
+		"matching feed object delivered to the mission subscriber",
+	)
+	sub.expectNone(
+		func(e *cot.Event) bool { return e.UID == "UAS-OUT" || e.UID == "FRIEND-IN" },
+		"filtered feed objects",
+		time.Second,
+	)
 
 	_, body = doReq(t, http.DefaultClient, "GET", base, nil, nil)
 	var env struct {
@@ -131,7 +197,8 @@ func TestMissionFeedDelivery(t *testing.T) {
 		} `json:"data"`
 	}
 	json.Unmarshal(body, &env)
-	if len(env.Data) != 1 || len(env.Data[0].Feeds) != 1 || env.Data[0].Feeds[0]["filterPolygon"] != "-78 38,-76 38,-76 40,-78 40,-78 38" {
+	if len(env.Data) != 1 || len(env.Data[0].Feeds) != 1 ||
+		env.Data[0].Feeds[0]["filterPolygon"] != "-78 38,-76 38,-76 40,-78 40,-78 38" {
 		t.Fatalf("mission feeds: %s", body)
 	}
 	uid := env.Data[0].Feeds[0]["uid"].(string)
@@ -139,7 +206,11 @@ func TestMissionFeedDelivery(t *testing.T) {
 		t.Fatalf("remove feed: %d %s", st, body)
 	}
 	conn.Write([]byte(feedEvent("UAS-LATE", "a-h-A", "Late", 39, -77)))
-	sub.expectNone(func(e *cot.Event) bool { return e.UID == "UAS-LATE" }, "feed object after the feed was removed", time.Second)
+	sub.expectNone(
+		func(e *cot.Event) bool { return e.UID == "UAS-LATE" },
+		"feed object after the feed was removed",
+		time.Second,
+	)
 }
 
 func TestMapLayers(t *testing.T) {
@@ -151,14 +222,23 @@ func TestMapLayers(t *testing.T) {
 	}
 	admin := map[string]string{"Authorization": "Bearer " + secret, "Content-Type": "application/json"}
 	layer := `{"name":"Topo","type":"MapTile","url":"https://tile.example.org/{z}/{x}/{y}.png","minZoom":0,"maxZoom":17,"enabled":true,"defaultLayer":true}`
-	if st, _ := doReq(t, http.DefaultClient, "POST", plainURL(s, "/Marti/api/maplayers"), strings.NewReader(layer), map[string]string{"Content-Type": "application/json"}); st != http.StatusForbidden && st != http.StatusUnauthorized {
+	if st, _ := doReq(t, http.DefaultClient, "POST", plainURL(s, "/Marti/api/maplayers"), strings.NewReader(layer), map[string]string{"Content-Type": "application/json"}); st != http.StatusForbidden &&
+		st != http.StatusUnauthorized {
 		t.Fatalf("anonymous map layer create returned %d", st)
 	}
-	st, body := doReq(t, http.DefaultClient, "POST", plainURL(s, "/Marti/api/maplayers"), strings.NewReader(layer), admin)
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		plainURL(s, "/Marti/api/maplayers"),
+		strings.NewReader(layer),
+		admin,
+	)
 	var created struct {
 		Data MapLayer `json:"data"`
 	}
-	if st != 200 || json.Unmarshal(body, &created) != nil || created.Data.UID == "" || created.Data.MaxZoom == nil || *created.Data.MaxZoom != 17 {
+	if st != 200 || json.Unmarshal(body, &created) != nil || created.Data.UID == "" || created.Data.MaxZoom == nil ||
+		*created.Data.MaxZoom != 17 {
 		t.Fatalf("create: %d %s", st, body)
 	}
 	if st, _ := doReq(t, http.DefaultClient, "POST", plainURL(s, "/Marti/api/maplayers"), strings.NewReader(`{"name":"Bad","url":"javascript:alert(1)"}`), admin); st != http.StatusBadRequest {
@@ -170,7 +250,8 @@ func TestMapLayers(t *testing.T) {
 	}
 	created.Data.Name = "Topo 2"
 	upd, _ := json.Marshal(created.Data)
-	if st, body := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/Marti/api/maplayers"), strings.NewReader(string(upd)), admin); st != 200 || !strings.Contains(string(body), "Topo 2") {
+	if st, body := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/Marti/api/maplayers"), strings.NewReader(string(upd)), admin); st != 200 ||
+		!strings.Contains(string(body), "Topo 2") {
 		t.Fatalf("update: %d %s", st, body)
 	}
 	if st, _ := doReq(t, http.DefaultClient, "DELETE", plainURL(s, "/Marti/api/maplayers/"+created.Data.UID), nil, admin); st != 200 {
@@ -179,7 +260,14 @@ func TestMapLayers(t *testing.T) {
 
 	base := plainURL(s, "/Marti/api/missions/layered")
 	doReq(t, http.DefaultClient, "PUT", base+"?creatorUid=ANDROID-x&tool=public", nil, nil)
-	st, body = doReq(t, http.DefaultClient, "POST", base+"/maplayers?creatorUid=ANDROID-x", strings.NewReader(`{"name":"Imagery","type":"WMS","url":"https://wms.example.org/wms","layers":"0"}`), map[string]string{"Content-Type": "application/json"})
+	st, body = doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		base+"/maplayers?creatorUid=ANDROID-x",
+		strings.NewReader(`{"name":"Imagery","type":"WMS","url":"https://wms.example.org/wms","layers":"0"}`),
+		map[string]string{"Content-Type": "application/json"},
+	)
 	if st != 200 || json.Unmarshal(body, &created) != nil {
 		t.Fatalf("mission layer: %d %s", st, body)
 	}
@@ -200,8 +288,22 @@ func TestFederationV2FeedsAndLayers(t *testing.T) {
 	a, b := fed2Pair(t, func(c *Config) { c.Federation.AllowDelete = true })
 	base := plainURL(a, "/Marti/api/missions/fedlayers")
 	doReq(t, http.DefaultClient, "PUT", base+"?creatorUid=ANDROID-a&tool=public", nil, nil)
-	waitFor(t, "mission on the other server", 10*time.Second, func() bool { return missionBody(t, b, "fedlayers") != "" })
-	doReq(t, http.DefaultClient, "POST", base+"/maplayers?creatorUid=ANDROID-a", strings.NewReader(`{"uid":"layer-1","name":"Shared imagery","url":"https://tiles.example.org/{z}/{x}/{y}.png"}`), map[string]string{"Content-Type": "application/json"})
+	waitFor(
+		t,
+		"mission on the other server",
+		10*time.Second,
+		func() bool { return missionBody(t, b, "fedlayers") != "" },
+	)
+	doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		base+"/maplayers?creatorUid=ANDROID-a",
+		strings.NewReader(
+			`{"uid":"layer-1","name":"Shared imagery","url":"https://tiles.example.org/{z}/{x}/{y}.png"}`,
+		),
+		map[string]string{"Content-Type": "application/json"},
+	)
 	q := url.Values{"creatorUid": {"ANDROID-a"}, "dataFeedUid": {FeedADSB}, "uid": {"mf-1"}}
 	if st, body := doReq(t, http.DefaultClient, "POST", base+"/feed?"+q.Encode(), nil, nil); st != 200 {
 		t.Fatalf("feed: %d %s", st, body)

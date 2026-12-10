@@ -20,6 +20,8 @@ import (
 	"time"
 )
 
+const maxLogLineChars = 2000
+
 type PluginConfig struct {
 	Name    string            `json:"name"`
 	Command string            `json:"command"`
@@ -45,7 +47,10 @@ const (
 
 func ValidatePluginName(name string) error {
 	if !pluginNameRe.MatchString(name) {
-		return fmt.Errorf("plugin name %q must start with a letter or digit and use only letters, digits, dot, dash and underscore", name)
+		return fmt.Errorf(
+			"plugin name %q must start with a letter or digit and use only letters, digits, dot, dash and underscore",
+			name,
+		)
 	}
 	return nil
 }
@@ -54,7 +59,10 @@ func validatePlugins(list []PluginConfig) error {
 	seen := map[string]bool{}
 	for _, p := range list {
 		if !pluginNameRe.MatchString(p.Name) {
-			return fmt.Errorf("plugin name %q must start with a letter or digit and use only letters, digits, dot, dash and underscore", p.Name)
+			return fmt.Errorf(
+				"plugin name %q must start with a letter or digit and use only letters, digits, dot, dash and underscore",
+				p.Name,
+			)
 		}
 		key := strings.ToLower(p.Name)
 		if seen[key] {
@@ -237,8 +245,8 @@ func (pr *pluginProc) set(fn func()) {
 }
 
 func (pr *pluginProc) addLog(line string) {
-	if len(line) > 2000 {
-		line = line[:2000]
+	if len(line) > maxLogLineChars {
+		line = line[:maxLogLineChars]
 	}
 	line = time.Now().Format("2006-01-02 15:04:05") + "  " + line
 	pr.mu.Lock()
@@ -452,7 +460,9 @@ func (s *Server) pluginToken(p PluginConfig) (string, error) {
 	}
 	for _, t := range s.dir.Tokens() {
 		if t.User == user && t.Kind == "api" {
-			s.dir.DeleteToken(t.ID)
+			if err := s.dir.DeleteToken(t.ID); err != nil {
+				return "", fmt.Errorf("could not remove the old plugin token: %w", err)
+			}
 		}
 	}
 	secret, _, err := s.dir.CreateToken(user, "api", "server plugin "+p.Name, 0, 0)
@@ -495,7 +505,8 @@ func (pr *pluginProc) status(s *Server) PluginStatus {
 	}
 	sort.Strings(st.EnvKeys)
 	if m := s.pluginManifest(pr.cfg); m != nil {
-		st.Version, st.Description, st.Author, st.Homepage, st.AdminOnly, st.Schema = m.Version, m.Description, m.Author, m.Homepage, m.AdminOnly, m.Settings
+		st.Version, st.Description, st.Author = m.Version, m.Description, m.Author
+		st.Homepage, st.AdminOnly, st.Schema = m.Homepage, m.AdminOnly, m.Settings
 		if m.HTTP {
 			st.Page = firstNonEmpty(m.Page, pr.cfg.Name)
 			st.URL = "/plugins/" + pr.cfg.Name + "/"
@@ -598,7 +609,9 @@ func (s *Server) apiServerPluginAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-var errPluginLocalOnly = errors.New("server plugins can only be added, changed or removed on the server itself, with the golangtakserver plugin command or by editing config.json")
+var errPluginLocalOnly = errors.New(
+	"server plugins can only be added, changed or removed on the server itself, with the golangtakserver plugin command or by editing config.json",
+)
 
 func (s *Server) apiServerPluginPut(w http.ResponseWriter, r *http.Request) {
 	if identityOf(r).Via != "control" {
@@ -675,7 +688,11 @@ func (s *Server) apiServerPluginDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	os.Remove(filepath.Join(s.pluginDir(name), ".token"))
 	if err := errors.Join(errs...); err != nil {
-		apiError(w, http.StatusInternalServerError, fmt.Errorf("the plugin was removed but its account could not be fully deleted: %w", err))
+		apiError(
+			w,
+			http.StatusInternalServerError,
+			fmt.Errorf("the plugin was removed but its account could not be fully deleted: %w", err),
+		)
 		return
 	}
 	s.log.Info("server plugin removed", "plugin", name)

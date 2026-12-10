@@ -36,7 +36,8 @@ func TestRegistrationGroupsRules(t *testing.T) {
 			t.Errorf("%s token %q: %v %v, want %v %v", c.addr, c.token, g, ok, c.groups, c.ok)
 		}
 	}
-	if g, ok := registrationGroups(EmailConfig{RegistrationGroups: []string{"Default"}}, "x@y.org", ""); !ok || !slices.Equal(g, []string{"Default"}) {
+	if g, ok := registrationGroups(EmailConfig{RegistrationGroups: []string{"Default"}}, "x@y.org", ""); !ok ||
+		!slices.Equal(g, []string{"Default"}) {
 		t.Errorf("no whitelist: %v %v", g, ok)
 	}
 	if _, ok := registrationGroups(EmailConfig{}, "x@y.org", "token"); ok {
@@ -47,7 +48,10 @@ func TestRegistrationGroupsRules(t *testing.T) {
 func TestRegistrationWhitelistSignUp(t *testing.T) {
 	s, mail := emailServer(t, func(e *EmailConfig) {
 		e.AllowRegistration = true
-		e.Whitelist = []RegistrationWhitelist{{Domain: "partner.org", PrivateGroup: true, Groups: []string{"Shared"}}, {Domain: "agency.gov", Token: "T0KEN", Group: "Agency"}}
+		e.Whitelist = []RegistrationWhitelist{
+			{Domain: "partner.org", PrivateGroup: true, Groups: []string{"Shared"}},
+			{Domain: "agency.gov", Token: "T0KEN", Group: "Agency"},
+		}
 	})
 	signUp := func(addr, token string) int {
 		t.Helper()

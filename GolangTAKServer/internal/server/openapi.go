@@ -186,17 +186,23 @@ func (s *Server) openAPIDocument(r *http.Request) map[string]any {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	secured := []any{map[string]any{"basicAuth": []any{}}, map[string]any{"bearerAuth": []any{}}, map[string]any{"cookieAuth": []any{}}, map[string]any{"mutualTLS": []any{}}}
+	secured := []any{
+		map[string]any{"basicAuth": []any{}},
+		map[string]any{"bearerAuth": []any{}},
+		map[string]any{"cookieAuth": []any{}},
+		map[string]any{"mutualTLS": []any{}},
+	}
 	paths := map[string]any{}
 	ids := map[string]int{}
 	tags := map[string]bool{}
-	for _, rd := range routes {
-		if strings.HasSuffix(rd.Path, "/") && rd.Path != "/" || strings.Contains(rd.Path, "{$}") || rd.Path == "/favicon.ico" {
+	for _, route := range routes {
+		if strings.HasSuffix(route.Path, "/") && route.Path != "/" || strings.Contains(route.Path, "{$}") ||
+			route.Path == "/favicon.ico" {
 			continue
 		}
-		path, params := openAPIPath(rd.Path)
-		methods := []string{strings.ToLower(rd.Method)}
-		if rd.Method == "" {
+		path, params := openAPIPath(route.Path)
+		methods := []string{strings.ToLower(route.Method)}
+		if route.Method == "" {
 			methods = []string{"get", "post"}
 		}
 		item, _ := paths[path].(map[string]any)
@@ -208,39 +214,51 @@ func (s *Server) openAPIDocument(r *http.Request) map[string]any {
 			if _, dup := item[method]; dup {
 				continue
 			}
-			tag := routeTag(rd.Path)
+			tag := routeTag(route.Path)
 			tags[tag] = true
-			summary := humanize(rd.Handler)
+			summary := humanize(route.Handler)
 			if summary == "" {
 				summary = strings.ToUpper(method) + " " + path
 			}
-			op := map[string]any{"tags": []any{tag}, "summary": summary, "responses": map[string]any{"200": map[string]any{"description": "Success"}}}
-			if rd.Handler != "" {
-				id := rd.Handler
+			op := map[string]any{
+				"tags":      []any{tag},
+				"summary":   summary,
+				"responses": map[string]any{"200": map[string]any{"description": "Success"}},
+			}
+			if route.Handler != "" {
+				id := route.Handler
 				if n := ids[id]; n > 0 {
 					id += strconv.Itoa(n + 1)
 				}
-				ids[rd.Handler]++
+				ids[route.Handler]++
 				op["operationId"] = id
 			}
 			var ps []any
 			for _, n := range params {
-				ps = append(ps, map[string]any{"name": n, "in": "path", "required": true, "schema": map[string]any{"type": "string"}})
+				ps = append(
+					ps,
+					map[string]any{
+						"name":     n,
+						"in":       "path",
+						"required": true,
+						"schema":   map[string]any{"type": "string"},
+					},
+				)
 			}
 			if len(ps) > 0 {
 				op["parameters"] = ps
 			}
-			switch rd.Access {
+			switch route.Access {
 			case accessAny:
 				op["security"] = []any{}
 			default:
 				op["security"] = secured
 				resp := op["responses"].(map[string]any)
 				resp["401"] = map[string]any{"description": "Not signed in"}
-				if rd.Access == accessAdmin {
+				if route.Access == accessAdmin {
 					resp["403"] = map[string]any{"description": "Requires an administrator"}
 					op["x-access"] = "admin"
-				} else if rd.Access == accessUser {
+				} else if route.Access == accessUser {
 					op["x-access"] = "user"
 				} else {
 					op["x-access"] = "client"
@@ -269,7 +287,10 @@ func (s *Server) openAPIDocument(r *http.Request) map[string]any {
 			"basicAuth":  map[string]any{"type": "http", "scheme": "basic"},
 			"bearerAuth": map[string]any{"type": "http", "scheme": "bearer", "bearerFormat": "JWT"},
 			"cookieAuth": map[string]any{"type": "apiKey", "in": "cookie", "name": sessionCookie},
-			"mutualTLS":  map[string]any{"type": "mutualTLS", "description": "Client certificate issued by this server's certificate authority"},
+			"mutualTLS": map[string]any{
+				"type":        "mutualTLS",
+				"description": "Client certificate issued by this server's certificate authority",
+			},
 		}},
 	}
 }
@@ -379,6 +400,7 @@ func (s *Server) apiExplorer(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'")
+	w.Header().
+		Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'")
 	w.Write(b)
 }

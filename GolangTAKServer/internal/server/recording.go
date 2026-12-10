@@ -14,6 +14,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/media"
 )
 
+const recordingStopTimeout = 20 * time.Second
+
 type recorder struct {
 	stop  chan struct{}
 	once  sync.Once
@@ -93,7 +95,7 @@ func (s *Server) recordStream(st *media.Stream, rec *recorder) {
 		s.log.Warn("stream cannot be recorded", "path", st.Name, "err", err)
 		return
 	}
-	if err := l.Wait(20 * time.Second); err != nil {
+	if err := l.Wait(recordingStopTimeout); err != nil {
 		s.log.Warn("stream cannot be recorded", "path", st.Name, "err", err)
 		return
 	}
@@ -157,7 +159,17 @@ loop:
 		return stopped
 	}
 	fi, _ := os.Stat(file)
-	meta := recordingMeta{Path: st.Name, File: filepath.Base(file), Start: start, End: time.Now().UTC(), Duration: dur, Publisher: st.Publisher, Groups: s.streamGroups(st), Width: info.Width, Height: info.Height}
+	meta := recordingMeta{
+		Path:      st.Name,
+		File:      filepath.Base(file),
+		Start:     start,
+		End:       time.Now().UTC(),
+		Duration:  dur,
+		Publisher: st.Publisher,
+		Groups:    s.streamGroups(st),
+		Width:     info.Width,
+		Height:    info.Height,
+	}
 	if fi != nil {
 		meta.Size = fi.Size()
 	}
@@ -202,7 +214,9 @@ func (s *Server) findRecording(rest string) (recordingMeta, string, bool) {
 		return recordingMeta{}, "", false
 	}
 	path, file := rest[:i], rest[i+1:]
-	if _, err := media.CleanPath(path); err != nil || !strings.HasSuffix(file, ".mp4") || strings.ContainsAny(file, `/\`) || strings.HasPrefix(file, ".") {
+	if _, err := media.CleanPath(path); err != nil || !strings.HasSuffix(file, ".mp4") ||
+		strings.ContainsAny(file, `/\`) ||
+		strings.HasPrefix(file, ".") {
 		return recordingMeta{}, "", false
 	}
 	full := filepath.Join(s.recordingsDir(), filepath.FromSlash(path), file)
@@ -252,7 +266,8 @@ func (s *Server) apiRecordingFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	if r.URL.Query().Get("download") != "" {
-		w.Header().Set("Content-Disposition", `attachment; filename="`+safeFilename(strings.ReplaceAll(m.Path, "/", "-")+"-"+m.File)+`"`)
+		w.Header().
+			Set("Content-Disposition", `attachment; filename="`+asciiFileName(strings.ReplaceAll(m.Path, "/", "-")+"-"+m.File, "recording")+`"`)
 	}
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

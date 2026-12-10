@@ -12,6 +12,11 @@ import (
 	"time"
 )
 
+const (
+	maxUDPPacketBytes  = 65536
+	tsInputIdleTimeout = 30 * time.Second
+)
+
 func IsTSURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && (strings.EqualFold(u.Scheme, "udp") || strings.EqualFold(u.Scheme, "rtp"))
@@ -98,7 +103,7 @@ func (p *tsPublisher) video(pts int64, annexB []byte) {
 	if key && !hasType(au.NALUs, nalSPS) {
 		au.NALUs = append([][]byte{p.sps, p.pps}, au.NALUs...)
 	}
-	for _, pkt := range PacketizeH264(au, 96, p.ssrc, &p.seq, 1400) {
+	for _, pkt := range PacketizeH264(au, h264PayloadType, p.ssrc, &p.seq, maxRTPPayloadBytes) {
 		p.stream.Write(Packet{Track: 0, Data: pkt})
 	}
 }
@@ -116,9 +121,18 @@ func (p *tsPublisher) klv(pts int64, data []byte) {
 		ts = pts
 	}
 	for len(data) > 0 {
-		chunk := min(len(data), 1400)
+		chunk := min(len(data), maxRTPPayloadBytes)
 		last := chunk == len(data)
-		pkt := MarshalRTP(RTPHeader{Marker: last, PayloadType: 98, Seq: p.klvSeq, Timestamp: uint32(ts), SSRC: p.klvSSRC}, data[:chunk])
+		pkt := MarshalRTP(
+			RTPHeader{
+				Marker:      last,
+				PayloadType: klvPayloadType,
+				Seq:         p.klvSeq,
+				Timestamp:   uint32(ts),
+				SSRC:        p.klvSSRC,
+			},
+			data[:chunk],
+		)
 		p.klvSeq++
 		p.stream.Write(Packet{Track: 1, Data: pkt})
 		data = data[chunk:]
@@ -128,8 +142,15 @@ func (p *tsPublisher) klv(pts int64, data []byte) {
 func (p *tsPublisher) start() error {
 	var sdp strings.Builder
 	sdp.WriteString("v=0\r\ns=MPEG-TS\r\nt=0 0\r\n")
-	fmt.Fprintf(&sdp, "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;profile-level-id=%s;sprop-parameter-sets=%s,%s\r\na=control:trackID=0\r\n",
-		hex.EncodeToString(p.sps[1:min(4, len(p.sps))]), base64.StdEncoding.EncodeToString(p.sps), base64.StdEncoding.EncodeToString(p.pps))
+	fmt.Fprintf(
+		&sdp,
+		"m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;profile-level-id=%s;sprop-parameter-sets=%s,%s\r\na=control:trackID=0\r\n",
+		hex.EncodeToString(
+			p.sps[1:min(4, len(p.sps))],
+		),
+		base64.StdEncoding.EncodeToString(p.sps),
+		base64.StdEncoding.EncodeToString(p.pps),
+	)
 	sdp.WriteString("m=application 0 RTP/AVP 98\r\na=rtpmap:98 smpte336m/90000\r\na=control:trackID=1\r\n")
 	desc, err := ParseSDP([]byte(sdp.String()))
 	if err != nil {
@@ -152,7 +173,13 @@ func PullTS(ctx context.Context, raw string, reg *Registry, path, publisher stri
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	pub := &tsPublisher{reg: reg, path: path, publisher: publisher, source: "udp " + conn.LocalAddr().String(), lastPTS: 0}
+	pub := &tsPublisher{
+		reg:       reg,
+		path:      path,
+		publisher: publisher,
+		source:    "udp " + conn.LocalAddr().String(),
+		lastPTS:   0,
+	}
 	defer func() {
 		if pub.stream != nil {
 			reg.Unpublish(pub.stream)
@@ -161,9 +188,9 @@ func PullTS(ctx context.Context, raw string, reg *Registry, path, publisher stri
 	d := NewTSDemuxer()
 	d.OnVideo = pub.video
 	d.OnKLV = pub.klv
-	buf := make([]byte, 65536)
+	buf := make([]byte, maxUDPPacketBytes)
 	for {
-		conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		conn.SetReadDeadline(time.Now().Add(tsInputIdleTimeout))
 		n, _, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -176,7 +203,7 @@ func PullTS(ctx context.Context, raw string, reg *Registry, path, publisher stri
 			return err
 		}
 		b := buf[:n]
-		if len(b) > 12 && b[0] != 0x47 && b[0]>>6 == 2 {
+		if len(b) > rtpHeaderBytes && b[0] != tsSyncByte && b[0]>>6 == rtpVersion {
 			if _, payload, err := ParseRTP(b); err == nil {
 				b = payload
 			}

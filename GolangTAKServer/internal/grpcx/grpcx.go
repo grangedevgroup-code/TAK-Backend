@@ -123,7 +123,14 @@ func IsGRPC(r *http.Request) bool {
 }
 
 func NewServerStream(w http.ResponseWriter, r *http.Request, max int) *ServerStream {
-	return &ServerStream{w: w, r: r, rc: http.NewResponseController(w), br: bufio.NewReaderSize(r.Body, 64<<10), max: max, encoding: r.Header.Get("Grpc-Encoding")}
+	return &ServerStream{
+		w:        w,
+		r:        r,
+		rc:       http.NewResponseController(w),
+		br:       bufio.NewReaderSize(r.Body, 64<<10),
+		max:      max,
+		encoding: r.Header.Get("Grpc-Encoding"),
+	}
 }
 
 func (s *ServerStream) Context() context.Context { return s.r.Context() }
@@ -199,10 +206,21 @@ type ClientStream struct {
 	encoding string
 }
 
-func Open(ctx context.Context, hc *http.Client, base, method string, headers http.Header, max int) (*ClientStream, error) {
+func Open(
+	ctx context.Context,
+	hc *http.Client,
+	base, method string,
+	headers http.Header,
+	max int,
+) (*ClientStream, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	pr, pw := io.Pipe()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/"+strings.TrimLeft(method, "/"), pr)
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		strings.TrimRight(base, "/")+"/"+strings.TrimLeft(method, "/"),
+		pr,
+	)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -300,7 +318,14 @@ func (c *ClientStream) Close() {
 	}
 }
 
-func Unary(ctx context.Context, hc *http.Client, base, method string, headers http.Header, req []byte, max int) ([]byte, error) {
+func Unary(
+	ctx context.Context,
+	hc *http.Client,
+	base, method string,
+	headers http.Header,
+	req []byte,
+	max int,
+) ([]byte, error) {
 	cs, err := Open(ctx, hc, base, method, headers, max)
 	if err != nil {
 		return nil, err

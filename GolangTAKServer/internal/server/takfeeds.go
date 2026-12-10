@@ -37,9 +37,25 @@ func (s *Server) predicateFeedViews() []dataFeedView {
 	}
 	var out []dataFeedView
 	for _, p := range s.predFeeds.All() {
-		out = append(out, dataFeedView{UUID: p.UUID, Name: p.Name, Type: "Predicate", Tags: p.Tags, Auth: firstNonEmpty(p.AuthType, "ANONYMOUS"),
-			Archive: p.Archive, Sync: p.Sync, FilterGroups: p.FilterGroups, Federated: p.Federated, Anongroup: len(p.FilterGroups) == 0, Enabled: true,
-			PredicateLang: p.PredicateLang, DataSourceEndpoint: p.DataSourceEndpoint, Predicate: p.Predicate})
+		out = append(
+			out,
+			dataFeedView{
+				UUID:               p.UUID,
+				Name:               p.Name,
+				Type:               "Predicate",
+				Tags:               p.Tags,
+				Auth:               firstNonEmpty(p.AuthType, "ANONYMOUS"),
+				Archive:            p.Archive,
+				Sync:               p.Sync,
+				FilterGroups:       p.FilterGroups,
+				Federated:          p.Federated,
+				Anongroup:          len(p.FilterGroups) == 0,
+				Enabled:            true,
+				PredicateLang:      p.PredicateLang,
+				DataSourceEndpoint: p.DataSourceEndpoint,
+				Predicate:          p.Predicate,
+			},
+		)
 	}
 	return out
 }
@@ -124,7 +140,14 @@ func (s *Server) martiDataFeedCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", "expected a data feed with a name"))
 		return
 	}
-	f := DataFeedConfig{UUID: firstNonEmpty(b.UUID, cot.NewUID()), Protocol: "tcp", Enabled: true, Sync: true, Tags: []string{}, Groups: []string{}}
+	f := DataFeedConfig{
+		UUID:     firstNonEmpty(b.UUID, cot.NewUID()),
+		Protocol: "tcp",
+		Enabled:  true,
+		Sync:     true,
+		Tags:     []string{},
+		Groups:   []string{},
+	}
 	b.apply(&f)
 	_, err = s.UpdateConfig(func(c *Config) error {
 		if s.findFeedIndex(c, f.Name) >= 0 || s.findFeedIndex(c, f.UUID) >= 0 {

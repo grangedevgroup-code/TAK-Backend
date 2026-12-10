@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Share your location</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f4f4f3;
+        --panel: #fff;
+        --text: #1d1d20;
+        --muted: #5d5d63;
+        --line: rgba(20, 20, 22, 0.17);
+        --btn: #232326;
+        --btnfg: #f7f7f7;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #1c1c1f;
+          --panel: #232326;
+          --text: #f2f2f2;
+          --muted: #a3a3a8;
+          --line: rgba(255, 255, 255, 0.16);
+          --btn: #f2f2f2;
+          --btnfg: #161618;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          16px/1.5 system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      main {
+        width: min(420px, 100%);
+        background: var(--panel);
+        border: 1px solid var(--line);
+        padding: 24px;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 6px;
+      }
+      p {
+        color: var(--muted);
+        margin: 0 0 18px;
+      }
+      label {
+        display: block;
+        font-weight: 600;
+        margin: 12px 0 4px;
+      }
+      input,
+      textarea {
+        width: 100%;
+        padding: 10px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        border-radius: 0;
+      }
+      button {
+        margin-top: 18px;
+        width: 100%;
+        padding: 12px;
+        border: 0;
+        background: var(--btn);
+        color: var(--btnfg);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+        border-radius: 0;
+      }
+      #status {
+        margin-top: 14px;
+        min-height: 24px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Share your location</h1>
+      <p>Your position goes to the response team's map. Allow location access when your browser asks.</p>
+      <form id="f">
+        <label for="name">Your name</label><input id="name" required maxlength="80" autocomplete="name" />
+        <label for="remarks">Message (optional)</label><textarea id="remarks" rows="3" maxlength="2000"></textarea>
+        <button type="submit">Send my location</button>
+      </form>
+      <div id="status" role="status"></div>
+    </main>
+    <script>
+      var f = document.getElementById("f"),
+        st = document.getElementById("status");
+      f.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        if (!navigator.geolocation) {
+          st.textContent = "This browser cannot share a location.";
+          return;
+        }
+        st.textContent = "Finding your location...";
+        navigator.geolocation.getCurrentPosition(
+          function (p) {
+            var b = new URLSearchParams({
+              latitude: p.coords.latitude,
+              longitude: p.coords.longitude,
+              accuracy: p.coords.accuracy || 0,
+              name: document.getElementById("name").value,
+              remarks: document.getElementById("remarks").value,
+            });
+            fetch("locate/api", { method: "POST", body: b, credentials: "same-origin" })
+              .then(function (r) {
+                st.textContent = r.ok
+                  ? "Sent. Keep this page open and send again if you move."
+                  : "The server did not accept the report (" + r.status + ").";
+              })
+              .catch(function () {
+                st.textContent = "Could not reach the server.";
+              });
+          },
+          function (e) {
+            st.textContent = "Location unavailable: " + e.message;
+          },
+          { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 },
+        );
+      });
+    </script>
+  </body>
+</html>

@@ -14,6 +14,13 @@ import (
 	"unsafe"
 )
 
+const (
+	// Windows error code for a control request the service does not handle.
+	errorCallNotImplemented = 120
+
+	stopTimeout = 30 * time.Second
+)
+
 var (
 	advapi32                          = syscall.NewLazyDLL("advapi32.dll")
 	shell32                           = syscall.NewLazyDLL("shell32.dll")
@@ -65,7 +72,13 @@ var (
 
 func setStatus(state, accepts, exitCode uint32) {
 	checkPt++
-	st := serviceStatus{ServiceType: serviceWin32OwnProcess, CurrentState: state, ControlsAccepted: accepts, CheckPoint: checkPt, WaitHint: 30000}
+	st := serviceStatus{
+		ServiceType:      serviceWin32OwnProcess,
+		CurrentState:     state,
+		ControlsAccepted: accepts,
+		CheckPoint:       checkPt,
+		WaitHint:         30000,
+	}
 	if state == stateRunning || state == stateStopped {
 		st.CheckPoint, st.WaitHint = 0, 0
 	}
@@ -85,7 +98,7 @@ func handler(ctrl, eventType, eventData, ctx uintptr) uintptr {
 	case controlInterrogate:
 		return 0
 	}
-	return 120
+	return errorCallNotImplemented
 }
 
 func serviceMain(argc, argv uintptr) uintptr {
@@ -147,7 +160,14 @@ func RelaunchElevated(args []string) error {
 	params, _ := syscall.UTF16PtrFromString(strings.Join(quoted, " "))
 	cwd, _ := os.Getwd()
 	dir, _ := syscall.UTF16PtrFromString(cwd)
-	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), uintptr(unsafe.Pointer(params)), uintptr(unsafe.Pointer(dir)), 1)
+	r, _, _ := procShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(verb)),
+		uintptr(unsafe.Pointer(file)),
+		uintptr(unsafe.Pointer(params)),
+		uintptr(unsafe.Pointer(dir)),
+		1,
+	)
 	if r <= 32 {
 		return fmt.Errorf("could not request administrator rights (code %d)", r)
 	}
@@ -206,7 +226,7 @@ func Stop(c Config) error {
 	if err != nil && !strings.Contains(out, "1062") && !strings.Contains(out, "1060") {
 		return fmt.Errorf("sc stop: %v %s", err, out)
 	}
-	WaitFor(c, StatusStopped, 30*time.Second)
+	WaitFor(c, StatusStopped, stopTimeout)
 	return nil
 }
 

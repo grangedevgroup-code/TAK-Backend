@@ -82,10 +82,29 @@ func (s *Server) federationStatus() map[string]any {
 			fc.c.mu.Lock()
 			n := len(fc.c.remote)
 			fc.c.mu.Unlock()
-			list = append(list, FederateStatus{Name: fc.name, Remote: fc.c.Remote, Direction: fc.dir, Since: fc.since, Contacts: n, Rx: fc.c.rx.Load(), Tx: fc.c.tx.Load(), Version: fc.version})
+			list = append(
+				list,
+				FederateStatus{
+					Name:      fc.name,
+					Remote:    fc.c.Remote,
+					Direction: fc.dir,
+					Since:     fc.since,
+					Contacts:  n,
+					Rx:        fc.c.rx.Load(),
+					Tx:        fc.c.tx.Load(),
+					Version:   fc.version,
+				},
+			)
 		}
 	}
-	return map[string]any{"enabled": cfg.Federation.Enabled, "port": cfg.Ports.Federation, "portV2": cfg.Ports.FederationV2, "groups": cfg.Federation.Groups, "trusted": len(cfg.Federation.TrustPEM), "federates": list}
+	return map[string]any{
+		"enabled":   cfg.Federation.Enabled,
+		"port":      cfg.Ports.Federation,
+		"portV2":    cfg.Ports.FederationV2,
+		"groups":    cfg.Federation.Groups,
+		"trusted":   len(cfg.Federation.TrustPEM),
+		"federates": list,
+	}
 }
 
 func (s *Server) federationTrust() *x509.CertPool {
@@ -137,10 +156,10 @@ func (s *Server) startFederation() error {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
-				if errors.Is(err, net.ErrClosed) || s.ctx.Err() != nil {
+				if s.stopping(err) {
 					return
 				}
-				time.Sleep(50 * time.Millisecond)
+				time.Sleep(acceptRetryPause)
 				continue
 			}
 			go func() {
@@ -148,7 +167,7 @@ func (s *Server) startFederation() error {
 				fresh := tcfg.Clone()
 				fresh.ClientCAs = s.federationTrust()
 				tc := tls.Server(conn, fresh)
-				tc.SetDeadline(time.Now().Add(20 * time.Second))
+				tc.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
 				if err := tc.Handshake(); err != nil {
 					if errors.Is(err, io.EOF) {
 						s.log.Debug("federate handshake failed", "remote", conn.RemoteAddr(), "err", err)
@@ -199,7 +218,9 @@ func (s *Server) connectFederation(ctx context.Context, l *peerLink, u *url.URL)
 			cfg.Certificates = []tls.Certificate{*cert}
 		}
 	} else {
-		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return s.pki.ServerCert(), nil }
+		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return s.pki.ServerCert(), nil
+		}
 	}
 	if l.cfg.TrustFile != "" {
 		pool, err := loadTrust(l.cfg.TrustFile, firstNonEmpty(l.cfg.CertPass, s.Config().Certificates.Password))
@@ -239,7 +260,14 @@ func (s *Server) fedGroups(m *Message, allowed []string) []string {
 	return out
 }
 
-func (s *Server) serveFederate(ctx context.Context, conn net.Conn, name, dir string, l *peerLink, cert *x509.Certificate, caFP string) error {
+func (s *Server) serveFederate(
+	ctx context.Context,
+	conn net.Conn,
+	name, dir string,
+	l *peerLink,
+	cert *x509.Certificate,
+	caFP string,
+) error {
 	defer conn.Close()
 	cfg := s.Config()
 	var linkGroups []string
@@ -372,7 +400,8 @@ func (s *Server) fedInitial(c *Client, allowed []string, send func(takproto.FedE
 			continue
 		}
 		groups := intersectNames(s.dir.Names(lc.InMask()), allowed)
-		if err := send(takproto.FedEvent{Contact: &takproto.ContactEntry{Operation: takproto.CRUDCreate, UID: info.UID, Callsign: info.Callsign}, Groups: groups}); err != nil {
+		contact := &takproto.ContactEntry{Operation: takproto.CRUDCreate, UID: info.UID, Callsign: info.Callsign}
+		if err := send(takproto.FedEvent{Contact: contact, Groups: groups}); err != nil {
 			return err
 		}
 	}
@@ -405,14 +434,26 @@ func (s *Server) fedOutEvent(c *Client, m *Message) (takproto.FedEvent, bool) {
 		if len(links) == 0 {
 			return takproto.FedEvent{}, false
 		}
-		return takproto.FedEvent{Contact: &takproto.ContactEntry{Operation: takproto.CRUDDelete, UID: links[0].UID, Callsign: links[0].Type}, Groups: groups}, true
+		return takproto.FedEvent{
+			Contact: &takproto.ContactEntry{Operation: takproto.CRUDDelete, UID: links[0].UID, Callsign: links[0].Type},
+			Groups:  groups,
+		}, true
 	}
 	if m.Announce != "" {
-		return takproto.FedEvent{Contact: &takproto.ContactEntry{Operation: takproto.CRUDCreate, UID: m.Event.UID, Callsign: m.Announce}, Groups: groups}, true
+		return takproto.FedEvent{
+			Contact: &takproto.ContactEntry{Operation: takproto.CRUDCreate, UID: m.Event.UID, Callsign: m.Announce},
+			Groups:  groups,
+		}, true
 	}
 	e := m.Event.Clone()
 	e.AddFlowTag(s.FlowKey(), time.Now())
-	f := takproto.FedEvent{Event: e, Groups: groups, Provenance: []takproto.Provenance{{ServerID: cfg.NodeID, ServerName: cfg.Name}}, MaxHops: maxHops, CurrentHops: hops}
+	f := takproto.FedEvent{
+		Event:       e,
+		Groups:      groups,
+		Provenance:  []takproto.Provenance{{ServerID: cfg.NodeID, ServerName: cfg.Name}},
+		MaxHops:     maxHops,
+		CurrentHops: hops,
+	}
 	if m.Feed != "" && !cfg.Federation.NoDataFeeds {
 		for _, df := range cfg.DataFeeds {
 			if df.UUID == m.Feed {

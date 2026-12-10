@@ -16,6 +16,12 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/aws"
 )
 
+const (
+	// CloudWatch accepts at most 30 dimensions on one metric.
+	maxMetricDimensions     = 30
+	maxCloudWatchErrorChars = 2048
+)
+
 type CloudWatchConfig struct {
 	Enabled         bool   `json:"enabled"`
 	Namespace       string `json:"namespace,omitempty"`
@@ -170,7 +176,11 @@ func (cw *cloudWatch) push(ctx context.Context, s *Server, cfg CloudWatchConfig)
 	batch = min(batch, 1000)
 	now := time.Now().UTC()
 	for i := 0; i < len(data); i += batch {
-		form := url.Values{"Action": {"PutMetricData"}, "Version": {"2010-08-01"}, "Namespace": {firstNonEmpty(cfg.Namespace, "takserver")}}
+		form := url.Values{
+			"Action":    {"PutMetricData"},
+			"Version":   {"2010-08-01"},
+			"Namespace": {firstNonEmpty(cfg.Namespace, "takserver")},
+		}
 		for j, d := range data[i:min(i+batch, len(data))] {
 			pre := "MetricData.member." + strconv.Itoa(j+1) + "."
 			form.Set(pre+"MetricName", d.name)
@@ -183,7 +193,7 @@ func (cw *cloudWatch) push(ctx context.Context, s *Server, cfg CloudWatchConfig)
 				form.Set(pre+"Dimensions.member."+strconv.Itoa(n)+".Name", "Name")
 				form.Set(pre+"Dimensions.member."+strconv.Itoa(n)+".Value", cfg.Name)
 			}
-			for k := 0; k+1 < len(d.labels) && n < 30; k += 2 {
+			for k := 0; k+1 < len(d.labels) && n < maxMetricDimensions; k += 2 {
 				n++
 				form.Set(pre+"Dimensions.member."+strconv.Itoa(n)+".Name", d.labels[k])
 				form.Set(pre+"Dimensions.member."+strconv.Itoa(n)+".Value", firstNonEmpty(d.labels[k+1], "-"))
@@ -200,7 +210,7 @@ func (cw *cloudWatch) push(ctx context.Context, s *Server, cfg CloudWatchConfig)
 		if err != nil {
 			return err
 		}
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, maxCloudWatchErrorChars))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("CloudWatch answered %s: %s", resp.Status, strings.TrimSpace(string(msg)))

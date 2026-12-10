@@ -126,7 +126,15 @@ func (s *Server) startMeshtastic() {
 		s.log.Error("Meshtastic bridge not started", "err", err)
 		return
 	}
-	b := &meshBridge{s: s, cfg: cfg, keys: keys, byHash: byHash, nodes: map[uint32]*meshNode{}, seen: map[uint64]time.Time{}, lastSent: map[string]time.Time{}}
+	b := &meshBridge{
+		s:        s,
+		cfg:      cfg,
+		keys:     keys,
+		byHash:   byHash,
+		nodes:    map[uint32]*meshNode{},
+		seen:     map[uint64]time.Time{},
+		lastSent: map[string]time.Time{},
+	}
 	downName := firstNonEmpty(cfg.DownlinkChannel, cfg.Channels[0].Name)
 	b.down = meshKey{name: downName, key: keys[downName]}
 	var groups []string
@@ -194,8 +202,16 @@ func (b *meshBridge) auth(clientID, user, pass string, remote net.Addr) bool {
 }
 
 func (b *meshBridge) status() MeshStatus {
-	st := MeshStatus{Enabled: true, GatewayID: meshtastic.NodeID(b.cfg.NodeNum), BrokerPort: b.cfg.BrokerPort, BrokerError: b.brokerErr,
-		PacketsIn: b.in.Load(), PacketsOut: b.out.Load(), Undecryptable: b.bad.Load(), Nodes: []MeshNodeView{}}
+	st := MeshStatus{
+		Enabled:       true,
+		GatewayID:     meshtastic.NodeID(b.cfg.NodeNum),
+		BrokerPort:    b.cfg.BrokerPort,
+		BrokerError:   b.brokerErr,
+		PacketsIn:     b.in.Load(),
+		PacketsOut:    b.out.Load(),
+		Undecryptable: b.bad.Load(),
+		Nodes:         []MeshNodeView{},
+	}
 	if b.broker != nil {
 		st.BrokerClients = b.broker.Clients()
 	}
@@ -207,7 +223,19 @@ func (b *meshBridge) status() MeshStatus {
 	}
 	b.mu.Lock()
 	for _, n := range b.nodes {
-		st.Nodes = append(st.Nodes, MeshNodeView{ID: meshtastic.NodeID(n.num), Name: n.longName, Short: n.shortName, Callsign: n.callsign, Lat: n.lat, Lon: n.lon, Battery: n.battery, LastSeen: n.lastSeen})
+		st.Nodes = append(
+			st.Nodes,
+			MeshNodeView{
+				ID:       meshtastic.NodeID(n.num),
+				Name:     n.longName,
+				Short:    n.shortName,
+				Callsign: n.callsign,
+				Lat:      n.lat,
+				Lon:      n.lon,
+				Battery:  n.battery,
+				LastSeen: n.lastSeen,
+			},
+		)
 	}
 	b.mu.Unlock()
 	sort.Slice(st.Nodes, func(i, j int) bool { return st.Nodes[i].LastSeen.After(st.Nodes[j].LastSeen) })
@@ -230,8 +258,14 @@ func (b *meshBridge) upstreamLoop() {
 	}
 	for {
 		set("connecting", "")
-		ctx, cancel := context.WithTimeout(b.s.ctx, 20*time.Second)
-		c, err := mqtt.Dial(ctx, b.cfg.Upstream, mqtt.ClientOptions{ClientID: "golangtakserver-" + strings.TrimPrefix(meshtastic.NodeID(b.cfg.NodeNum), "!")})
+		ctx, cancel := context.WithTimeout(b.s.ctx, meshConnectTimeout)
+		c, err := mqtt.Dial(
+			ctx,
+			b.cfg.Upstream,
+			mqtt.ClientOptions{
+				ClientID: "golangtakserver-" + strings.TrimPrefix(meshtastic.NodeID(b.cfg.NodeNum), "!"),
+			},
+		)
 		cancel()
 		if err == nil {
 			err = c.Subscribe(strings.TrimRight(b.cfg.Root, "/") + "/2/#")
@@ -293,7 +327,7 @@ func (b *meshBridge) maintain() {
 			}
 		}
 		for k, n := range b.nodes {
-			if now.Sub(n.lastSeen) > 48*time.Hour {
+			if now.Sub(n.lastSeen) > meshNodeExpiry {
 				delete(b.nodes, k)
 			}
 		}
@@ -320,10 +354,48 @@ func (b *meshBridge) inbound(m mqtt.Message) {
 	}
 }
 
+const (
+	meshConnectTimeout   = 20 * time.Second
+	meshNodeExpiry       = 48 * time.Hour
+	meshNodeStale        = 15 * time.Minute
+	maxMeshUIDChars      = 128
+	meshMaxLongName      = 36
+	meshDownlinkQueue    = 512
+	meshFirstAnnounce    = 20 * time.Second
+	meshAnnounceInterval = 3 * time.Hour
+
+	// Text longer than this does not fit one Meshtastic packet.
+	meshMaxTextBytes = 200
+)
+
 func knownPort(p uint32) bool {
 	switch p {
-	case meshtastic.PortText, meshtastic.PortPosition, meshtastic.PortNodeInfo, meshtastic.PortRouting, meshtastic.PortWaypoint,
-		meshtastic.PortTelemetry, meshtastic.PortATAK, meshtastic.PortMapReport, 2, 6, 7, 9, 10, 32, 33, 34, 64, 65, 66, 68, 69, 70, 71, 74, 256, 257:
+	case meshtastic.PortText,
+		meshtastic.PortPosition,
+		meshtastic.PortNodeInfo,
+		meshtastic.PortRouting,
+		meshtastic.PortWaypoint,
+		meshtastic.PortTelemetry,
+		meshtastic.PortATAK,
+		meshtastic.PortMapReport,
+		meshtastic.PortRemoteHardware,
+		meshtastic.PortAdmin,
+		meshtastic.PortTextCompressed,
+		meshtastic.PortAudio,
+		meshtastic.PortDetectionSensor,
+		meshtastic.PortReply,
+		meshtastic.PortIPTunnel,
+		meshtastic.PortPaxCounter,
+		meshtastic.PortSerial,
+		meshtastic.PortStoreForward,
+		meshtastic.PortRangeTest,
+		meshtastic.PortZPS,
+		meshtastic.PortSimulator,
+		meshtastic.PortTraceroute,
+		meshtastic.PortNeighborInfo,
+		meshtastic.PortPowerStress,
+		meshtastic.PortPrivate,
+		meshtastic.PortATAKForwarder:
 		return true
 	}
 	return false
@@ -464,7 +536,11 @@ func (b *meshBridge) handlePacket(p *meshtastic.Packet, channelID string) {
 			n.battery = min(t.Battery, 100)
 		}
 		if t.PLI != nil && !(t.PLI.LatI == 0 && t.PLI.LonI == 0) {
-			n.lat, n.lon, n.hasPos = float64(t.PLI.LatI)/1e7, float64(t.PLI.LonI)/1e7, true
+			n.lat, n.lon, n.hasPos = float64(
+				t.PLI.LatI,
+			)/meshtastic.PositionUnitsPerDegree, float64(
+				t.PLI.LonI,
+			)/meshtastic.PositionUnitsPerDegree, true
 			n.alt, n.hasAlt = float64(t.PLI.Altitude), true
 			n.speed, n.course, n.hasTrack = float64(t.PLI.Speed), float64(t.PLI.Course), true
 			publish = true
@@ -502,7 +578,7 @@ func broadcastChat(e *cot.Event) bool {
 }
 
 func validUIDChars(s string) bool {
-	if len(s) > 128 {
+	if len(s) > maxMeshUIDChars {
 		return false
 	}
 	for _, r := range s {
@@ -525,7 +601,7 @@ func (b *meshBridge) nodeCallsign(n *meshNode) string {
 }
 
 func (b *meshBridge) nodeEvent(n *meshNode) *cot.Event {
-	e := cot.New(b.nodeUID(n), "a-f-G-U-C", "m-g", 15*time.Minute)
+	e := cot.New(b.nodeUID(n), "a-f-G-U-C", "m-g", meshNodeStale)
 	hae := cot.Unknown
 	if n.hasAlt {
 		hae = n.alt
@@ -591,7 +667,13 @@ func (b *meshBridge) handleJSON(raw []byte) {
 		if json.Unmarshal(j.Payload, &p) != nil {
 			return
 		}
-		pos := meshtastic.Position{LatI: p.Lat, LonI: p.Lon, Altitude: p.Alt, GroundSpeed: p.Speed, GroundTrack: p.Track}
+		pos := meshtastic.Position{
+			LatI:        p.Lat,
+			LonI:        p.Lon,
+			Altitude:    p.Alt,
+			GroundSpeed: p.Speed,
+			GroundTrack: p.Track,
+		}
 		d = meshtastic.Data{Portnum: meshtastic.PortPosition, Payload: pos.Marshal()}
 	case "nodeinfo":
 		var p struct {
@@ -652,8 +734,8 @@ func (b *meshBridge) send(d *meshtastic.Data) {
 
 func (b *meshBridge) announce() {
 	name := b.s.Config().Name
-	if len(name) > 36 {
-		name = name[:36]
+	if len(name) > meshMaxLongName {
+		name = name[:meshMaxLongName]
 	}
 	u := meshtastic.User{ID: meshtastic.NodeID(b.cfg.NodeNum), LongName: name, ShortName: "TAK"}
 	b.send(&meshtastic.Data{Portnum: meshtastic.PortNodeInfo, Payload: u.Marshal()})
@@ -661,7 +743,7 @@ func (b *meshBridge) announce() {
 
 func (b *meshBridge) downlinkLoop() {
 	mask := b.client.InMask()
-	sub := b.s.hub.Subscribe(512, func(m *Message) bool {
+	sub := b.s.hub.Subscribe(meshDownlinkQueue, func(m *Message) bool {
 		if m.Source == b.client || m.Source == nil {
 			return false
 		}
@@ -674,7 +756,7 @@ func (b *meshBridge) downlinkLoop() {
 		return b.cfg.Group == "" || m.Everyone || m.Groups.Intersects(mask)
 	})
 	defer b.s.hub.Unsubscribe(sub)
-	nodeinfo := time.NewTimer(20 * time.Second)
+	nodeinfo := time.NewTimer(meshFirstAnnounce)
 	defer nodeinfo.Stop()
 	interval := time.Duration(b.cfg.IntervalSec) * time.Second
 	for {
@@ -683,7 +765,7 @@ func (b *meshBridge) downlinkLoop() {
 			return
 		case <-nodeinfo.C:
 			b.announce()
-			nodeinfo.Reset(3 * time.Hour)
+			nodeinfo.Reset(meshAnnounceInterval)
 		case m := <-sub.C:
 			e := m.Event
 			if e.IsChat() {
@@ -696,8 +778,8 @@ func (b *meshBridge) downlinkLoop() {
 					from = firstNonEmpty(ch.Attr("senderCallsign"), from)
 				}
 				msg := firstNonEmpty(from, "TAK") + ": " + text
-				if len(msg) > 200 {
-					msg = msg[:200]
+				if len(msg) > meshMaxTextBytes {
+					msg = msg[:meshMaxTextBytes]
 				}
 				b.send(&meshtastic.Data{Portnum: meshtastic.PortText, Payload: []byte(msg)})
 				continue
@@ -716,13 +798,21 @@ func (b *meshBridge) downlinkLoop() {
 				continue
 			}
 			team, role := e.Team()
-			t := &meshtastic.TAKPacket{Callsign: e.Callsign(), DeviceCallsign: e.UID, Team: meshtastic.TeamNumber(team), Role: meshtastic.RoleNumber(role)}
+			t := &meshtastic.TAKPacket{
+				Callsign:       e.Callsign(),
+				DeviceCallsign: e.UID,
+				Team:           meshtastic.TeamNumber(team),
+				Role:           meshtastic.RoleNumber(role),
+			}
 			if st := e.D("status"); st != nil {
 				if v, err := strconv.ParseUint(strings.TrimSpace(st.Attr("battery")), 10, 32); err == nil && v > 0 {
 					t.Battery = uint32(min(v, 100))
 				}
 			}
-			pli := &meshtastic.PLI{LatI: int32(e.Point.Lat * 1e7), LonI: int32(e.Point.Lon * 1e7)}
+			pli := &meshtastic.PLI{
+				LatI: int32(e.Point.Lat * meshtastic.PositionUnitsPerDegree),
+				LonI: int32(e.Point.Lon * meshtastic.PositionUnitsPerDegree),
+			}
 			if e.Point.Hae < cot.Unknown && e.Point.Hae > -1000 {
 				pli.Altitude = int32(e.Point.Hae)
 			}

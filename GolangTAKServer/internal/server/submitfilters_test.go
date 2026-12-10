@@ -16,8 +16,17 @@ func cotXML(uid, how string, lat float64, stale time.Time, version string) strin
 	if how != "" {
 		h = ` how="` + how + `"`
 	}
-	return fmt.Sprintf(`<event%s uid="%s" type="a-f-G-U-C"%s time="%s" start="%s" stale="%s"><point lat="%g" lon="1" hae="0" ce="9" le="9"/><detail><contact callsign="%s"/></detail></event>`,
-		v, uid, h, now, now, stale.UTC().Format(time.RFC3339), lat, uid)
+	return fmt.Sprintf(
+		`<event%s uid="%s" type="a-f-G-U-C"%s time="%s" start="%s" stale="%s"><point lat="%g" lon="1" hae="0" ce="9" le="9"/><detail><contact callsign="%s"/></detail></event>`,
+		v,
+		uid,
+		h,
+		now,
+		now,
+		stale.UTC().Format(time.RFC3339),
+		lat,
+		uid,
+	)
 }
 
 func TestIgnoreStaleAndValidateCoT(t *testing.T) {

@@ -43,7 +43,12 @@ func TestQUICInputDeliversWithCertIdentity(t *testing.T) {
 	b1, _ := dialTLS(t, s, &b1c)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	qs, err := quic.Dial(ctx, "127.0.0.1:"+strconv.Itoa(port), &tls.Config{RootCAs: s.pki.ClientPool(), ServerName: "127.0.0.1", Certificates: []tls.Certificate{r1c}}, 20*time.Second)
+	qs, err := quic.Dial(
+		ctx,
+		"127.0.0.1:"+strconv.Itoa(port),
+		&tls.Config{RootCAs: s.pki.ClientPool(), ServerName: "127.0.0.1", Certificates: []tls.Certificate{r1c}},
+		20*time.Second,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +82,8 @@ func TestQUICInputDeliversWithCertIdentity(t *testing.T) {
 	if len(metrics) != 1 || metrics[0]["numClients"].(int64) != 1 {
 		t.Fatalf("input metrics %v", metrics)
 	}
-	if in := metrics[0]["input"].(map[string]any); in["protocol"] != "quic" || in["auth"] != "X509" || in["quicConnectionTimeoutSeconds"] != 20 {
+	if in := metrics[0]["input"].(map[string]any); in["protocol"] != "quic" || in["auth"] != "X509" ||
+		in["quicConnectionTimeoutSeconds"] != 20 {
 		t.Fatalf("input json %v", in)
 	}
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)

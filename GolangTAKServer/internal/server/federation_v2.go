@@ -22,6 +22,11 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
+const (
+	rolQueue          = 256
+	fedHealthInterval = 30 * time.Second
+)
+
 const figService = "/com.atakmap.FederatedChannel/"
 
 type fig2Session struct {
@@ -45,9 +50,24 @@ type fig2Server struct {
 	sessions map[string]*fig2Session
 }
 
+// announcePackage sends a file share as a mission package announcement when the federate takes those.
+// It reports whether the file share needs no plain event as well.
+func (s *Server) announcePackage(c *Client, m *Message, rolStream *grpcx.ClientStream) (bool, error) {
+	rol, ok, fallback := s.packageAnnounceROL(c, m)
+	if ok {
+		return true, rolStream.Send(takproto.MarshalROL(rol))
+	}
+	return !fallback, nil
+}
+
 func (s *Server) figIdentity() takproto.Identity {
 	cfg := s.Config()
-	return takproto.Identity{Name: cfg.Name, UID: cfg.NodeID, Type: takproto.ConnFederationTakServer, ServerID: cfg.NodeID}
+	return takproto.Identity{
+		Name:     cfg.Name,
+		UID:      cfg.NodeID,
+		Type:     takproto.ConnFederationTakServer,
+		ServerID: cfg.NodeID,
+	}
 }
 
 func (s *Server) figVersion() *takproto.ServerVersion {
@@ -127,10 +147,30 @@ func (f *fig2Server) acquire(r *http.Request) (*fig2Session, error) {
 	c := f.s.fedClient(KindFederation, name, r.RemoteAddr, pol)
 	f.s.hub.Add(c)
 	f.s.noteFederate(pol, r.RemoteAddr, "v2", "inbound", cert, true)
-	ss := &fig2Session{key: key, name: name, remote: r.RemoteAddr, c: c, allowed: allowed, refs: 1, since: time.Now(), rolOut: make(chan takproto.ROL, 256), done: make(chan struct{})}
+	ss := &fig2Session{
+		key:     key,
+		name:    name,
+		remote:  r.RemoteAddr,
+		c:       c,
+		allowed: allowed,
+		refs:    1,
+		since:   time.Now(),
+		rolOut:  make(chan takproto.ROL, rolQueue),
+		done:    make(chan struct{}),
+	}
 	f.sessions[key] = ss
 	f.s.fed.add(&fedConn{c: c, name: name, dir: "inbound", since: ss.since, version: "v2"})
-	f.s.log.Info("federate connected", "federate", name, "direction", "inbound", "version", "v2", "remote", r.RemoteAddr)
+	f.s.log.Info(
+		"federate connected",
+		"federate",
+		name,
+		"direction",
+		"inbound",
+		"version",
+		"v2",
+		"remote",
+		r.RemoteAddr,
+	)
 	return ss, nil
 }
 
@@ -166,78 +206,82 @@ func (f *fig2Server) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this port only accepts TAK federation v2 (gRPC) connections", http.StatusUnsupportedMediaType)
 		return
 	}
-	st := grpcx.NewServerStream(w, r, f.s.Config().Limits.MaxMessageBytes)
+	stream := grpcx.NewServerStream(w, r, f.s.Config().Limits.MaxMessageBytes)
 	method := strings.TrimPrefix(r.URL.Path, figService)
 	switch method {
 	case "getIdentity":
-		st.Recv()
-		err := st.Send(takproto.MarshalIdentity(f.s.figIdentity()))
-		st.Finish(err)
+		stream.Recv()
+		err := stream.Send(takproto.MarshalIdentity(f.s.figIdentity()))
+		stream.Finish(err)
 		return
 	case "Getx509Identity":
-		st.Recv()
+		stream.Recv()
 		cert := f.s.pki.ServerCert()
 		var der []byte
 		if cert != nil && len(cert.Certificate) > 0 {
 			der = cert.Certificate[0]
 		}
-		st.Finish(st.Send(takproto.MarshalBlob(takproto.Blob{Type: takproto.BlobOther, Data: der})))
+		stream.Finish(stream.Send(takproto.MarshalBlob(takproto.Blob{Type: takproto.BlobOther, Data: der})))
 		return
 	case "GetAuthTokenByX509":
-		f.issueTokenByX509(st, r)
+		f.issueTokenByX509(stream, r)
 		return
 	}
 	ss, err := f.acquire(r)
 	if err != nil {
-		st.Finish(err)
+		stream.Finish(err)
 		return
 	}
 	defer f.release(ss)
 	switch method {
 	case "HealthCheck":
-		st.Recv()
-		st.Finish(st.Send(takproto.MarshalHealth(takproto.HealthServing)))
+		stream.Recv()
+		stream.Finish(stream.Send(takproto.MarshalHealth(takproto.HealthServing)))
 	case "SendOneEvent":
-		msg, err := st.Recv()
+		msg, err := stream.Recv()
 		if err != nil {
-			st.Finish(grpcx.Errorf(grpcx.InvalidArgument, "%v", err))
+			stream.Finish(grpcx.Errorf(grpcx.InvalidArgument, "%v", err))
 			return
 		}
 		f.inbound(ss, msg)
-		st.Finish(st.Send(nil))
+		stream.Finish(stream.Send(nil))
 	case "ServerEventStream":
 		for {
-			msg, err := st.Recv()
+			msg, err := stream.Recv()
 			if err != nil {
 				if err == io.EOF {
-					st.Send(takproto.MarshalSubscription(takproto.Subscription{Identity: f.s.figIdentity(), ServerVersion: f.s.figVersion()}))
-					st.Finish(nil)
+					stream.Send(
+						takproto.MarshalSubscription(
+							takproto.Subscription{Identity: f.s.figIdentity(), ServerVersion: f.s.figVersion()},
+						),
+					)
+					stream.Finish(nil)
 				} else {
-					st.Finish(grpcx.Errorf(grpcx.Canceled, "%v", err))
+					stream.Finish(grpcx.Errorf(grpcx.Canceled, "%v", err))
 				}
 				return
 			}
 			f.inbound(ss, msg)
 		}
 	case "ClientEventStream":
-		f.noteNode(ss, st)
-		st.Finish(f.streamEvents(st, ss))
+		f.noteNode(ss, stream)
+		stream.Finish(f.streamEvents(stream, ss))
 	case "ServerFederateGroupsStream":
-		st.Recv()
-		if err := st.Send(takproto.MarshalFederateGroups(takproto.FederateGroups{Groups: ss.allowed})); err != nil {
-			st.Finish(err)
+		stream.Recv()
+		if err := stream.Send(takproto.MarshalFederateGroups(takproto.FederateGroups{Groups: ss.allowed})); err != nil {
+			stream.Finish(err)
 			return
 		}
-		<-st.Context().Done()
-		st.Finish(nil)
+		<-stream.Context().Done()
+		stream.Finish(nil)
 	case "ClientFederateGroupsStream":
 		for {
-			msg, err := st.Recv()
+			msg, err := stream.Recv()
 			if err != nil {
 				if err == io.EOF {
-					st.Send(takproto.MarshalSubscription(takproto.Subscription{Identity: f.s.figIdentity()}))
+					stream.Send(takproto.MarshalSubscription(takproto.Subscription{Identity: f.s.figIdentity()}))
 				}
-				st.Finish(nil)
+				stream.Finish(nil)
 				return
 			}
 			if g, err := takproto.UnmarshalFederateGroups(msg); err == nil && len(g.Groups) > 0 {
@@ -248,28 +292,28 @@ func (f *fig2Server) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "ClientROLStream":
-		f.noteNode(ss, st)
-		go f.s.rolSnapshot(st.Context(), f.target(ss))
+		f.noteNode(ss, stream)
+		go f.s.rolSnapshot(stream.Context(), f.target(ss))
 		for {
 			select {
-			case <-st.Context().Done():
-				st.Finish(nil)
+			case <-stream.Context().Done():
+				stream.Finish(nil)
 				return
 			case rol := <-ss.rolOut:
-				if err := st.Send(takproto.MarshalROL(rol)); err != nil {
-					st.Finish(err)
+				if err := stream.Send(takproto.MarshalROL(rol)); err != nil {
+					stream.Finish(err)
 					return
 				}
 			}
 		}
 	case "ServerROLStream":
 		for {
-			msg, err := st.Recv()
+			msg, err := stream.Recv()
 			if err != nil {
 				if err == io.EOF {
-					st.Send(takproto.MarshalSubscription(takproto.Subscription{Identity: f.s.figIdentity()}))
+					stream.Send(takproto.MarshalSubscription(takproto.Subscription{Identity: f.s.figIdentity()}))
 				}
-				st.Finish(nil)
+				stream.Finish(nil)
 				return
 			}
 			if rol, err := takproto.UnmarshalROL(msg); err == nil {
@@ -278,19 +322,19 @@ func (f *fig2Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case "BinaryMessageStream":
 		for {
-			if _, err := st.Recv(); err != nil {
+			if _, err := stream.Recv(); err != nil {
 				if err == io.EOF {
-					st.Send(nil)
+					stream.Send(nil)
 				}
-				st.Finish(nil)
+				stream.Finish(nil)
 				return
 			}
 		}
 	case "SendOneBlob":
-		st.Recv()
-		st.Finish(st.Send(nil))
+		stream.Recv()
+		stream.Finish(stream.Send(nil))
 	default:
-		st.Finish(grpcx.Errorf(grpcx.Unimplemented, "unknown method %s", method))
+		stream.Finish(grpcx.Errorf(grpcx.Unimplemented, "unknown method %s", method))
 	}
 }
 
@@ -381,7 +425,12 @@ type fig2Link struct {
 func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.URL) error {
 	host := u.Hostname()
 	port := firstNonEmpty(u.Port(), "9001")
-	tcfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host, RootCAs: s.federationTrust(), NextProtos: []string{"h2"}}
+	tcfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: host,
+		RootCAs:    s.federationTrust(),
+		NextProtos: []string{"h2"},
+	}
 	if l.cfg.CertFile != "" {
 		cert, _, err := loadCertFile(l.cfg.CertFile, firstNonEmpty(l.cfg.CertPass, s.Config().Certificates.Password))
 		if err != nil {
@@ -391,9 +440,13 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 			tcfg.Certificates = []tls.Certificate{*cert}
 		}
 	} else if l.cfg.Token != "" && l.cfg.Token != "auto" {
-		tcfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &tls.Certificate{}, nil }
+		tcfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return &tls.Certificate{}, nil
+		}
 	} else {
-		tcfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return s.pki.ServerCert(), nil }
+		tcfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return s.pki.ServerCert(), nil
+		}
 	}
 	if l.cfg.TrustFile != "" {
 		pool, err := loadTrust(l.cfg.TrustFile, firstNonEmpty(l.cfg.CertPass, s.Config().Certificates.Password))
@@ -418,7 +471,7 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 		IdleConnTimeout:     90 * time.Second,
 	}
 	defer tr.CloseIdleConnections()
-	hc := &http.Client{Transport: tr}
+	httpClient := &http.Client{Transport: tr}
 	base := "https://" + net.JoinHostPort(host, port)
 	max := s.Config().Limits.MaxMessageBytes
 
@@ -434,8 +487,16 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 			if cert == nil || len(cert.Certificate) == 0 {
 				return errors.New("no certificate to request a federation token with")
 			}
-			tctx, tcancel := context.WithTimeout(ctx, 20*time.Second)
-			msg, err := grpcx.Unary(tctx, hc, base, figService+"GetAuthTokenByX509", nil, takproto.MarshalBlob(takproto.Blob{Type: takproto.BlobOther, Data: cert.Certificate[0]}), max)
+			tctx, tcancel := context.WithTimeout(ctx, remoteCallTimeout)
+			msg, err := grpcx.Unary(
+				tctx,
+				httpClient,
+				base,
+				figService+"GetAuthTokenByX509",
+				nil,
+				takproto.MarshalBlob(takproto.Blob{Type: takproto.BlobOther, Data: cert.Certificate[0]}),
+				max,
+			)
 			tcancel()
 			if err != nil {
 				return fmt.Errorf("the federation server did not issue a token: %w", err)
@@ -446,8 +507,16 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 		}
 		hdr = http.Header{"Authorization": {"Bearer " + tok}}
 	}
-	hctx, hcancel := context.WithTimeout(ctx, 20*time.Second)
-	healthMsg, err := grpcx.Unary(hctx, hc, base, figService+"HealthCheck", hdr, takproto.MarshalHealth(takproto.HealthServing), max)
+	hctx, hcancel := context.WithTimeout(ctx, remoteCallTimeout)
+	healthMsg, err := grpcx.Unary(
+		hctx,
+		httpClient,
+		base,
+		figService+"HealthCheck",
+		hdr,
+		takproto.MarshalHealth(takproto.HealthServing),
+		max,
+	)
 	hcancel()
 	if err != nil {
 		return fmt.Errorf("federation v2 handshake failed: %w", err)
@@ -457,8 +526,8 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 	}
 
 	remoteNode := ""
-	ictx, icancel := context.WithTimeout(ctx, 20*time.Second)
-	if msg, err := grpcx.Unary(ictx, hc, base, figService+"getIdentity", hdr, nil, max); err == nil {
+	ictx, icancel := context.WithTimeout(ctx, remoteCallTimeout)
+	if msg, err := grpcx.Unary(ictx, httpClient, base, figService+"getIdentity", hdr, nil, max); err == nil {
 		if id, err := takproto.UnmarshalIdentity(msg); err == nil {
 			remoteNode = id.ServerID
 		}
@@ -489,7 +558,14 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 	}
 	s.applyLinkArea(c, l.cfg.Area)
 	s.hub.Add(c)
-	link := &fig2Link{c: c, allowed: allowed, inOnly: strings.EqualFold(l.cfg.Direction, "in"), rolOut: make(chan takproto.ROL, 256), done: make(chan struct{}), node: remoteNode}
+	link := &fig2Link{
+		c:       c,
+		allowed: allowed,
+		inOnly:  strings.EqualFold(l.cfg.Direction, "in"),
+		rolOut:  make(chan takproto.ROL, rolQueue),
+		done:    make(chan struct{}),
+		node:    remoteNode,
+	}
 	s.fig2Out.Store(l, link)
 	s.fed.add(&fedConn{c: c, name: l.cfg.Name, dir: "outbound", since: time.Now(), version: "v2"})
 	l.mu.Lock()
@@ -507,7 +583,17 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 	l.set("connected", "")
 	s.log.Info("federation link connected", "federate", l.cfg.Name, "version", "v2", "remote", base)
 
-	sub := takproto.MarshalSubscription(takproto.Subscription{Identity: takproto.Identity{Name: cfg.Name, UID: cfg.NodeID, Type: takproto.ConnFederationTakClient, ServerID: cfg.NodeID}, ServerVersion: s.figVersion()})
+	sub := takproto.MarshalSubscription(
+		takproto.Subscription{
+			Identity: takproto.Identity{
+				Name:     cfg.Name,
+				UID:      cfg.NodeID,
+				Type:     takproto.ConnFederationTakClient,
+				ServerID: cfg.NodeID,
+			},
+			ServerVersion: s.figVersion(),
+		},
+	)
 	errc := make(chan error, 8)
 	fail := func(err error) {
 		select {
@@ -516,7 +602,7 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 		}
 	}
 	open := func(method string) (*grpcx.ClientStream, error) {
-		return grpcx.Open(ctx, hc, base, figService+method, hdr, max)
+		return grpcx.Open(ctx, httpClient, base, figService+method, hdr, max)
 	}
 	serverStream := func(method string, handle func([]byte)) error {
 		cs, err := open(method)
@@ -602,13 +688,12 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 				return
 			case m := <-c.out:
 				if isFileShare(m.Event) && !m.fedReady && !link.inOnly {
-					if rol, ok, fallback := s.packageAnnounceROL(c, m); ok {
-						if err := rolStream.Send(takproto.MarshalROL(rol)); err != nil {
-							fail(err)
-							return
-						}
-						continue
-					} else if !fallback {
+					handled, err := s.announcePackage(c, m, rolStream)
+					if err != nil {
+						fail(err)
+						return
+					}
+					if handled {
 						continue
 					}
 				}
@@ -630,15 +715,23 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 		}
 	}()
 	go func() {
-		t := time.NewTicker(30 * time.Second)
+		t := time.NewTicker(fedHealthInterval)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				hctx, hcancel := context.WithTimeout(ctx, 20*time.Second)
-				_, err := grpcx.Unary(hctx, hc, base, figService+"HealthCheck", hdr, takproto.MarshalHealth(takproto.HealthServing), max)
+				hctx, hcancel := context.WithTimeout(ctx, remoteCallTimeout)
+				_, err := grpcx.Unary(
+					hctx,
+					httpClient,
+					base,
+					figService+"HealthCheck",
+					hdr,
+					takproto.MarshalHealth(takproto.HealthServing),
+					max,
+				)
 				hcancel()
 				if err != nil {
 					fail(fmt.Errorf("health check failed: %w", err))

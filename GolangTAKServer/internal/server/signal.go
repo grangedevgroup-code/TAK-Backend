@@ -78,7 +78,8 @@ func (st *signalStore) bundleFor(uid string) (SignalBundle, bool) {
 func (s *Server) signalPost(w http.ResponseWriter, r *http.Request) {
 	uid := r.URL.Query().Get("clientUid")
 	var b SignalBundle
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&b); err != nil || uid == "" || b.IdentityKey == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&b); err != nil || uid == "" ||
+		b.IdentityKey == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -90,7 +91,8 @@ func (s *Server) signalPost(w http.ResponseWriter, r *http.Request) {
 	s.signal.mu.Lock()
 	defer s.signal.mu.Unlock()
 	key := signalKey(uid, b.DeviceID)
-	if old, ok := s.signal.db.Get(key); ok && old.Username != "" && old.Username != b.Username && (id == nil || !id.Admin) {
+	if old, ok := s.signal.db.Get(key); ok && old.Username != "" && old.Username != b.Username &&
+		(id == nil || !id.Admin) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -122,7 +124,18 @@ func (s *Server) signalMetadata(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"uid": b.UID, "deviceId": b.DeviceID, "registrationId": b.RegistrationID, "identityKey": b.IdentityKey, "preKeyCount": len(b.PreKeys), "kyberPreKeyCount": len(b.KyberPreKeys)})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{
+			"uid":              b.UID,
+			"deviceId":         b.DeviceID,
+			"registrationId":   b.RegistrationID,
+			"identityKey":      b.IdentityKey,
+			"preKeyCount":      len(b.PreKeys),
+			"kyberPreKeyCount": len(b.KyberPreKeys),
+		},
+	)
 }
 
 func (s *Server) signalNextBundle(w http.ResponseWriter, r *http.Request) {
@@ -146,7 +159,10 @@ func (s *Server) signalNextBundle(w http.ResponseWriter, r *http.Request) {
 		out.PreKeys = append(out.PreKeys, b.PreKeys[0])
 		b.PreKeys = slices.Clone(b.PreKeys[1:])
 	}
-	s.signal.db.Put(signalKey(b.UID, b.DeviceID), b)
+	err := s.signal.db.Put(signalKey(b.UID, b.DeviceID), b)
+	if s.saveFailed(w, "key bundle", err) {
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -205,7 +221,10 @@ func (s *Server) xmppPut(w http.ResponseWriter, r *http.Request) {
 	if id := identityOf(r); id != nil {
 		user = id.Name
 	}
-	s.xmpp.db.Put(key, xmppTransfer{Key: key, Hash: hash, Size: size, User: user, Created: time.Now().UTC()})
+	err = s.xmpp.db.Put(key, xmppTransfer{Key: key, Hash: hash, Size: size, User: user, Created: time.Now().UTC()})
+	if s.saveFailed(w, "file transfer", err) {
+		return
+	}
 	s.xmpp.expire(7 * 24 * time.Hour)
 	w.WriteHeader(http.StatusOK)
 }

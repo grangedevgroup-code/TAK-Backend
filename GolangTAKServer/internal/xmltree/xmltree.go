@@ -8,6 +8,9 @@ import (
 	"unicode/utf8"
 )
 
+// The longest entity reference decoded, such as a 10-digit numeric one.
+const maxEntityChars = 12
+
 var (
 	ErrSyntax   = errors.New("xml: syntax error")
 	ErrEOF      = errors.New("xml: unexpected end of input")
@@ -597,7 +600,7 @@ func appendUnescaped(dst, b []byte) []byte {
 		dst = append(dst, b[:i]...)
 		b = b[i:]
 		semi := bytes.IndexByte(b, ';')
-		if semi < 0 || semi > 12 {
+		if semi < 0 || semi > maxEntityChars {
 			dst = append(dst, '&')
 			b = b[1:]
 			continue

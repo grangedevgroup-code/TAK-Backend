@@ -27,6 +27,16 @@ import (
 )
 
 const (
+	// Past this many certificates per user, revoked ones older than a year are dropped.
+	maxUserCerts        = 50
+	revokedCertKeep     = 365 * oneDay
+	passwordCacheTTL    = 15 * time.Minute
+	csrfTokenBytes      = 18
+	limiterSweepAt      = 50000
+	maxLimiterAddresses = 200000
+)
+
+const (
 	DirIn  = "IN"
 	DirOut = "OUT"
 )
@@ -60,7 +70,17 @@ type CertRecord struct {
 
 func newCertRecord(cert *x509.Certificate, clientUID, source string) CertRecord {
 	sum := sha256.Sum256(cert.Raw)
-	return CertRecord{Serial: pki.SerialHex(cert), Created: time.Now().UTC(), Expires: cert.NotAfter, ClientUID: clientUID, Source: source, Hash: hex.EncodeToString(sum[:]), Subject: cert.Subject.String(), Issuer: cert.Issuer.String(), DER: cert.Raw}
+	return CertRecord{
+		Serial:    pki.SerialHex(cert),
+		Created:   time.Now().UTC(),
+		Expires:   cert.NotAfter,
+		ClientUID: clientUID,
+		Source:    source,
+		Hash:      hex.EncodeToString(sum[:]),
+		Subject:   cert.Subject.String(),
+		Issuer:    cert.Issuer.String(),
+		DER:       cert.Raw,
+	}
 }
 
 type User struct {
@@ -391,8 +411,17 @@ func HashPassword(pw string) string {
 	salt := make([]byte, 16)
 	rand.Read(salt)
 	k, _ := pbkdf2.Key(sha256.New, pw, salt, hashIterations, 32)
-	return "pbkdf2-sha256$" + strconv.Itoa(hashIterations) + "$" + base64.RawStdEncoding.EncodeToString(salt) + "$" + base64.RawStdEncoding.EncodeToString(k)
+	return "pbkdf2-sha256$" + strconv.Itoa(
+		hashIterations,
+	) + "$" + base64.RawStdEncoding.EncodeToString(
+		salt,
+	) + "$" + base64.RawStdEncoding.EncodeToString(
+		k,
+	)
 }
+
+// Stored hashes asking for more rounds than this are refused, so a tampered record cannot stall sign-in.
+const maxHashIterations = 10_000_000
 
 func checkHash(encoded, pw string) bool {
 	parts := strings.Split(encoded, "$")
@@ -400,7 +429,7 @@ func checkHash(encoded, pw string) bool {
 		return false
 	}
 	iter, err := strconv.Atoi(parts[1])
-	if err != nil || iter < 1 || iter > 10_000_000 {
+	if err != nil || iter < 1 || iter > maxHashIterations {
 		return false
 	}
 	salt, err1 := base64.RawStdEncoding.DecodeString(parts[2])
@@ -430,7 +459,14 @@ func (d *Directory) AddUser(name, password string, admin bool, groups []string) 
 	if err := d.ensureGroups(groups); err != nil {
 		return User{}, err
 	}
-	u := User{Name: name, Hash: HashPassword(password), Admin: admin, In: uniqueSorted(groups), Out: uniqueSorted(groups), Created: time.Now().UTC()}
+	u := User{
+		Name:    name,
+		Hash:    HashPassword(password),
+		Admin:   admin,
+		In:      uniqueSorted(groups),
+		Out:     uniqueSorted(groups),
+		Created: time.Now().UTC(),
+	}
 	_, err := d.users.Update(name, func(cur User, exists bool) (User, bool, error) {
 		if exists {
 			return cur, true, ErrUserExists
@@ -621,10 +657,10 @@ func (d *Directory) RecordCert(user string, rec CertRecord) error {
 			return u, false, ErrNoUser
 		}
 		u.Certs = append(u.Certs, rec)
-		if len(u.Certs) > 50 {
+		if len(u.Certs) > maxUserCerts {
 			var keep []CertRecord
 			for _, c := range u.Certs {
-				if !c.Revoked || time.Since(c.Created) < 365*24*time.Hour {
+				if !c.Revoked || time.Since(c.Created) < revokedCertKeep {
 					keep = append(keep, c)
 				}
 			}
@@ -672,7 +708,7 @@ func (d *Directory) CheckPassword(ip, name, pw string) (*Identity, error) {
 		}
 		if u.Hash != "" && checkHash(u.Hash, pw) {
 			d.vmu.Lock()
-			d.verified[name] = verifyEntry{digest: dg, expires: time.Now().Add(15 * time.Minute)}
+			d.verified[name] = verifyEntry{digest: dg, expires: time.Now().Add(passwordCacheTTL)}
 			d.vmu.Unlock()
 			if time.Since(u.LastLogin) > time.Hour {
 				d.users.Update(name, func(x User, ok bool) (User, bool, error) {
@@ -692,7 +728,7 @@ func (d *Directory) CheckPassword(ip, name, pw string) (*Identity, error) {
 		if res, err := d.External(name, pw); err == nil {
 			if id, err := d.externalLogin(name, res); err == nil {
 				d.vmu.Lock()
-				d.verified[name] = verifyEntry{digest: digest(name, pw), expires: time.Now().Add(15 * time.Minute)}
+				d.verified[name] = verifyEntry{digest: digest(name, pw), expires: time.Now().Add(passwordCacheTTL)}
 				d.vmu.Unlock()
 				return id, nil
 			}
@@ -763,7 +799,15 @@ func (d *Directory) CreateToken(user, kind, name string, ttl time.Duration, maxU
 	if kind == "enroll" {
 		secret = FriendlySecret()
 	}
-	t := Token{ID: NewSecret(9), Hash: tokenHash(secret), User: user, Kind: kind, Name: name, Created: time.Now().UTC(), MaxUses: maxUses}
+	t := Token{
+		ID:      NewSecret(9),
+		Hash:    tokenHash(secret),
+		User:    user,
+		Kind:    kind,
+		Name:    name,
+		Created: time.Now().UTC(),
+		MaxUses: maxUses,
+	}
 	if ttl > 0 {
 		t.Expires = t.Created.Add(ttl)
 	}
@@ -788,7 +832,7 @@ func (d *Directory) useToken(secret, user, kind string) (*Identity, error) {
 		}
 		if !t.Expires.IsZero() && time.Now().After(t.Expires) {
 			d.tokens.Delete(t.ID)
-			return nil, errors.New("token expired")
+			return nil, errors.New("this API token has expired; create a new one on the API tokens page")
 		}
 		if t.MaxUses > 0 && t.Uses >= t.MaxUses {
 			d.tokens.Delete(t.ID)
@@ -808,7 +852,7 @@ func (d *Directory) useToken(secret, user, kind string) (*Identity, error) {
 		id.TokenID = t.ID
 		return id, nil
 	}
-	return nil, errors.New("invalid token")
+	return nil, errors.New("the API token is not valid; create a new one in the web console")
 }
 
 func (d *Directory) ConsumeToken(id string) {
@@ -837,7 +881,13 @@ func (d *Directory) CheckToken(ip, secret string) (*Identity, error) {
 }
 
 func (d *Directory) NewSession(u User, ttl time.Duration) *Session {
-	s := &Session{ID: NewSecret(32), User: u.Name, Admin: u.Admin, Expires: time.Now().Add(ttl), CSRF: NewSecret(18)}
+	s := &Session{
+		ID:      NewSecret(32),
+		User:    u.Name,
+		Admin:   u.Admin,
+		Expires: time.Now().Add(ttl),
+		CSRF:    NewSecret(csrfTokenBytes),
+	}
 	d.smu.Lock()
 	for id, x := range d.sessions {
 		if time.Now().After(x.Expires) {
@@ -953,7 +1003,7 @@ func (l *limiter) fail(ip string) {
 	}
 	ip = limiterKey(ip)
 	l.mu.Lock()
-	if len(l.hits) > 50000 {
+	if len(l.hits) > limiterSweepAt {
 		cut := time.Now().Add(-l.window)
 		for k, h := range l.hits {
 			if len(h) == 0 || !h[len(h)-1].After(cut) {
@@ -961,7 +1011,7 @@ func (l *limiter) fail(ip string) {
 			}
 		}
 	}
-	if len(l.hits) <= 200000 || l.hits[ip] != nil {
+	if len(l.hits) <= maxLimiterAddresses || l.hits[ip] != nil {
 		l.hits[ip] = append(l.hits[ip], time.Now())
 	}
 	l.mu.Unlock()

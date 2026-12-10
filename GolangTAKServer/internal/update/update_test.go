@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestNewer(t *testing.T) {
+func TestNewerComparesVersions(t *testing.T) {
 	cases := []struct {
 		a, b string
 		want bool
@@ -43,10 +43,14 @@ func fakeReleases(t *testing.T, binary []byte, badSum bool) *httptest.Server {
 			list := []map[string]any{
 				{"tag_name": "rusttak-v9.0.0", "assets": []any{}},
 				{"tag_name": "golangtakserver-v1.7.0", "prerelease": true, "assets": []any{}},
-				{"tag_name": "golangtakserver-v1.6.0", "html_url": "https://example.org/1.6.0", "assets": []map[string]string{
-					{"name": asset, "browser_download_url": srv.URL + "/bin"},
-					{"name": "SHA256SUMS", "browser_download_url": srv.URL + "/sums"},
-				}},
+				{
+					"tag_name": "golangtakserver-v1.6.0",
+					"html_url": "https://example.org/1.6.0",
+					"assets": []map[string]string{
+						{"name": asset, "browser_download_url": srv.URL + "/bin"},
+						{"name": "SHA256SUMS", "browser_download_url": srv.URL + "/sums"},
+					},
+				},
 				{"tag_name": "golangtakserver-v1.5.0", "assets": []any{}},
 			}
 			json.NewEncoder(w).Encode(list)

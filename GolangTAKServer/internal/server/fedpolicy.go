@@ -168,7 +168,16 @@ func (c FederationConfig) federateCA(fp string) (FederateCAConfig, bool) {
 
 func (s *Server) fedPolicyFor(id, name, caFP string, linkGroups []string) *fedPolicy {
 	cfg := s.Config().Federation
-	p := &fedPolicy{link: slices.Clone(linkGroups), id: normFingerprint(id), name: name, caFP: normFingerprint(caFP), in: slices.Clone(cfg.Groups), out: slices.Clone(cfg.Groups), maxHops: cfg.MaxHops, missionOn: true}
+	p := &fedPolicy{
+		link:      slices.Clone(linkGroups),
+		id:        normFingerprint(id),
+		name:      name,
+		caFP:      normFingerprint(caFP),
+		in:        slices.Clone(cfg.Groups),
+		out:       slices.Clone(cfg.Groups),
+		maxHops:   cfg.MaxHops,
+		missionOn: true,
+	}
 	if len(linkGroups) > 0 {
 		p.in, p.out = slices.Clone(linkGroups), slices.Clone(linkGroups)
 	}
@@ -368,7 +377,10 @@ func (s *Server) fileBlocked(name string, data []byte) bool {
 	}
 	blocked := func(n string) bool {
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(n)), ".")
-		return slices.ContainsFunc(exts, func(e string) bool { return strings.EqualFold(strings.TrimPrefix(e, "."), ext) })
+		return slices.ContainsFunc(
+			exts,
+			func(e string) bool { return strings.EqualFold(strings.TrimPrefix(e, "."), ext) },
+		)
 	}
 	if blocked(name) {
 		return true

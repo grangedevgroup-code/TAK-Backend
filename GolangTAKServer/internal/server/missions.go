@@ -23,7 +23,16 @@ const (
 )
 
 var rolePermissions = map[string][]string{
-	RoleOwner:      {"MISSION_MANAGE_FEEDS", "MISSION_SET_PASSWORD", "MISSION_WRITE", "MISSION_MANAGE_LAYERS", "MISSION_UPDATE_GROUPS", "MISSION_DELETE", "MISSION_SET_ROLE", "MISSION_READ"},
+	RoleOwner: {
+		"MISSION_MANAGE_FEEDS",
+		"MISSION_SET_PASSWORD",
+		"MISSION_WRITE",
+		"MISSION_MANAGE_LAYERS",
+		"MISSION_UPDATE_GROUPS",
+		"MISSION_DELETE",
+		"MISSION_SET_ROLE",
+		"MISSION_READ",
+	},
 	RoleSubscriber: {"MISSION_READ", "MISSION_WRITE"},
 	RoleReadOnly:   {"MISSION_READ"},
 }
@@ -516,7 +525,11 @@ func (s *Server) loadMission(w http.ResponseWriter, r *http.Request) (Mission, b
 		return m, false
 	}
 	if !s.missionVisible(identityOf(r), m) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "you are not in a group that can see this mission"})
+		writeJSON(
+			w,
+			http.StatusForbidden,
+			map[string]string{"error": "you are not in a group that can see this mission"},
+		)
 		return m, false
 	}
 	return m, true
@@ -548,7 +561,7 @@ func (s *Server) missionList(w http.ResponseWriter, r *http.Request) {
 		if m.PasswordHash != "" && !includePw {
 			continue
 		}
-		if tool != "" && !strings.EqualFold(firstNonEmpty(m.Tool, "public"), tool) {
+		if !missionHasTool(m.Tool, tool) {
 			continue
 		}
 		data = append(data, s.missionJSON(m, missionOpts{}))
@@ -556,17 +569,20 @@ func (s *Server) missionList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.envelope("Mission", data))
 }
 
+// errMissionNotOwner refuses a change to a mission by someone who did not create it and does not own it.
+var errMissionNotOwner = errors.New("only the mission owner, its creator or an administrator can change this mission")
+
 func (s *Server) missionCreate(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
 	name := strings.TrimSpace(r.PathValue("name"))
-	if name == "" || len(name) > 255 || strings.ContainsAny(name, "\x00\r\n") {
+	if name == "" || len(name) > maxNameChars || strings.ContainsAny(name, "\x00\r\n") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid mission name"})
 		return
 	}
-	q := r.URL.Query()
-	creator := firstNonEmpty(q.Get("creatorUid"), q.Get("uid"), q.Get("clientUid"))
-	groups := splitList(q.Get("group"))
-	groups = append(groups, q["groups"]...)
+	query := r.URL.Query()
+	creator := firstNonEmpty(query.Get("creatorUid"), query.Get("uid"), query.Get("clientUid"))
+	groups := splitList(query.Get("group"))
+	groups = append(groups, query["groups"]...)
 	if len(groups) == 0 {
 		groups = s.identityGroups(id)
 	}
@@ -584,35 +600,47 @@ func (s *Server) missionCreate(w http.ResponseWriter, r *http.Request) {
 	var token string
 	pol := s.Config().MissionPolicy
 	if _, exists := s.missions.Get(name); !exists && !id.Admin && !s.mayCreateMission(id, pol) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "you are not in a group allowed to create missions"})
+		writeJSON(
+			w,
+			http.StatusForbidden,
+			map[string]string{"error": "you are not in a group allowed to create missions"},
+		)
 		return
 	}
 	m, err := s.missions.db.Update(s.missions.key(name), func(m Mission, exists bool) (Mission, bool, error) {
 		if exists {
 			if !s.missionVisible(id, m) {
-				return m, true, errors.New("forbidden")
+				return m, true, errMissionNotOwner
 			}
 			role := ""
 			if sub := m.sub(creator); sub != nil {
 				role = sub.Role
 			}
 			if !id.Admin && role != RoleOwner && !(m.CreatorUser == id.Name && !id.Anon) {
-				return m, true, errors.New("forbidden")
+				return m, true, errMissionNotOwner
 			}
-			if pol.AllowGroupChange && (q.Has("group") || q.Has("groups")) {
+			if pol.AllowGroupChange && (query.Has("group") || query.Has("groups")) {
 				m.Groups = groups
 			}
 		} else {
 			created = true
-			m = Mission{Name: name, GUID: cot.NewUID(), Created: time.Now().UTC(), CreatorUID: creator, Groups: groups, Expiration: -1, Keywords: []string{}}
+			m = Mission{
+				Name:       name,
+				GUID:       cot.NewUID(),
+				Created:    time.Now().UTC(),
+				CreatorUID: creator,
+				Groups:     groups,
+				Expiration: -1,
+				Keywords:   []string{},
+			}
 			if !id.Anon {
 				m.CreatorUser = id.Name
 			}
 			m.DefaultRole = RoleSubscriber
 		}
 		set := func(param string, dst *string) {
-			if q.Has(param) {
-				*dst = q.Get(param)
+			if query.Has(param) {
+				*dst = query.Get(param)
 			}
 		}
 		set("description", &m.Description)
@@ -625,35 +653,41 @@ func (s *Server) missionCreate(w http.ResponseWriter, r *http.Request) {
 		if m.Tool == "" {
 			m.Tool = "public"
 		}
-		if q.Has("defaultRole") {
-			if role := normalizeRole(q.Get("defaultRole")); role != "" {
+		if query.Has("defaultRole") {
+			if role := normalizeRole(query.Get("defaultRole")); role != "" {
 				m.DefaultRole = role
 			}
 		}
-		if q.Has("inviteOnly") {
+		if query.Has("inviteOnly") {
 			m.InviteOnly = boolParam(r, "inviteOnly")
 		}
-		if q.Has("expiration") {
-			if v, err := parseInt64(q.Get("expiration")); err == nil {
+		if query.Has("expiration") {
+			if v, err := parseInt64(query.Get("expiration")); err == nil {
 				m.Expiration = v
 			}
 		}
-		if kws := q["keywords"]; len(kws) > 0 {
+		if kws := query["keywords"]; len(kws) > 0 {
 			m.Keywords = splitList(strings.Join(kws, ","))
 		}
-		if pw := q.Get("password"); pw != "" && created {
+		if pw := query.Get("password"); pw != "" && created {
 			m.PasswordHash = HashPassword(pw)
 		}
 		if created {
 			if creator != "" {
-				m.Subs = append(m.Subs, MissionSub{ClientUID: creator, Username: id.Name, Role: RoleOwner, Created: time.Now().UTC()})
+				m.Subs = append(
+					m.Subs,
+					MissionSub{ClientUID: creator, Username: id.Name, Role: RoleOwner, Created: time.Now().UTC()},
+				)
 			}
 			m.addChange(MissionChange{Type: "CREATE_MISSION", CreatorUID: creator})
 		}
 		return m, true, nil
 	})
-	if err != nil {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the mission owner can change this mission"})
+	if errors.Is(err, errMissionNotOwner) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": errMissionNotOwner.Error()})
+		return
+	}
+	if s.saveFailed(w, "mission", err) {
 		return
 	}
 	out := s.missionJSON(m, missionOpts{})
@@ -696,7 +730,11 @@ func (s *Server) missionDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Config().MissionPolicy.DeleteRequiresOwner && s.callerRole(r, m) != RoleOwner {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the mission owner can delete this mission"})
+		writeJSON(
+			w,
+			http.StatusForbidden,
+			map[string]string{"error": "only the mission owner can delete this mission"},
+		)
 		return
 	}
 	if err := s.missions.db.Delete(m.Name); err != nil {
@@ -710,7 +748,10 @@ func (s *Server) missionDelete(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if res, ok := s.res.Get(c.UID); ok && s.canEdit(identityOf(r), res) {
-				s.res.Delete(c.UID)
+				err := s.res.Delete(c.UID)
+				if s.saveFailed(w, "mission file", err) {
+					return
+				}
 			}
 		}
 	}
@@ -758,7 +799,10 @@ func (s *Server) missionSubscribe(w http.ResponseWriter, r *http.Request) {
 					role = normalizeRole(inv.Role)
 				}
 			}
-			x.Subs = append(x.Subs, MissionSub{ClientUID: uid, Username: id.Name, Role: role, Created: time.Now().UTC()})
+			x.Subs = append(
+				x.Subs,
+				MissionSub{ClientUID: uid, Username: id.Name, Role: role, Created: time.Now().UTC()},
+			)
 		}
 		x.Invites = slices.DeleteFunc(x.Invites, func(inv MissionInvite) bool { return s.inviteMatches(inv, uid, id) })
 		return nil
@@ -809,10 +853,13 @@ func (s *Server) missionUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	s.missions.Update(m.Name, func(x *Mission) error {
+	_, err := s.missions.Update(m.Name, func(x *Mission) error {
 		x.Subs = slices.DeleteFunc(x.Subs, func(sub MissionSub) bool { return sub.ClientUID == uid })
 		return nil
 	})
+	if s.saveFailed(w, "mission", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -835,7 +882,15 @@ func (s *Server) missionRoles(w http.ResponseWriter, r *http.Request) {
 	}
 	data := []map[string]any{}
 	for _, sub := range m.Subs {
-		data = append(data, map[string]any{"clientUid": sub.ClientUID, "username": sub.Username, "createTime": isoTime(sub.Created), "role": roleJSON(sub.Role)})
+		data = append(
+			data,
+			map[string]any{
+				"clientUid":  sub.ClientUID,
+				"username":   sub.Username,
+				"createTime": isoTime(sub.Created),
+				"role":       roleJSON(sub.Role),
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, s.envelope("MissionSubscription", data))
 }
@@ -938,7 +993,10 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 			if slices.ContainsFunc(x.Contents, func(c MissionContent) bool { return c.Hash == res.Hash }) {
 				continue
 			}
-			x.Contents = append(x.Contents, MissionContent{UID: res.UID, Hash: res.Hash, CreatorUID: creator, Added: time.Now().UTC()})
+			x.Contents = append(
+				x.Contents,
+				MissionContent{UID: res.UID, Hash: res.Hash, CreatorUID: creator, Added: time.Now().UTC()},
+			)
 			rc := res
 			x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: creator, ContentUID: res.UID, Resource: &rc})
 			newRes = append(newRes, res)
@@ -1008,7 +1066,10 @@ func (s *Server) missionContentsRemove(w http.ResponseWriter, r *http.Request) {
 	var removedItem *MissionItem
 	m, err := s.missions.Update(m.Name, func(x *Mission) error {
 		if hash != "" {
-			idx := slices.IndexFunc(x.Contents, func(c MissionContent) bool { return c.Hash == strings.ToLower(hash) || c.UID == hash })
+			idx := slices.IndexFunc(
+				x.Contents,
+				func(c MissionContent) bool { return c.Hash == strings.ToLower(hash) || c.UID == hash },
+			)
 			if idx < 0 {
 				return errMissionNotFound
 			}
@@ -1018,7 +1079,9 @@ func (s *Server) missionContentsRemove(w http.ResponseWriter, r *http.Request) {
 			}
 			x.Contents = slices.Delete(x.Contents, idx, idx+1)
 			removedRes = &res
-			x.addChange(MissionChange{Type: "REMOVE_CONTENT", CreatorUID: creator, ContentUID: res.UID, Resource: &res})
+			x.addChange(
+				MissionChange{Type: "REMOVE_CONTENT", CreatorUID: creator, ContentUID: res.UID, Resource: &res},
+			)
 		}
 		if uid != "" {
 			it := x.item(uid)
@@ -1056,17 +1119,38 @@ func (s *Server) missionContentsPackage(w http.ResponseWriter, r *http.Request) 
 	}
 	id := identityOf(r)
 	creator := s.callerUID(r)
-	res, code, err := s.storeUpload(w, r, Resource{Name: m.Name + ".zip", MIMEType: "application/zip", Keywords: []string{"missionpackage"}, Tool: "public", Submitter: id.Name, CreatorUID: creator, Groups: m.Groups, UID: cot.NewUID(), Package: true})
+	res, code, err := s.storeUpload(
+		w,
+		r,
+		Resource{
+			Name:       m.Name + ".zip",
+			MIMEType:   "application/zip",
+			Keywords:   []string{"missionpackage"},
+			Tool:       "public",
+			Submitter:  id.Name,
+			CreatorUID: creator,
+			Groups:     m.Groups,
+			UID:        cot.NewUID(),
+			Package:    true,
+		},
+	)
 	if err != nil {
 		writeJSON(w, code, map[string]string{"error": err.Error()})
 		return
 	}
-	m, _ = s.missions.Update(m.Name, func(x *Mission) error {
-		x.Contents = append(x.Contents, MissionContent{UID: res.UID, Hash: res.Hash, CreatorUID: creator, Added: time.Now().UTC()})
+	saved, err := s.missions.Update(m.Name, func(x *Mission) error {
+		x.Contents = append(
+			x.Contents,
+			MissionContent{UID: res.UID, Hash: res.Hash, CreatorUID: creator, Added: time.Now().UTC()},
+		)
 		rc := res
 		x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: creator, ContentUID: res.UID, Resource: &rc})
 		return nil
 	})
+	if s.saveFailed(w, "mission", err) {
+		return
+	}
+	m = saved
 	s.notifyMissionChange(m, "ADD_CONTENT", creator, &res, nil)
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{s.missionJSON(m, missionOpts{})}))
 }
@@ -1134,10 +1218,24 @@ func (s *Server) missionKML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>` + kmlEscape(m.Name) + `</name>`)
+	b.WriteString(
+		`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>` + kmlEscape(
+			m.Name,
+		) + `</name>`,
+	)
 	for _, it := range m.Items {
-		b.WriteString(`<Placemark><name>` + kmlEscape(firstNonEmpty(it.Callsign, it.UID)) + `</name><description>` + kmlEscape(it.Type) + `</description><Point><coordinates>` +
-			cot.FormatFloat(it.Lon) + "," + cot.FormatFloat(it.Lat) + `,0</coordinates></Point></Placemark>`)
+		b.WriteString(
+			`<Placemark><name>` + kmlEscape(
+				firstNonEmpty(it.Callsign, it.UID),
+			) + `</name><description>` + kmlEscape(
+				it.Type,
+			) + `</description><Point><coordinates>` +
+				cot.FormatFloat(
+					it.Lon,
+				) + "," + cot.FormatFloat(
+				it.Lat,
+			) + `,0</coordinates></Point></Placemark>`,
+		)
 	}
 	b.WriteString(`</Document></kml>`)
 	w.Header().Set("Content-Type", "application/vnd.google-earth.kml+xml")
@@ -1174,7 +1272,15 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := identityOf(r)
-	entry := MissionLog{ID: firstNonEmpty(body.ID, cot.NewUID()), Content: body.Content, CreatorUID: body.CreatorUID, ServerTime: time.Now().UTC(), Created: time.Now().UTC(), ContentHashes: body.ContentHashes, Keywords: body.Keywords}
+	entry := MissionLog{
+		ID:            firstNonEmpty(body.ID, cot.NewUID()),
+		Content:       body.Content,
+		CreatorUID:    body.CreatorUID,
+		ServerTime:    time.Now().UTC(),
+		Created:       time.Now().UTC(),
+		ContentHashes: body.ContentHashes,
+		Keywords:      body.Keywords,
+	}
 	entry.DTG, _ = cot.ParseTime(body.DTG)
 	if entry.DTG.IsZero() {
 		entry.DTG = entry.ServerTime
@@ -1187,11 +1293,15 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !s.canWriteMission(r, m) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "your mission role does not allow MISSION_WRITE in " + name})
+			writeJSON(
+				w,
+				http.StatusForbidden,
+				map[string]string{"error": "your mission role does not allow MISSION_WRITE in " + name},
+			)
 			return
 		}
 		if r.Method == http.MethodPut && body.ID != "" {
-			m, _ = s.missions.Update(m.Name, func(x *Mission) error {
+			saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 				for i := range x.Logs {
 					if x.Logs[i].ID == body.ID {
 						x.Logs[i].Content = body.Content
@@ -1202,12 +1312,20 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 				}
 				return nil
 			})
+			if s.saveFailed(w, "mission log", err) {
+				return
+			}
+			m = saved
 		} else {
-			m, _ = s.missions.Update(m.Name, func(x *Mission) error {
+			saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 				x.Logs = append(x.Logs, entry)
 				x.addChange(MissionChange{Type: "CHANGE", CreatorUID: body.CreatorUID})
 				return nil
 			})
+			if s.saveFailed(w, "mission log", err) {
+				return
+			}
+			m = saved
 		}
 		out = append(out, s.logJSON(m, entry))
 		s.rolMissionLog(m, entry, false)
@@ -1230,13 +1348,20 @@ func (s *Server) missionLogDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		if slices.ContainsFunc(m.Logs, func(l MissionLog) bool { return l.ID == id }) {
 			if !s.canWriteMission(r, m) {
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "your mission role does not allow MISSION_WRITE"})
+				writeJSON(
+					w,
+					http.StatusForbidden,
+					map[string]string{"error": "your mission role does not allow MISSION_WRITE"},
+				)
 				return
 			}
-			s.missions.Update(m.Name, func(x *Mission) error {
+			_, err := s.missions.Update(m.Name, func(x *Mission) error {
 				x.Logs = slices.DeleteFunc(x.Logs, func(l MissionLog) bool { return l.ID == id })
 				return nil
 			})
+			if s.saveFailed(w, "mission log", err) {
+				return
+			}
 			s.rolMissionLog(m, MissionLog{ID: id}, true)
 			found = true
 		}
@@ -1293,7 +1418,7 @@ func (s *Server) missionKeywords(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	single := r.PathValue("keyword")
-	m, _ = s.missions.Update(m.Name, func(x *Mission) error {
+	saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 		switch {
 		case r.Method == http.MethodPut:
 			x.Keywords = uniqueSorted(append(x.Keywords, kws...))
@@ -1305,6 +1430,10 @@ func (s *Server) missionKeywords(w http.ResponseWriter, r *http.Request) {
 		x.addChange(MissionChange{Type: "CHANGE", CreatorUID: s.callerUID(r)})
 		return nil
 	})
+	if s.saveFailed(w, "mission keywords", err) {
+		return
+	}
+	m = saved
 	s.sendToSubscribers(m, s.missionEvent(m, "t-x-m-c-k", "CHANGE", s.callerUID(r)), "")
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{s.missionJSON(m, missionOpts{})}))
 }
@@ -1322,7 +1451,7 @@ func (s *Server) missionPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password is required"})
 		return
 	}
-	s.missions.Update(m.Name, func(x *Mission) error {
+	_, err := s.missions.Update(m.Name, func(x *Mission) error {
 		if r.Method == http.MethodDelete {
 			x.PasswordHash = ""
 		} else {
@@ -1330,6 +1459,9 @@ func (s *Server) missionPassword(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if s.saveFailed(w, "mission password", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1407,10 +1539,25 @@ func (s *Server) missionInvite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, b := range body {
-			invites = append(invites, MissionInvite{Type: b.Type, Invitee: b.Invitee, Role: normalizeRole(b.Role.Type), CreatorUID: creator, Created: time.Now().UTC()})
+			invites = append(
+				invites,
+				MissionInvite{
+					Type:       b.Type,
+					Invitee:    b.Invitee,
+					Role:       normalizeRole(b.Role.Type),
+					CreatorUID: creator,
+					Created:    time.Now().UTC(),
+				},
+			)
 		}
 	} else {
-		invites = append(invites, MissionInvite{Type: r.PathValue("type"), Invitee: r.PathValue("invitee"), Role: normalizeRole(r.URL.Query().Get("role")), CreatorUID: creator, Created: time.Now().UTC()})
+		invites = append(invites, MissionInvite{
+			Type:       r.PathValue("type"),
+			Invitee:    r.PathValue("invitee"),
+			Role:       normalizeRole(r.URL.Query().Get("role")),
+			CreatorUID: creator,
+			Created:    time.Now().UTC(),
+		})
 	}
 	for _, inv := range invites {
 		switch strings.ToLower(inv.Type) {
@@ -1420,7 +1567,7 @@ func (s *Server) missionInvite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	m, _ = s.missions.Update(m.Name, func(x *Mission) error {
+	saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 		for _, inv := range invites {
 			x.Invites = slices.DeleteFunc(x.Invites, func(old MissionInvite) bool {
 				return strings.EqualFold(old.Type, inv.Type) && old.Invitee == inv.Invitee
@@ -1429,6 +1576,10 @@ func (s *Server) missionInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if s.saveFailed(w, "mission invitation", err) {
+		return
+	}
+	m = saved
 	for _, inv := range invites {
 		s.deliverInvite(m, inv)
 	}
@@ -1481,12 +1632,15 @@ func (s *Server) missionUninvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	typ, invitee := r.PathValue("type"), r.PathValue("invitee")
-	s.missions.Update(m.Name, func(x *Mission) error {
+	_, err := s.missions.Update(m.Name, func(x *Mission) error {
 		x.Invites = slices.DeleteFunc(x.Invites, func(inv MissionInvite) bool {
 			return strings.EqualFold(inv.Type, typ) && inv.Invitee == invitee
 		})
 		return nil
 	})
+	if s.saveFailed(w, "mission invitation", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1512,7 +1666,9 @@ func (s *Server) missionInvitations(w http.ResponseWriter, r *http.Request) {
 			data = append(data, map[string]any{
 				"missionName": m.Name, "missionGuid": m.GUID, "invitee": inv.Invitee, "type": inv.Type,
 				"role": roleJSON(firstNonEmpty(inv.Role, m.DefaultRole)), "creatorUid": inv.CreatorUID,
-				"createTime": isoTime(inv.Created), "token": s.signMissionToken(missionClaims{Sub: uid, Mission: m.Name, GUID: m.GUID}),
+				"createTime": isoTime(
+					inv.Created,
+				), "token": s.signMissionToken(missionClaims{Sub: uid, Mission: m.Name, GUID: m.GUID}),
 			})
 		}
 	}
@@ -1526,7 +1682,17 @@ func (s *Server) missionAllSubscriptions(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		for _, sub := range m.Subs {
-			data = append(data, map[string]any{"missionName": m.Name, "missionGuid": m.GUID, "clientUid": sub.ClientUID, "username": sub.Username, "createTime": isoTime(sub.Created), "role": roleJSON(sub.Role)})
+			data = append(
+				data,
+				map[string]any{
+					"missionName": m.Name,
+					"missionGuid": m.GUID,
+					"clientUid":   sub.ClientUID,
+					"username":    sub.Username,
+					"createTime":  isoTime(sub.Created),
+					"role":        roleJSON(sub.Role),
+				},
+			)
 		}
 	}
 	writeJSON(w, http.StatusOK, s.envelope("MissionSubscription", data))
@@ -1540,7 +1706,18 @@ func (s *Server) missionContacts(w http.ResponseWriter, r *http.Request) {
 	data := []map[string]any{}
 	for _, sub := range m.Subs {
 		dev, _ := s.devices.Get(sub.ClientUID)
-		data = append(data, map[string]any{"uid": sub.ClientUID, "callsign": dev.Callsign, "username": sub.Username, "team": dev.Team, "role": dev.Role, "lastEventTime": isoTime(dev.LastSeen), "lastStatus": firstNonEmpty(dev.LastStatus, "Disconnected")})
+		data = append(
+			data,
+			map[string]any{
+				"uid":           sub.ClientUID,
+				"callsign":      dev.Callsign,
+				"username":      sub.Username,
+				"team":          dev.Team,
+				"role":          dev.Role,
+				"lastEventTime": isoTime(dev.LastSeen),
+				"lastStatus":    firstNonEmpty(dev.LastStatus, "Disconnected"),
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, data)
 }
@@ -1627,9 +1804,12 @@ func (s *Server) missionExternalData(w http.ResponseWriter, r *http.Request) {
 			body["id"] = cot.NewUID()
 		}
 	}
-	m, _ = s.missions.Update(m.Name, func(x *Mission) error {
+	saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 		if r.Method == http.MethodDelete {
-			x.ExternalData = slices.DeleteFunc(x.ExternalData, func(d map[string]any) bool { return d["id"] == idParam })
+			x.ExternalData = slices.DeleteFunc(
+				x.ExternalData,
+				func(d map[string]any) bool { return d["id"] == idParam },
+			)
 		} else if i := slices.IndexFunc(x.ExternalData, func(d map[string]any) bool { return d["id"] == body["id"] }); i >= 0 {
 			x.ExternalData[i] = body
 		} else {
@@ -1638,6 +1818,10 @@ func (s *Server) missionExternalData(w http.ResponseWriter, r *http.Request) {
 		x.addChange(MissionChange{Type: "CHANGE", CreatorUID: s.callerUID(r)})
 		return nil
 	})
+	if s.saveFailed(w, "mission", err) {
+		return
+	}
+	m = saved
 	s.sendToSubscribers(m, s.missionEvent(m, "t-x-m-c-e", "CHANGE", s.callerUID(r)), "")
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{s.missionJSON(m, missionOpts{})}))
 }
@@ -1658,10 +1842,20 @@ func (s *Server) missionArchive(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) missionEvent(m Mission, cotType, msgType, author string) *cot.Event {
-	e := cot.New(cot.NewUID(), cotType, "h-g-i-g-o", 20*time.Second)
+	e := cot.New(cot.NewUID(), cotType, "h-g-i-g-o", cot.ControlStale)
 	e.Access = "Undefined"
 	e.Point.Hae = 0
-	mn := e.Detail.AddNew("mission", "type", msgType, "tool", firstNonEmpty(m.Tool, "public"), "name", m.Name, "guid", m.GUID)
+	mn := e.Detail.AddNew(
+		"mission",
+		"type",
+		msgType,
+		"tool",
+		firstNonEmpty(m.Tool, "public"),
+		"name",
+		m.Name,
+		"guid",
+		m.GUID,
+	)
 	if author != "" {
 		mn.SetAttr("authorUid", author)
 	}
@@ -1791,7 +1985,8 @@ func (s *Server) onMissionCoT(msg *Message, names []string) {
 			role := ""
 			if sub := m.sub(sender); sub != nil {
 				role = sub.Role
-			} else if s.missionVisible(id, m) && !m.InviteOnly && m.PasswordHash == "" && !s.Config().MissionPolicy.StrictUIDMembership {
+			} else if s.missionVisible(id, m) && !m.InviteOnly && m.PasswordHash == "" &&
+				!s.Config().MissionPolicy.StrictUIDMembership {
 				role = normalizeRole(m.DefaultRole)
 			}
 			if id != nil && id.Admin {
@@ -1813,7 +2008,9 @@ func (s *Server) onMissionCoT(msg *Message, names []string) {
 						cp := *it
 						removed = &cp
 						x.Items = slices.DeleteFunc(x.Items, func(i MissionItem) bool { return i.UID == l.UID })
-						x.addChange(MissionChange{Type: "REMOVE_CONTENT", CreatorUID: sender, ContentUID: l.UID, Item: &cp})
+						x.addChange(
+							MissionChange{Type: "REMOVE_CONTENT", CreatorUID: sender, ContentUID: l.UID, Item: &cp},
+						)
 					}
 					return nil
 				})
@@ -1852,7 +2049,16 @@ func (s *Server) ensureSystemMission(name, desc string, id *Identity) {
 		if exists {
 			return m, true, nil
 		}
-		m = Mission{Name: name, GUID: cot.NewUID(), Description: desc, Tool: "public", Created: time.Now().UTC(), DefaultRole: RoleSubscriber, Expiration: -1, Keywords: []string{}}
+		m = Mission{
+			Name:        name,
+			GUID:        cot.NewUID(),
+			Description: desc,
+			Tool:        "public",
+			Created:     time.Now().UTC(),
+			DefaultRole: RoleSubscriber,
+			Expiration:  -1,
+			Keywords:    []string{},
+		}
 		if id != nil && !id.Anon {
 			m.Groups = s.identityGroups(id)
 		}

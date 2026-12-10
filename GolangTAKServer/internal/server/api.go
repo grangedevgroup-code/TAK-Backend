@@ -23,6 +23,14 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
+const (
+	maxEnrollmentCodeHours = 30 * 24
+	defaultEnrollmentHours = 24
+	maxQRDataChars         = 2000
+	maxHistoryRows         = 100000
+	maxLogLines            = 2000
+)
+
 func decodeBody(r *http.Request, v any) error {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
 	if err := dec.Decode(v); err != nil {
@@ -221,10 +229,16 @@ func (s *Server) apiEnrollToken(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, errors.New("you can only create enrollment codes for yourself"))
 		return
 	}
-	if body.Hours <= 0 || body.Hours > 24*30 {
-		body.Hours = 24
+	if body.Hours <= 0 || body.Hours > maxEnrollmentCodeHours {
+		body.Hours = defaultEnrollmentHours
 	}
-	secret, tok, err := s.dir.CreateToken(body.User, "enroll", "enrollment code", time.Duration(body.Hours)*time.Hour, body.Uses)
+	secret, tok, err := s.dir.CreateToken(
+		body.User,
+		"enroll",
+		"enrollment code",
+		time.Duration(body.Hours)*time.Hour,
+		body.Uses,
+	)
 	if err != nil {
 		apiError(w, http.StatusBadRequest, err)
 		return
@@ -247,7 +261,7 @@ func qrSVG(text string) string {
 
 func (s *Server) apiQR(w http.ResponseWriter, r *http.Request) {
 	data := r.URL.Query().Get("data")
-	if data == "" || len(data) > 2000 {
+	if data == "" || len(data) > maxQRDataChars {
 		apiError(w, http.StatusBadRequest, errors.New("data parameter is required (up to 2000 characters)"))
 		return
 	}
@@ -315,7 +329,16 @@ func (s *Server) apiPackageLink(w http.ResponseWriter, r *http.Request) {
 		body.Minutes = 30
 	}
 	u := s.packageLink(PackageKind(firstNonEmpty(body.Type, "cert")), body.User, body.Host, body.Minutes, body.Plain)
-	writeJSON(w, http.StatusOK, map[string]any{"url": u, "import": ImportURI(u), "qr": qrSVG(ImportURI(u)), "expires": time.Now().Add(time.Duration(body.Minutes) * time.Minute)})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{
+			"url":     u,
+			"import":  ImportURI(u),
+			"qr":      qrSVG(ImportURI(u)),
+			"expires": time.Now().Add(time.Duration(body.Minutes) * time.Minute),
+		},
+	)
 }
 
 func (s *Server) packageLink(kind PackageKind, user, host string, minutes int, plain bool) string {
@@ -328,7 +351,13 @@ func (s *Server) packageLink(kind PackageKind, user, host string, minutes int, p
 			delete(s.links, k)
 		}
 	}
-	s.links[tok] = &downloadLink{kind: kind, user: user, host: host, expires: time.Now().Add(time.Duration(minutes) * time.Minute), uses: 1}
+	s.links[tok] = &downloadLink{
+		kind:    kind,
+		user:    user,
+		host:    host,
+		expires: time.Now().Add(time.Duration(minutes) * time.Minute),
+		uses:    1,
+	}
 	s.linkMu.Unlock()
 	scheme, port := "https", cfg.Ports.Enroll
 	if plain && cfg.Ports.HTTP > 0 {
@@ -404,10 +433,14 @@ func (s *Server) apiKick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.Internal() {
-		apiError(w, http.StatusBadRequest, errors.New("this is a built-in listener of the server and cannot be disconnected"))
+		apiError(
+			w,
+			http.StatusBadRequest,
+			errors.New("this is a built-in listener of the server and cannot be disconnected"),
+		)
 		return
 	}
-	s.log.Info("client disconnected by administrator", "remote", c.Remote, "by", identityOf(r).Name)
+	s.log.Info("client disconnected by administrator", append(c.LogAttrs(), "by", identityOf(r).Name)...)
 	c.Close()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -462,7 +495,17 @@ type eventView struct {
 
 func viewOf(m *Message, withXML bool) eventView {
 	e := m.Event
-	v := eventView{UID: e.UID, Type: e.Type, Callsign: e.Callsign(), Lat: e.Point.Lat, Lon: e.Point.Lon, Hae: e.Point.Hae, Time: e.Time, Stale: e.Stale, Remarks: e.Remarks()}
+	v := eventView{
+		UID:      e.UID,
+		Type:     e.Type,
+		Callsign: e.Callsign(),
+		Lat:      e.Point.Lat,
+		Lon:      e.Point.Lon,
+		Hae:      e.Point.Hae,
+		Time:     e.Time,
+		Stale:    e.Stale,
+		Remarks:  e.Remarks(),
+	}
 	v.Team, _ = e.Team()
 	if tr := e.D("track"); tr != nil {
 		if c, err := strconv.ParseFloat(tr.Attr("course"), 64); err == nil && c >= 0 && c <= 360 {
@@ -526,10 +569,19 @@ func (s *Server) apiHistory(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	since, until := timeWindow(r)
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	if limit <= 0 || limit > 100000 {
+	if limit <= 0 || limit > maxHistoryRows {
 		limit = 1000
 	}
-	events := s.history.Query(historyQuery{UID: q.Get("uid"), Type: q.Get("type"), Start: since, End: until, Limit: limit, Can: s.historyFilter(identityOf(r))})
+	events := s.history.Query(
+		historyQuery{
+			UID:   q.Get("uid"),
+			Type:  q.Get("type"),
+			Start: since,
+			End:   until,
+			Limit: limit,
+			Can:   s.historyFilter(identityOf(r)),
+		},
+	)
 	if q.Get("format") == "xml" {
 		var b strings.Builder
 		b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><events>`)
@@ -728,14 +780,19 @@ func (s *Server) apiMarker(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err)
 		return
 	}
-	if body.Lat < -90 || body.Lat > 90 || body.Lon < -180 || body.Lon > 180 {
+	if !onGlobe(body.Lat, body.Lon) {
 		apiError(w, http.StatusBadRequest, errors.New("latitude or longitude out of range"))
 		return
 	}
 	if body.Minutes <= 0 {
 		body.Minutes = 24 * 60
 	}
-	e := cot.New(firstNonEmpty(body.UID, cot.NewUID()), firstNonEmpty(body.Type, "a-u-G"), "h-g-i-g-o", time.Duration(body.Minutes)*time.Minute)
+	e := cot.New(
+		firstNonEmpty(body.UID, cot.NewUID()),
+		firstNonEmpty(body.Type, "a-u-G"),
+		"h-g-i-g-o",
+		time.Duration(body.Minutes)*time.Minute,
+	)
 	e.Point = cot.Point{Lat: body.Lat, Lon: body.Lon, Hae: body.Hae, Ce: cot.Unknown, Le: cot.Unknown}
 	e.Detail.AddNew("contact", "callsign", firstNonEmpty(body.Name, "Marker"))
 	if body.Remarks != "" {
@@ -788,7 +845,7 @@ func (s *Server) apiStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	ping := time.NewTicker(25 * time.Second)
+	ping := time.NewTicker(wsPingInterval)
 	defer ping.Stop()
 	for {
 		select {
@@ -802,7 +859,7 @@ func (s *Server) apiStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case m := <-sub.C:
-			conn.SetWriteDeadline(time.Now().Add(20 * time.Second))
+			conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			var err error
 			if format == "xml" {
 				err = conn.WriteText(string(m.XML()))
@@ -819,7 +876,7 @@ func (s *Server) apiStream(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiLogs(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.URL.Query().Get("n"))
-	if n <= 0 || n > 2000 {
+	if n <= 0 || n > maxLogLines {
 		n = 500
 	}
 	writeJSON(w, http.StatusOK, s.logs.Tail(n))

@@ -77,12 +77,20 @@ func TestFederationHubPolicyGraph(t *testing.T) {
 	if !s.hubDenies(&fedPolicy{caFP: fpX, name: "x"}, "xray (Unknown CA)") {
 		t.Error("federate outside the policy admitted")
 	}
-	if s.hubDenies(&fedPolicy{caFP: fpA}, "alpha-3") || s.hubDenies(&fedPolicy{tokenGroup: "tok"}, "tok") || s.hubDenies(&fedPolicy{}, "charlie-9") {
+	if s.hubDenies(&fedPolicy{caFP: fpA}, "alpha-3") || s.hubDenies(&fedPolicy{tokenGroup: "tok"}, "tok") ||
+		s.hubDenies(&fedPolicy{}, "charlie-9") {
 		t.Error("listed federate refused")
 	}
 
 	admin := adminHeaders(t, s)
-	st, b := doReq(t, http.DefaultClient, "POST", plainURL(s, "/api/fedhub/nodes/tok/tokens"), strings.NewReader(`{"name":"west","expiration":3600}`), admin)
+	st, b := doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		plainURL(s, "/api/fedhub/nodes/tok/tokens"),
+		strings.NewReader(`{"name":"west","expiration":3600}`),
+		admin,
+	)
 	if st != http.StatusOK {
 		t.Fatalf("token %d %s", st, b)
 	}
@@ -111,7 +119,8 @@ func TestFederationHubPolicyGraph(t *testing.T) {
 	}
 
 	st, b = doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/fedhub/connections"), nil, admin)
-	if st != http.StatusOK || !strings.Contains(string(b), `"nodes":["caA"]`) || !strings.Contains(string(b), `"nodes":["fed"]`) {
+	if st != http.StatusOK || !strings.Contains(string(b), `"nodes":["caA"]`) ||
+		!strings.Contains(string(b), `"nodes":["fed"]`) {
 		t.Fatalf("connections %d %s", st, b)
 	}
 	for _, bad := range []string{

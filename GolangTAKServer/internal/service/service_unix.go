@@ -14,6 +14,11 @@ import (
 	"time"
 )
 
+const (
+	runitPickupTimeout = 15 * time.Second
+	runitPollInterval  = 250 * time.Millisecond
+)
+
 type manager string
 
 const (
@@ -129,12 +134,12 @@ func runitScript(c Config) string {
 
 // runitWait waits for runsv to pick up a newly linked service so sv commands work.
 func runitWait(c Config) {
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(runitPickupTimeout)
 	for time.Now().Before(deadline) {
 		if exists(filepath.Join(runitDir(c), "supervise", "ok")) {
 			return
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(runitPollInterval)
 	}
 }
 

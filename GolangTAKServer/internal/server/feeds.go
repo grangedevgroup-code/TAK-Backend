@@ -36,6 +36,18 @@ type feedState struct {
 	status map[string]*FeedStatus
 }
 
+const (
+	feedPollLimit     = 45 * time.Second
+	maxErrorBodyChars = 200
+	fullTurnDegrees   = 360
+	// Feed items last three polling intervals, and at least 90 seconds for aircraft and 10 minutes for ships.
+	feedStaleIntervals      = 3
+	minAircraftStaleSeconds = 90
+	minVesselStaleSeconds   = 600
+	// AIS reports 102.3 knots when the speed is not available.
+	aisSpeedNotAvailableKnots = 102.2
+)
+
 func (f *feedState) set(name string, enabled bool, items int, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -82,7 +94,10 @@ func (s *Server) feedStatus() []FeedStatus {
 func (s *Server) startFeeds() {
 	hc := &http.Client{Timeout: 30 * time.Second}
 	s.feedKick = map[string]chan struct{}{"adsb": make(chan struct{}, 1), "ais": make(chan struct{}, 1)}
-	run := func(name string, interval func() time.Duration, enabled func() bool, poll func(context.Context, *http.Client) (int, error)) {
+	run := func(
+		name string, interval func() time.Duration, enabled func() bool,
+		poll func(context.Context, *http.Client) (int, error),
+	) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -120,7 +135,7 @@ func (s *Server) startFeeds() {
 				var n int
 				var err error
 				s.runJobFn(name, true, func() error {
-					ctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
+					ctx, cancel := context.WithTimeout(s.ctx, feedPollLimit)
 					defer cancel()
 					n, err = poll(ctx, hc)
 					return err
@@ -182,11 +197,15 @@ func (s *Server) feedGet(ctx context.Context, hc *http.Client, u string, hdr map
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.TrimSpace(string(body))
-		if len(msg) > 200 {
-			msg = msg[:200]
+		if len(msg) > maxErrorBodyChars {
+			msg = msg[:maxErrorBodyChars]
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return fmt.Errorf("the feed service refused the request (HTTP %d); check the API key, or switch the source URL to another service such as https://api.adsb.lol/v2/point: %s", resp.StatusCode, msg)
+			return fmt.Errorf(
+				"the feed service refused the request (HTTP %d); check the API key, or switch the source URL to another service such as https://api.adsb.lol/v2/point: %s",
+				resp.StatusCode,
+				msg,
+			)
 		}
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
 	}
@@ -213,7 +232,25 @@ type adsbAircraft struct {
 
 func (s *Server) pollADSB(ctx context.Context, hc *http.Client) (int, error) {
 	f := s.Config().Feeds.ADSB
-	u := strings.TrimRight(f.URL, "/") + "/" + strconv.FormatFloat(f.Lat, 'f', 5, 64) + "/" + strconv.FormatFloat(f.Lon, 'f', 5, 64) + "/" + strconv.FormatFloat(f.RadiusNM, 'f', -1, 64)
+	u := strings.TrimRight(
+		f.URL,
+		"/",
+	) + "/" + strconv.FormatFloat(
+		f.Lat,
+		'f',
+		5,
+		64,
+	) + "/" + strconv.FormatFloat(
+		f.Lon,
+		'f',
+		5,
+		64,
+	) + "/" + strconv.FormatFloat(
+		f.RadiusNM,
+		'f',
+		-1,
+		64,
+	)
 	hdr := map[string]string{}
 	if f.APIKey != "" {
 		hdr["api-auth"] = f.APIKey
@@ -226,7 +263,7 @@ func (s *Server) pollADSB(ctx context.Context, hc *http.Client) (int, error) {
 	if err := s.feedGet(ctx, hc, u, hdr, &resp); err != nil {
 		return 0, err
 	}
-	stale := time.Duration(max(f.IntervalSec*3, 90)) * time.Second
+	stale := time.Duration(max(f.IntervalSec*feedStaleIntervals, minAircraftStaleSeconds)) * time.Second
 	n := 0
 	for _, a := range resp.AC {
 		e := adsbEvent(a, stale)
@@ -285,7 +322,21 @@ func adsbEvent(a adsbAircraft, stale time.Duration) *cot.Event {
 			tr.SetAttr("speed", cot.FormatFloat(*a.Speed*knotsToMS))
 		}
 	}
-	e.Detail.AddNew("_aircot_", "flight", flight, "reg", strings.TrimSpace(a.Reg), "cat", a.Category, "icao", icao, "squawk", a.Squawk, "type", a.Type)
+	e.Detail.AddNew(
+		"_aircot_",
+		"flight",
+		flight,
+		"reg",
+		strings.TrimSpace(a.Reg),
+		"cat",
+		a.Category,
+		"icao",
+		icao,
+		"squawk",
+		a.Squawk,
+		"type",
+		a.Type,
+	)
 	var parts []string
 	if a.Type != "" {
 		parts = append(parts, "Type "+a.Type)
@@ -301,7 +352,9 @@ func adsbEvent(a adsbAircraft, stale time.Duration) *cot.Event {
 	}
 	parts = append(parts, "ICAO "+icao)
 	if (a.Emergency != "" && a.Emergency != "none") || a.Squawk == "7500" || a.Squawk == "7600" || a.Squawk == "7700" {
-		parts = append([]string{"EMERGENCY " + firstNonEmpty(strings.ToUpper(a.Emergency), "SQUAWK "+a.Squawk)}, parts...)
+		parts = append(
+			[]string{"EMERGENCY " + firstNonEmpty(strings.ToUpper(a.Emergency), "SQUAWK "+a.Squawk)},
+			parts...)
 	}
 	if a.DBFlags&1 != 0 {
 		parts = append(parts, "Military")
@@ -348,7 +401,7 @@ func (s *Server) pollAIS(ctx context.Context, hc *http.Client) (int, error) {
 	if err := json.Unmarshal(raw[1], &vessels); err != nil {
 		return 0, err
 	}
-	stale := time.Duration(max(f.IntervalSec*3, 600)) * time.Second
+	stale := time.Duration(max(f.IntervalSec*feedStaleIntervals, minVesselStaleSeconds)) * time.Second
 	n := 0
 	for _, v := range vessels {
 		if e := aisEvent(v, stale); e != nil {
@@ -380,24 +433,31 @@ func anyStr(v any) string {
 	return ""
 }
 
+// CoT types for AIS ship type codes that stand on their own.
+var aisExactTypes = map[int]string{
+	30: "a-n-S-X-F",     // fishing
+	31: "a-n-S-X-M-T-U", // towing
+	32: "a-n-S-X-M-T-U", // towing a large tow
+	35: "a-n-S-C",       // military
+	36: "a-n-S-X-R",     // sailing
+	37: "a-n-S-X-R",     // pleasure craft
+	51: "a-n-S-X-L",     // search and rescue
+	52: "a-n-S-X-M-T-U", // tug
+}
+
+// CoT types for AIS ship type codes that cover a whole decade, such as 60 to 69 for passenger ships.
+var aisDecadeTypes = map[int]string{
+	60: "a-n-S-X-M-P", // passenger
+	70: "a-n-S-X-M-C", // cargo
+	80: "a-n-S-X-M-O", // tanker
+}
+
 func aisShipType(t int) string {
-	switch {
-	case t == 30:
-		return "a-n-S-X-F"
-	case t == 35:
-		return "a-n-S-C"
-	case t == 36 || t == 37:
-		return "a-n-S-X-R"
-	case t == 31 || t == 32 || t == 52:
-		return "a-n-S-X-M-T-U"
-	case t == 51:
-		return "a-n-S-X-L"
-	case t >= 60 && t <= 69:
-		return "a-n-S-X-M-P"
-	case t >= 70 && t <= 79:
-		return "a-n-S-X-M-C"
-	case t >= 80 && t <= 89:
-		return "a-n-S-X-M-O"
+	if c, ok := aisExactTypes[t]; ok {
+		return c
+	}
+	if c, ok := aisDecadeTypes[t-t%10]; ok {
+		return c
 	}
 	return "a-n-S-X"
 }
@@ -409,7 +469,7 @@ func aisEvent(v map[string]any, stale time.Duration) *cot.Event {
 	}
 	lat, ok1 := anyNum(v["LATITUDE"])
 	lon, ok2 := anyNum(v["LONGITUDE"])
-	if !ok1 || !ok2 || lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0) {
+	if !ok1 || !ok2 || !onGlobe(lat, lon) || (lat == 0 && lon == 0) {
 		return nil
 	}
 	mmsi := strconv.FormatInt(int64(mmsiF), 10)
@@ -420,12 +480,12 @@ func aisEvent(v map[string]any, stale time.Duration) *cot.Event {
 	callsign := anyStr(v["CALLSIGN"])
 	e.Detail.AddNew("contact", "callsign", firstNonEmpty(name, callsign, "MMSI "+mmsi))
 	tr := e.Detail.AddNew("track")
-	if cog, ok := anyNum(v["COG"]); ok && cog >= 0 && cog < 360 {
+	if cog, ok := anyNum(v["COG"]); ok && cog >= 0 && cog < fullTurnDegrees {
 		tr.SetAttr("course", cot.FormatFloat(cog))
-	} else if hd, ok := anyNum(v["HEADING"]); ok && hd >= 0 && hd < 360 {
+	} else if hd, ok := anyNum(v["HEADING"]); ok && hd >= 0 && hd < fullTurnDegrees {
 		tr.SetAttr("course", cot.FormatFloat(hd))
 	}
-	if sog, ok := anyNum(v["SOG"]); ok && sog >= 0 && sog < 102.2 {
+	if sog, ok := anyNum(v["SOG"]); ok && sog >= 0 && sog < aisSpeedNotAvailableKnots {
 		tr.SetAttr("speed", cot.FormatFloat(sog*knotsToMS))
 	}
 	parts := []string{"MMSI " + mmsi}

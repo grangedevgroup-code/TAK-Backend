@@ -17,7 +17,8 @@ func TestCoreConfigAPI(t *testing.T) {
 	user := map[string]string{"basic": "plain:plain-password"}
 
 	for _, path := range []string{"/Marti/api/config", "/Marti/api/cachedConfig", "/Marti/api/cachedInputConfig"} {
-		if st, _ := doReq(t, http.DefaultClient, "GET", plainURL(s, path), nil, user); st != http.StatusForbidden && st != http.StatusUnauthorized {
+		if st, _ := doReq(t, http.DefaultClient, "GET", plainURL(s, path), nil, user); st != http.StatusForbidden &&
+			st != http.StatusUnauthorized {
 			t.Fatalf("%s for a non-admin: %d", path, st)
 		}
 	}
@@ -73,7 +74,14 @@ func TestCoreConfigAPI(t *testing.T) {
 func TestUserManagementRootPath(t *testing.T) {
 	s := newTestServer(t, nil)
 	a := adminHeaders(t, s)
-	st, body := doReq(t, http.DefaultClient, "POST", plainURL(s, "/user-management/api/new-user"), strings.NewReader(`{"username":"rootpath","password":"Root-path-password-1","groupList":["Blue"]}`), a)
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		plainURL(s, "/user-management/api/new-user"),
+		strings.NewReader(`{"username":"rootpath","password":"Root-path-password-1","groupList":["Blue"]}`),
+		a,
+	)
 	if st != 200 {
 		t.Fatalf("new-user: %d %s", st, body)
 	}

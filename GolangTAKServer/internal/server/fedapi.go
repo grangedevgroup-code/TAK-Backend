@@ -47,7 +47,8 @@ func (s *Server) updateFederate(id string, fn func(f *FederateConfig) error) (Fe
 	_, err := s.UpdateConfig(func(c *Config) error {
 		for i := range c.Federation.Federates {
 			f := &c.Federation.Federates[i]
-			if f.ID == base.ID || (base.ID != "" && normFingerprint(f.ID) == normFingerprint(base.ID)) || (f.ID == "" && strings.EqualFold(f.Name, base.Name)) {
+			if f.ID == base.ID || (base.ID != "" && normFingerprint(f.ID) == normFingerprint(base.ID)) ||
+				(f.ID == "" && strings.EqualFold(f.Name, base.Name)) {
 				if err := fn(f); err != nil {
 					return err
 				}
@@ -219,12 +220,15 @@ func (s *Server) fedDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, s.envelope("error", errNoFederate.Error()))
 		return
 	}
-	s.UpdateConfig(func(c *Config) error {
+	_, err := s.UpdateConfig(func(c *Config) error {
 		c.Federation.Federates = slices.DeleteFunc(c.Federation.Federates, func(x FederateConfig) bool {
 			return x.ID == f.ID || (x.ID == "" && x.Name == f.Name)
 		})
 		return nil
 	})
+	if s.saveFailed(w, "federation settings", err) {
+		return
+	}
 	if s.fedSeen != nil {
 		s.fedSeen.Delete(f.ID)
 	}
@@ -254,7 +258,19 @@ func groupAssoc(id, idKey string, in, out []string) []map[string]any {
 
 func (s *Server) fedGroupsGet(w http.ResponseWriter, r *http.Request) {
 	f, _ := s.federateRecord(r.PathValue("federateId"))
-	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.network.FederateGroupAssociation", groupAssoc(firstNonEmpty(f.ID, r.PathValue("federateId")), "federateId", f.InboundGroups, f.OutboundGroups)))
+	writeJSON(
+		w,
+		http.StatusOK,
+		s.envelope(
+			"com.bbn.marti.network.FederateGroupAssociation",
+			groupAssoc(
+				firstNonEmpty(f.ID, r.PathValue("federateId")),
+				"federateId",
+				f.InboundGroups,
+				f.OutboundGroups,
+			),
+		),
+	)
 }
 
 func addUnique(list []string, v string) []string {
@@ -274,11 +290,15 @@ func (s *Server) fedGroupsAdd(w http.ResponseWriter, r *http.Request) {
 		Group      string `json:"group"`
 		Direction  string `json:"direction"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&b); err != nil || b.FederateID == "" || !validGroup.MatchString(b.Group) {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&b); err != nil || b.FederateID == "" ||
+		!validGroup.MatchString(b.Group) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", "expected federateId, group and direction"))
 		return
 	}
-	s.dir.EnsureGroup(b.Group, "Federation", false)
+	_, err := s.dir.EnsureGroup(b.Group, "Federation", false)
+	if s.saveFailed(w, "federation group", err) {
+		return
+	}
 	in, out := directionValue(b.Direction)
 	f, err := s.updateFederate(b.FederateID, func(f *FederateConfig) error {
 		if in {
@@ -293,7 +313,14 @@ func (s *Server) fedGroupsAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, s.envelope("error", err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.network.FederateGroupAssociation", groupAssoc(f.ID, "federateId", f.InboundGroups, f.OutboundGroups)))
+	writeJSON(
+		w,
+		http.StatusOK,
+		s.envelope(
+			"com.bbn.marti.network.FederateGroupAssociation",
+			groupAssoc(f.ID, "federateId", f.InboundGroups, f.OutboundGroups),
+		),
+	)
 }
 
 func (s *Server) fedGroupsRemove(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +352,10 @@ func (s *Server) fedGroupMap(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodPost {
-			s.dir.EnsureGroup(local, "Federation", false)
+			_, err := s.dir.EnsureGroup(local, "Federation", false)
+			if s.saveFailed(w, "federation group", err) {
+				return
+			}
 		}
 		_, err := s.updateFederate(id, func(f *FederateConfig) error {
 			if f.GroupMap == nil {
@@ -421,7 +451,9 @@ func (s *Server) fedContacts(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, fc := range s.fed.clients() {
 		p := fc.c.fedPol()
-		if p == nil || !(p.id == normFingerprint(id) || p.id == normFingerprint(f.ID) || strings.EqualFold(p.name, id) || strings.EqualFold(p.name, f.Name)) {
+		matches := p != nil && (p.id == normFingerprint(id) || p.id == normFingerprint(f.ID) ||
+			strings.EqualFold(p.name, id) || strings.EqualFold(p.name, f.Name))
+		if !matches {
 			continue
 		}
 		fc.c.mu.Lock()
@@ -488,7 +520,14 @@ func (s *Server) updateFederateCA(fp string, fn func(ca *FederateCAConfig)) erro
 
 func (s *Server) fedCAGroupsGet(w http.ResponseWriter, r *http.Request) {
 	ca, _ := s.Config().Federation.federateCA(r.PathValue("caId"))
-	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.network.FederateCAGroupAssociation", groupAssoc(r.PathValue("caId"), "caId", ca.InboundGroups, ca.OutboundGroups)))
+	writeJSON(
+		w,
+		http.StatusOK,
+		s.envelope(
+			"com.bbn.marti.network.FederateCAGroupAssociation",
+			groupAssoc(r.PathValue("caId"), "caId", ca.InboundGroups, ca.OutboundGroups),
+		),
+	)
 }
 
 func (s *Server) fedCAGroupsAdd(w http.ResponseWriter, r *http.Request) {
@@ -497,11 +536,15 @@ func (s *Server) fedCAGroupsAdd(w http.ResponseWriter, r *http.Request) {
 		Group     string `json:"group"`
 		Direction string `json:"direction"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&b); err != nil || !validGroup.MatchString(b.Group) {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&b); err != nil ||
+		!validGroup.MatchString(b.Group) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", "expected caId, group and direction"))
 		return
 	}
-	s.dir.EnsureGroup(b.Group, "Federation", false)
+	_, err := s.dir.EnsureGroup(b.Group, "Federation", false)
+	if s.saveFailed(w, "federation group", err) {
+		return
+	}
 	in, out := directionValue(b.Direction)
 	if err := s.updateFederateCA(b.CAID, func(ca *FederateCAConfig) {
 		if in {
@@ -559,10 +602,11 @@ func (s *Server) fedCATokenAuth(w http.ResponseWriter, r *http.Request) {
 	if d, ok := b["tokenAuthDuration"].(float64); ok && d > 0 {
 		days = int(d)
 		if d > 1e6 {
-			days = int(d / 86400000)
+			days = int(d / float64(oneDay.Milliseconds()))
 		}
 	}
-	if err := s.updateFederateCA(id, func(ca *FederateCAConfig) { ca.AllowTokenAuth, ca.TokenAuthDays = allow, days }); err != nil {
+	setTokenAuth := func(ca *FederateCAConfig) { ca.AllowTokenAuth, ca.TokenAuthDays = allow, days }
+	if err := s.updateFederateCA(id, setTokenAuth); err != nil {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", err.Error()))
 		return
 	}
@@ -585,8 +629,22 @@ func (s *Server) fedCertificates(w http.ResponseWriter, r *http.Request) {
 	for _, c := range s.trustedFederationCAs() {
 		fp := certFingerprint(c)
 		ca, _ := cfg.federateCA(fp)
-		out = append(out, map[string]any{"fingerprint": colonFingerprint(fp), "subjectDn": c.Subject.String(), "issuerDn": c.Issuer.String(), "serialNumber": c.SerialNumber.String(),
-			"notBefore": isoTime(c.NotBefore), "notAfter": isoTime(c.NotAfter), "maxHops": ca.MaxHops, "allowTokenAuth": ca.AllowTokenAuth, "tokenAuthDuration": ca.TokenAuthDays})
+		out = append(
+			out,
+			map[string]any{
+				"fingerprint":  colonFingerprint(fp),
+				"subjectDn":    c.Subject.String(),
+				"issuerDn":     c.Issuer.String(),
+				"serialNumber": c.SerialNumber.String(),
+				"notBefore": isoTime(
+					c.NotBefore,
+				),
+				"notAfter":          isoTime(c.NotAfter),
+				"maxHops":           ca.MaxHops,
+				"allowTokenAuth":    ca.AllowTokenAuth,
+				"tokenAuthDuration": ca.TokenAuthDays,
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.network.FederationApi.CertificateSummary", out))
 }
@@ -620,7 +678,10 @@ func (s *Server) fedCertificateAdd(w http.ResponseWriter, r *http.Request) {
 			if have[fp] {
 				continue
 			}
-			c.Federation.TrustPEM = append(c.Federation.TrustPEM, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})))
+			c.Federation.TrustPEM = append(
+				c.Federation.TrustPEM,
+				string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
+			)
 			added = append(added, colonFingerprint(fp))
 		}
 		return nil
@@ -635,7 +696,7 @@ func (s *Server) fedCertificateAdd(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fedCertificateDelete(w http.ResponseWriter, r *http.Request) {
 	fp := normFingerprint(r.PathValue("fingerprint"))
 	removed := false
-	s.UpdateConfig(func(c *Config) error {
+	_, err := s.UpdateConfig(func(c *Config) error {
 		var keep []string
 		for _, entry := range c.Federation.TrustPEM {
 			certs, err := pki.ParseCertPEM([]byte(entry))
@@ -646,9 +707,15 @@ func (s *Server) fedCertificateDelete(w http.ResponseWriter, r *http.Request) {
 			keep = append(keep, entry)
 		}
 		c.Federation.TrustPEM = keep
-		c.Federation.CAs = slices.DeleteFunc(c.Federation.CAs, func(ca FederateCAConfig) bool { return normFingerprint(ca.Fingerprint) == fp })
+		c.Federation.CAs = slices.DeleteFunc(
+			c.Federation.CAs,
+			func(ca FederateCAConfig) bool { return normFingerprint(ca.Fingerprint) == fp },
+		)
 		return nil
 	})
+	if s.saveFailed(w, "federation settings", err) {
+		return
+	}
 	if !removed {
 		writeJSON(w, http.StatusNotFound, s.envelope("error", "no trusted certificate with that fingerprint"))
 		return
@@ -675,10 +742,21 @@ func (s *Server) outgoingJSON(p PeerConfig, st *PeerStatus) map[string]any {
 		port, _ = strconv.Atoi(u.Port())
 	}
 	if port == 0 {
-		port = map[int]int{1: 9000, 2: 9001}[ver]
+		port = defaultFedPort(ver)
 	}
-	oc := map[string]any{"displayName": p.Name, "address": host, "port": port, "enabled": p.Enabled, "protocolVersion": ver, "reconnectInterval": 30,
-		"maxRetries": 0, "unlimitedRetries": true, "useToken": p.Token != "", "tokenType": map[bool]string{true: "auto", false: ""}[p.Token == "auto"], "tls": true}
+	oc := map[string]any{
+		"displayName":       p.Name,
+		"address":           host,
+		"port":              port,
+		"enabled":           p.Enabled,
+		"protocolVersion":   ver,
+		"reconnectInterval": 30,
+		"maxRetries":        0,
+		"unlimitedRetries":  true,
+		"useToken":          p.Token != "",
+		"tokenType":         map[bool]string{true: "auto", false: ""}[p.Token == "auto"],
+		"tls":               true,
+	}
 	status := "DISABLED"
 	if p.Enabled {
 		status = "CONNECTING"
@@ -774,7 +852,7 @@ func (b fedOutgoingBody) apply(p *PeerConfig) error {
 		return errors.New("address is required")
 	}
 	if port == 0 {
-		port = map[int]int{1: 9000, 2: 9001}[ver]
+		port = defaultFedPort(ver)
 	}
 	scheme := "fed2"
 	if ver == 1 {
@@ -839,7 +917,11 @@ func (s *Server) fedOutgoingSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reloadPeers()
-	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.network.OutgoingConnectionSummary", s.outgoingJSON(saved, nil)))
+	writeJSON(
+		w,
+		http.StatusOK,
+		s.envelope("com.bbn.marti.network.OutgoingConnectionSummary", s.outgoingJSON(saved, nil)),
+	)
 }
 
 func (s *Server) fedOutgoingDelete(w http.ResponseWriter, r *http.Request) {
@@ -848,10 +930,13 @@ func (s *Server) fedOutgoingDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, s.envelope("error", "no outgoing connection with that name"))
 		return
 	}
-	s.UpdateConfig(func(c *Config) error {
+	_, err := s.UpdateConfig(func(c *Config) error {
 		c.Peers = slices.DeleteFunc(slices.Clone(c.Peers), func(p PeerConfig) bool { return p.Name == name })
 		return nil
 	})
+	if s.saveFailed(w, "federation settings", err) {
+		return
+	}
 	s.reloadPeers()
 	w.WriteHeader(http.StatusOK)
 }
@@ -864,7 +949,7 @@ func (s *Server) fedOutgoingStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		on := strings.EqualFold(r.URL.Query().Get("newStatus"), "true")
-		s.UpdateConfig(func(c *Config) error {
+		_, err := s.UpdateConfig(func(c *Config) error {
 			for i := range c.Peers {
 				if c.Peers[i].Name == name {
 					c.Peers[i].Enabled = on
@@ -872,6 +957,9 @@ func (s *Server) fedOutgoingStatus(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		})
+		if s.saveFailed(w, "federation settings", err) {
+			return
+		}
 		s.reloadPeers()
 	}
 	state := "DISABLED"
@@ -891,7 +979,10 @@ func (s *Server) fedClearEvents(w http.ResponseWriter, r *http.Request) {
 	if s.fedSeen != nil {
 		for _, v := range s.fedSeen.All() {
 			v.LastDisconnected = v.LastDisconnected.AddDate(-100, 0, 0)
-			s.fedSeen.Put(v.ID, v)
+			err := s.fedSeen.Put(v.ID, v)
+			if s.saveFailed(w, "federation events", err) {
+				return
+			}
 		}
 	}
 	w.WriteHeader(http.StatusOK)
@@ -924,7 +1015,7 @@ func (s *Server) fedConfigJSON() map[string]any {
 	}
 	tokenPort := f.Token.Port
 	if tokenPort <= 0 {
-		tokenPort = 9002
+		tokenPort = defaultFedTokenPort
 	}
 	return map[string]any{
 		"enabled": f.Enabled, "serverPortEnabled": cfg.Ports.Federation > 0, "serverPortv1": cfg.Ports.Federation, "serverPortEnabledv2": cfg.Ports.FederationV2 > 0,
@@ -1029,7 +1120,8 @@ func (s *Server) fedConfigPut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", err.Error()))
 		return
 	}
-	restart := before.Federation.Enabled != next.Federation.Enabled || before.Ports != next.Ports || before.Federation.Token != next.Federation.Token
+	restart := before.Federation.Enabled != next.Federation.Enabled || before.Ports != next.Ports ||
+		before.Federation.Token != next.Federation.Token
 	out := s.fedConfigJSON()
 	out["restartRequired"] = restart
 	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.remote.FederationConfigInfo", out))
@@ -1048,7 +1140,10 @@ func (s *Server) federationAPIRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /Marti/api/federategroups/{federateId}", s.fedGroupsGet)
 	a("POST /Marti/api/federategroups", s.fedGroupsAdd)
 	a("DELETE /Marti/api/federategroups/{federateId}", s.fedGroupsRemove)
-	a("POST /Marti/api/federategroupconfig", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	a(
+		"POST /Marti/api/federategroupconfig",
+		func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
+	)
 	a("GET /Marti/api/federategroupsmap/{federateId}", s.fedGroupMap)
 	a("POST /Marti/api/federategroupsmap/{federateId}", s.fedGroupMap)
 	a("DELETE /Marti/api/federategroupsmap/{federateId}", s.fedGroupMap)
@@ -1079,4 +1174,15 @@ func (s *Server) federationAPIRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /Marti/api/federationconfig", s.fedConfigGet)
 	a("PUT /Marti/api/federationconfig", s.fedConfigPut)
 	a("GET /Marti/api/federationconfig/verify", s.fedConfigVerify)
+}
+
+// defaultFedPort returns the standard port for federation protocol version 1 or 2.
+func defaultFedPort(version int) int {
+	switch version {
+	case 1:
+		return defaultFedV1Port
+	case 2:
+		return defaultFedV2Port
+	}
+	return 0
 }

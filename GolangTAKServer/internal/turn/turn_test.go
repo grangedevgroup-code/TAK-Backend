@@ -49,7 +49,17 @@ func txid() [12]byte {
 
 func TestTURNRelay(t *testing.T) {
 	secret := []byte("turn-secret")
-	srv, err := Listen("127.0.0.1:0", Config{Realm: "test", Secret: secret, RelayIP: net.IPv4(127, 0, 0, 1), PortMin: 49300, PortMax: 49340, AllowPeer: func(net.IP) bool { return true }})
+	srv, err := Listen(
+		"127.0.0.1:0",
+		Config{
+			Realm:     "test",
+			Secret:    secret,
+			RelayIP:   net.IPv4(127, 0, 0, 1),
+			PortMin:   49300,
+			PortMax:   49340,
+			AllowPeer: func(net.IP) bool { return true },
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,12 +76,20 @@ func TestTURNRelay(t *testing.T) {
 		t.Fatalf("mapped %v", a)
 	}
 
-	m = c.roundTrip(newBuilder(methodAllocate, classRequest, txid()).add(attrRequestedTransport, []byte{17, 0, 0, 0}), methodAllocate, false)
+	m = c.roundTrip(
+		newBuilder(methodAllocate, classRequest, txid()).add(attrRequestedTransport, []byte{17, 0, 0, 0}),
+		methodAllocate,
+		false,
+	)
 	if m.class != classError {
 		t.Fatal("allocation without credentials succeeded")
 	}
 	c.nonc, _ = m.get(attrNonce)
-	m = c.roundTrip(newBuilder(methodAllocate, classRequest, txid()).add(attrRequestedTransport, []byte{17, 0, 0, 0}), methodAllocate, true)
+	m = c.roundTrip(
+		newBuilder(methodAllocate, classRequest, txid()).add(attrRequestedTransport, []byte{17, 0, 0, 0}),
+		methodAllocate,
+		true,
+	)
 	if m.class != classSuccess || !m.checkIntegrity(c.key) {
 		v, _ := m.get(attrErrorCode)
 		t.Fatalf("allocate: class %x %q", m.class, v)
@@ -79,7 +97,14 @@ func TestTURNRelay(t *testing.T) {
 	rv, _ := m.get(attrXorRelayedAddress)
 	relayed, _ := parseXorAddr(rv, m.txid)
 
-	bad := &testClient{t: t, conn: conn, srv: srv.Addr(), user: user, key: longTermKey(user, "test", "wrong"), nonc: c.nonc}
+	bad := &testClient{
+		t:    t,
+		conn: conn,
+		srv:  srv.Addr(),
+		user: user,
+		key:  longTermKey(user, "test", "wrong"),
+		nonc: c.nonc,
+	}
 	if m := bad.roundTrip(newBuilder(methodRefresh, classRequest, txid()), methodRefresh, true); m.class != classError {
 		t.Fatal("wrong password accepted")
 	}
@@ -91,13 +116,22 @@ func TestTURNRelay(t *testing.T) {
 	peer.WriteToUDP([]byte("too early"), relayed)
 	time.Sleep(200 * time.Millisecond)
 	tid := txid()
-	m = c.roundTrip(newBuilder(methodCreatePermission, classRequest, tid).add(attrXorPeerAddress, xorAddr(pa, tid)), methodCreatePermission, true)
+	m = c.roundTrip(
+		newBuilder(methodCreatePermission, classRequest, tid).add(attrXorPeerAddress, xorAddr(pa, tid)),
+		methodCreatePermission,
+		true,
+	)
 	if m.class != classSuccess {
 		t.Fatal("create permission failed")
 	}
 
 	tid = txid()
-	ind := newBuilder(methodSend, classIndication, tid).add(attrXorPeerAddress, xorAddr(pa, tid)).add(attrData, []byte("hello peer"))
+	ind := newBuilder(
+		methodSend,
+		classIndication,
+		tid,
+	).add(attrXorPeerAddress, xorAddr(pa, tid)).
+		add(attrData, []byte("hello peer"))
 	conn.WriteToUDP(ind.fingerprint(), srv.Addr())
 	buf := make([]byte, 2048)
 	peer.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -122,7 +156,16 @@ func TestTURNRelay(t *testing.T) {
 
 	tid = txid()
 	ch := []byte{0x40, 0x01, 0, 0}
-	m = c.roundTrip(newBuilder(methodChannelBind, classRequest, tid).add(attrChannelNumber, ch).add(attrXorPeerAddress, xorAddr(pa, tid)), methodChannelBind, true)
+	m = c.roundTrip(
+		newBuilder(
+			methodChannelBind,
+			classRequest,
+			tid,
+		).add(attrChannelNumber, ch).
+			add(attrXorPeerAddress, xorAddr(pa, tid)),
+		methodChannelBind,
+		true,
+	)
 	if m.class != classSuccess {
 		t.Fatal("channel bind failed")
 	}
@@ -139,7 +182,11 @@ func TestTURNRelay(t *testing.T) {
 		t.Fatalf("channel data to client: %x %v", buf[:n], err)
 	}
 
-	m = c.roundTrip(newBuilder(methodRefresh, classRequest, txid()).add(attrLifetime, []byte{0, 0, 0, 0}), methodRefresh, true)
+	m = c.roundTrip(
+		newBuilder(methodRefresh, classRequest, txid()).add(attrLifetime, []byte{0, 0, 0, 0}),
+		methodRefresh,
+		true,
+	)
 	if m.class != classSuccess || srv.Allocations() != 0 {
 		t.Fatalf("refresh to zero: class %x allocations %d", m.class, srv.Allocations())
 	}

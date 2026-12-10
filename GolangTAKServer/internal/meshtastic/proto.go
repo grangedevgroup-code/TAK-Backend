@@ -226,13 +226,13 @@ func ParseEnvelope(b []byte) (*Envelope, error) {
 	var perr error
 	err := fields(b, func(f field) {
 		switch f.num {
-		case 1:
+		case envelopePacket:
 			if f.wire == wireBytes {
 				e.Packet, perr = ParsePacket(f.bytes)
 			}
-		case 2:
+		case envelopeChannelID:
 			e.ChannelID = string(f.bytes)
-		case 3:
+		case envelopeGatewayID:
 			e.GatewayID = string(f.bytes)
 		}
 	})
@@ -251,10 +251,10 @@ func ParseEnvelope(b []byte) (*Envelope, error) {
 func (e *Envelope) Marshal() []byte {
 	var b []byte
 	if e.Packet != nil {
-		b = putBytes(b, 1, e.Packet.Marshal())
+		b = putBytes(b, envelopePacket, e.Packet.Marshal())
 	}
-	b = putString(b, 2, e.ChannelID)
-	return putString(b, 3, e.GatewayID)
+	b = putString(b, envelopeChannelID, e.ChannelID)
+	return putString(b, envelopeGatewayID, e.GatewayID)
 }
 
 func ParsePacket(b []byte) (*Packet, error) {
@@ -262,29 +262,29 @@ func ParsePacket(b []byte) (*Packet, error) {
 	var derr error
 	err := fields(b, func(f field) {
 		switch f.num {
-		case 1:
+		case packetFrom:
 			p.From = uint32(f.u)
-		case 2:
+		case packetTo:
 			p.To = uint32(f.u)
-		case 3:
+		case packetChannel:
 			p.Channel = uint32(f.u)
-		case 4:
+		case packetDecoded:
 			if f.wire == wireBytes {
 				p.Decoded, derr = ParseData(f.bytes)
 			}
-		case 5:
+		case packetEncrypted:
 			p.Encrypted = append([]byte(nil), f.bytes...)
-		case 6:
+		case packetID:
 			p.ID = uint32(f.u)
-		case 7:
+		case packetRxTime:
 			p.RxTime = uint32(f.u)
-		case 9:
+		case packetHopLimit:
 			p.HopLimit = uint32(f.u)
-		case 10:
+		case packetWantAck:
 			p.WantAck = f.u != 0
-		case 14:
+		case packetViaMQTT:
 			p.ViaMQTT = f.u != 0
-		case 15:
+		case packetHopStart:
 			p.HopStart = uint32(f.u)
 		}
 	})
@@ -296,39 +296,39 @@ func ParsePacket(b []byte) (*Packet, error) {
 
 func (p *Packet) Marshal() []byte {
 	var b []byte
-	b = putFixed32Always(b, 1, p.From)
-	b = putFixed32Always(b, 2, p.To)
-	b = putVarint(b, 3, uint64(p.Channel))
+	b = putFixed32Always(b, packetFrom, p.From)
+	b = putFixed32Always(b, packetTo, p.To)
+	b = putVarint(b, packetChannel, uint64(p.Channel))
 	if p.Decoded != nil {
-		b = putBytes(b, 4, p.Decoded.Marshal())
+		b = putBytes(b, packetDecoded, p.Decoded.Marshal())
 	} else {
-		b = putBytes(b, 5, p.Encrypted)
+		b = putBytes(b, packetEncrypted, p.Encrypted)
 	}
-	b = putFixed32(b, 6, p.ID)
-	b = putFixed32(b, 7, p.RxTime)
-	b = putVarint(b, 9, uint64(p.HopLimit))
-	b = putBool(b, 10, p.WantAck)
-	b = putBool(b, 14, p.ViaMQTT)
-	return putVarint(b, 15, uint64(p.HopStart))
+	b = putFixed32(b, packetID, p.ID)
+	b = putFixed32(b, packetRxTime, p.RxTime)
+	b = putVarint(b, packetHopLimit, uint64(p.HopLimit))
+	b = putBool(b, packetWantAck, p.WantAck)
+	b = putBool(b, packetViaMQTT, p.ViaMQTT)
+	return putVarint(b, packetHopStart, uint64(p.HopStart))
 }
 
 func ParseData(b []byte) (*Data, error) {
 	d := &Data{}
 	err := fields(b, func(f field) {
 		switch f.num {
-		case 1:
+		case dataPortnum:
 			d.Portnum = uint32(f.u)
-		case 2:
+		case dataPayload:
 			d.Payload = append([]byte(nil), f.bytes...)
-		case 4:
+		case dataDest:
 			d.Dest = uint32(f.u)
-		case 5:
+		case dataSource:
 			d.Source = uint32(f.u)
-		case 6:
+		case dataRequestID:
 			d.RequestID = uint32(f.u)
-		case 7:
+		case dataReplyID:
 			d.ReplyID = uint32(f.u)
-		case 8:
+		case dataEmoji:
 			d.Emoji = uint32(f.u)
 		}
 	})
@@ -337,13 +337,13 @@ func ParseData(b []byte) (*Data, error) {
 
 func (d *Data) Marshal() []byte {
 	var b []byte
-	b = putVarint(b, 1, uint64(d.Portnum))
-	b = putBytes(b, 2, d.Payload)
-	b = putFixed32(b, 4, d.Dest)
-	b = putFixed32(b, 5, d.Source)
-	b = putFixed32(b, 6, d.RequestID)
-	b = putFixed32(b, 7, d.ReplyID)
-	return putFixed32(b, 8, d.Emoji)
+	b = putVarint(b, dataPortnum, uint64(d.Portnum))
+	b = putBytes(b, dataPayload, d.Payload)
+	b = putFixed32(b, dataDest, d.Dest)
+	b = putFixed32(b, dataSource, d.Source)
+	b = putFixed32(b, dataRequestID, d.RequestID)
+	b = putFixed32(b, dataReplyID, d.ReplyID)
+	return putFixed32(b, dataEmoji, d.Emoji)
 }
 
 func ParsePosition(b []byte) (*Position, error) {
@@ -351,19 +351,19 @@ func ParsePosition(b []byte) (*Position, error) {
 	hasLat, hasLon := false, false
 	err := fields(b, func(f field) {
 		switch f.num {
-		case 1:
+		case positionLatitude:
 			p.LatI, hasLat = int32(uint32(f.u)), true
-		case 2:
+		case positionLongitude:
 			p.LonI, hasLon = int32(uint32(f.u)), true
-		case 3:
+		case positionAltitude:
 			p.Altitude, p.HasAltitude = int32(f.u), true
-		case 4:
+		case positionTime:
 			p.Time = uint32(f.u)
-		case 15:
+		case positionGroundSpeed:
 			p.GroundSpeed, p.HasSpeed = uint32(f.u), true
-		case 16:
+		case positionGroundTrack:
 			p.GroundTrack, p.HasTrack = uint32(f.u), true
-		case 19:
+		case positionSatsInView:
 			p.Sats = uint32(f.u)
 		}
 	})
@@ -371,43 +371,53 @@ func ParsePosition(b []byte) (*Position, error) {
 	return p, err
 }
 
-func (p *Position) Lat() float64 { return float64(p.LatI) / 1e7 }
+// Meshtastic positions are integers in units of 1e-7 degrees.
+const PositionUnitsPerDegree = 1e7
 
-func (p *Position) Lon() float64 { return float64(p.LonI) / 1e7 }
+// Ground track is in hundredths of a degree, and values past a full turn come from firmware that sends 1e-5 degrees.
+const (
+	trackUnitsPerDegree       = 100
+	legacyTrackUnitsPerDegree = 1e5
+	maxTrackUnits             = 360 * trackUnitsPerDegree
+)
+
+func (p *Position) Lat() float64 { return float64(p.LatI) / PositionUnitsPerDegree }
+
+func (p *Position) Lon() float64 { return float64(p.LonI) / PositionUnitsPerDegree }
 
 func (p *Position) Course() (float64, bool) {
 	if !p.HasTrack {
 		return 0, false
 	}
-	if p.GroundTrack > 36000 {
-		return math.Mod(float64(p.GroundTrack)/1e5, 360), true
+	if p.GroundTrack > maxTrackUnits {
+		return math.Mod(float64(p.GroundTrack)/legacyTrackUnitsPerDegree, 360), true
 	}
-	return math.Mod(float64(p.GroundTrack)/100, 360), true
+	return math.Mod(float64(p.GroundTrack)/trackUnitsPerDegree, 360), true
 }
 
 func (p *Position) Marshal() []byte {
 	var b []byte
-	b = putFixed32Always(b, 1, uint32(p.LatI))
-	b = putFixed32Always(b, 2, uint32(p.LonI))
-	b = putInt32(b, 3, p.Altitude)
-	b = putFixed32(b, 4, p.Time)
-	b = putVarint(b, 15, uint64(p.GroundSpeed))
-	return putVarint(b, 16, uint64(p.GroundTrack))
+	b = putFixed32Always(b, positionLatitude, uint32(p.LatI))
+	b = putFixed32Always(b, positionLongitude, uint32(p.LonI))
+	b = putInt32(b, positionAltitude, p.Altitude)
+	b = putFixed32(b, positionTime, p.Time)
+	b = putVarint(b, positionGroundSpeed, uint64(p.GroundSpeed))
+	return putVarint(b, positionGroundTrack, uint64(p.GroundTrack))
 }
 
 func ParseUser(b []byte) (*User, error) {
 	u := &User{}
 	err := fields(b, func(f field) {
 		switch f.num {
-		case 1:
+		case userID:
 			u.ID = string(f.bytes)
-		case 2:
+		case userLongName:
 			u.LongName = string(f.bytes)
-		case 3:
+		case userShortName:
 			u.ShortName = string(f.bytes)
-		case 5:
+		case userHWModel:
 			u.HWModel = uint32(f.u)
-		case 7:
+		case userRole:
 			u.Role = uint32(f.u)
 		}
 	})
@@ -416,28 +426,28 @@ func ParseUser(b []byte) (*User, error) {
 
 func (u *User) Marshal() []byte {
 	var b []byte
-	b = putString(b, 1, u.ID)
-	b = putString(b, 2, u.LongName)
-	b = putString(b, 3, u.ShortName)
-	b = putVarint(b, 5, uint64(u.HWModel))
-	return putVarint(b, 7, uint64(u.Role))
+	b = putString(b, userID, u.ID)
+	b = putString(b, userLongName, u.LongName)
+	b = putString(b, userShortName, u.ShortName)
+	b = putVarint(b, userHWModel, uint64(u.HWModel))
+	return putVarint(b, userRole, uint64(u.Role))
 }
 
 func ParseDeviceMetrics(telemetry []byte) (*DeviceMetrics, error) {
 	var dm *DeviceMetrics
 	var inner error
 	err := fields(telemetry, func(f field) {
-		if f.num != 2 || f.wire != wireBytes {
+		if f.num != telemetryDeviceMetrics || f.wire != wireBytes {
 			return
 		}
 		dm = &DeviceMetrics{}
 		inner = fields(f.bytes, func(g field) {
 			switch g.num {
-			case 1:
+			case deviceMetricsBattery:
 				dm.Battery, dm.HasBattery = uint32(g.u), true
-			case 2:
+			case deviceMetricsVoltage:
 				dm.Voltage = math.Float32frombits(uint32(g.u))
-			case 5:
+			case deviceMetricsUptime:
 				dm.Uptime = uint32(g.u)
 			}
 		})
@@ -458,61 +468,61 @@ func ParseTAK(b []byte) (*TAKPacket, error) {
 	}
 	err := fields(b, func(f field) {
 		switch f.num {
-		case 1:
+		case takPacketCompressed:
 			t.Compressed = f.u != 0
-		case 2:
+		case takPacketContact:
 			sub(f.bytes, func(g field) {
 				switch g.num {
-				case 1:
+				case takContactCallsign:
 					t.Callsign = string(g.bytes)
-				case 2:
+				case takContactDeviceCallsign:
 					t.DeviceCallsign = string(g.bytes)
 				}
 			})
-		case 3:
+		case takPacketGroup:
 			sub(f.bytes, func(g field) {
 				switch g.num {
-				case 1:
+				case takGroupRole:
 					t.Role = uint32(g.u)
-				case 2:
+				case takGroupTeam:
 					t.Team = uint32(g.u)
 				}
 			})
-		case 4:
+		case takPacketStatus:
 			sub(f.bytes, func(g field) {
-				if g.num == 1 {
+				if g.num == takStatusBattery {
 					t.Battery = uint32(g.u)
 				}
 			})
-		case 5:
+		case takPacketPLI:
 			t.PLI = &PLI{}
 			sub(f.bytes, func(g field) {
 				switch g.num {
-				case 1:
+				case takPLILatitude:
 					t.PLI.LatI = int32(uint32(g.u))
-				case 2:
+				case takPLILongitude:
 					t.PLI.LonI = int32(uint32(g.u))
-				case 3:
+				case takPLIAltitude:
 					t.PLI.Altitude = int32(g.u)
-				case 4:
+				case takPLISpeed:
 					t.PLI.Speed = uint32(g.u)
-				case 5:
+				case takPLICourse:
 					t.PLI.Course = uint32(g.u)
 				}
 			})
-		case 6:
+		case takPacketChat:
 			t.Chat = &GeoChat{}
 			sub(f.bytes, func(g field) {
 				switch g.num {
-				case 1:
+				case takChatMessage:
 					t.Chat.Message = string(g.bytes)
-				case 2:
+				case takChatTo:
 					t.Chat.To = string(g.bytes)
-				case 3:
+				case takChatToCallsign:
 					t.Chat.ToCallsign = string(g.bytes)
 				}
 			})
-		case 7:
+		case takPacketDetail:
 			t.Detail = append([]byte(nil), f.bytes...)
 		}
 	})
@@ -524,34 +534,34 @@ func ParseTAK(b []byte) (*TAKPacket, error) {
 
 func (t *TAKPacket) Marshal() []byte {
 	var b []byte
-	b = putBool(b, 1, t.Compressed)
+	b = putBool(b, takPacketCompressed, t.Compressed)
 	var contact []byte
-	contact = putString(contact, 1, t.Callsign)
-	contact = putString(contact, 2, t.DeviceCallsign)
-	b = putBytes(b, 2, contact)
+	contact = putString(contact, takContactCallsign, t.Callsign)
+	contact = putString(contact, takContactDeviceCallsign, t.DeviceCallsign)
+	b = putBytes(b, takPacketContact, contact)
 	var group []byte
-	group = putVarint(group, 1, uint64(t.Role))
-	group = putVarint(group, 2, uint64(t.Team))
-	b = putBytes(b, 3, group)
+	group = putVarint(group, takGroupRole, uint64(t.Role))
+	group = putVarint(group, takGroupTeam, uint64(t.Team))
+	b = putBytes(b, takPacketGroup, group)
 	if t.Battery > 0 {
-		b = putBytes(b, 4, putVarint(nil, 1, uint64(t.Battery)))
+		b = putBytes(b, takPacketStatus, putVarint(nil, takStatusBattery, uint64(t.Battery)))
 	}
 	if t.PLI != nil {
 		var p []byte
-		p = putFixed32Always(p, 1, uint32(t.PLI.LatI))
-		p = putFixed32Always(p, 2, uint32(t.PLI.LonI))
-		p = putInt32(p, 3, t.PLI.Altitude)
-		p = putVarint(p, 4, uint64(t.PLI.Speed))
-		p = putVarint(p, 5, uint64(t.PLI.Course))
-		b = putBytes(b, 5, p)
+		p = putFixed32Always(p, takPLILatitude, uint32(t.PLI.LatI))
+		p = putFixed32Always(p, takPLILongitude, uint32(t.PLI.LonI))
+		p = putInt32(p, takPLIAltitude, t.PLI.Altitude)
+		p = putVarint(p, takPLISpeed, uint64(t.PLI.Speed))
+		p = putVarint(p, takPLICourse, uint64(t.PLI.Course))
+		b = putBytes(b, takPacketPLI, p)
 	} else if t.Chat != nil {
 		var c []byte
-		c = putString(c, 1, t.Chat.Message)
-		c = putString(c, 2, t.Chat.To)
-		c = putString(c, 3, t.Chat.ToCallsign)
-		b = putBytes(b, 6, c)
+		c = putString(c, takChatMessage, t.Chat.Message)
+		c = putString(c, takChatTo, t.Chat.To)
+		c = putString(c, takChatToCallsign, t.Chat.ToCallsign)
+		b = putBytes(b, takPacketChat, c)
 	} else if len(t.Detail) > 0 {
-		b = putBytes(b, 7, t.Detail)
+		b = putBytes(b, takPacketDetail, t.Detail)
 	}
 	return b
 }

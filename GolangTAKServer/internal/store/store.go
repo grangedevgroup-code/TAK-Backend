@@ -14,9 +14,16 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 var ErrNotFound = errors.New("store: not found")
+
+// writeFailed hears about every change that could not be written to disk.
+var writeFailed atomic.Pointer[func(path, key string, err error)]
+
+// OnWriteError sets the function told about changes that stay in memory because the disk write failed.
+func OnWriteError(fn func(path, key string, err error)) { writeFailed.Store(&fn) }
 
 type record struct {
 	K string          `json:"k"`
@@ -161,6 +168,16 @@ func (c *Collection[T]) load() error {
 }
 
 func (c *Collection[T]) appendLocked(rec record) error {
+	err := c.writeRecordLocked(rec)
+	if err != nil {
+		if fn := writeFailed.Load(); fn != nil {
+			(*fn)(c.path, rec.K, err)
+		}
+	}
+	return err
+}
+
+func (c *Collection[T]) writeRecordLocked(rec record) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err

@@ -35,7 +35,7 @@ func echoServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func TestEcho(t *testing.T) {
+func TestEchoRoundTripWithCotSubprotocol(t *testing.T) {
 	srv := echoServer(t)
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
 	c, _, err := Dial(context.Background(), url+"/path?x=1", &DialOptions{Subprotocols: []string{"other", "cot"}})

@@ -84,32 +84,81 @@ func TestTelegramBridge(t *testing.T) {
 	ts := httptest.NewServer(fake.handler(t))
 	defer ts.Close()
 	s := newTestServer(t, func(c *Config) {
-		c.Telegram = TelegramConfig{Enabled: true, Token: "TEST-TOKEN", ChatID: "-1001", Chat: true, Alerts: true, Locations: true, APIURL: ts.URL}
+		c.Telegram = TelegramConfig{
+			Enabled:   true,
+			Token:     "TEST-TOKEN",
+			ChatID:    "-1001",
+			Chat:      true,
+			Alerts:    true,
+			Locations: true,
+			APIURL:    ts.URL,
+		}
 	})
 	tak := dialTCP(t, s)
 	tak.send(saXML("ANDROID-tg", "WOLF", 38.9, -77.0))
 
 	from := map[string]any{"id": 42, "first_name": "Dana", "last_name": "Ruiz"}
-	fake.queue(map[string]any{"message_id": 1, "from": from, "chat": map[string]any{"id": -1001}, "text": "Road blocked at the bridge"}, false)
-	tak.expect(func(e *cot.Event) bool { return e.IsChat() && e.Remarks() == "Road blocked at the bridge" }, "chat from Telegram")
+	fake.queue(
+		map[string]any{
+			"message_id": 1,
+			"from":       from,
+			"chat":       map[string]any{"id": -1001},
+			"text":       "Road blocked at the bridge",
+		},
+		false,
+	)
+	tak.expect(
+		func(e *cot.Event) bool { return e.IsChat() && e.Remarks() == "Road blocked at the bridge" },
+		"chat from Telegram",
+	)
 
-	fake.queue(map[string]any{"message_id": 2, "from": from, "chat": map[string]any{"id": -1001}, "location": map[string]any{"latitude": 38.95, "longitude": -77.05, "live_period": 900}}, false)
+	fake.queue(
+		map[string]any{
+			"message_id": 2,
+			"from":       from,
+			"chat":       map[string]any{"id": -1001},
+			"location":   map[string]any{"latitude": 38.95, "longitude": -77.05, "live_period": 900},
+		},
+		false,
+	)
 	loc := tak.expect(uidIs("telegram-42"), "position from Telegram")
 	if loc.Callsign() != "Dana Ruiz" || loc.Point.Lat != 38.95 {
 		t.Fatalf("position: %s", loc)
 	}
-	fake.queue(map[string]any{"message_id": 3, "from": map[string]any{"id": 7, "first_name": "Eve"}, "chat": map[string]any{"id": -999}, "text": "spoofed"}, false)
-	tak.expectNone(func(e *cot.Event) bool { return e.IsChat() && e.Remarks() == "spoofed" }, "message from another chat", time.Second)
+	fake.queue(
+		map[string]any{
+			"message_id": 3,
+			"from":       map[string]any{"id": 7, "first_name": "Eve"},
+			"chat":       map[string]any{"id": -999},
+			"text":       "spoofed",
+		},
+		false,
+	)
+	tak.expectNone(
+		func(e *cot.Event) bool { return e.IsChat() && e.Remarks() == "spoofed" },
+		"message from another chat",
+		time.Second,
+	)
 
 	tak.send(cot.Chat("ANDROID-tg", "WOLF", "All Chat Rooms", "All Chat Rooms", "Copy, rerouting", nil).String())
-	waitFor(t, "chat sent to Telegram", 5*time.Second, func() bool { return strings.Contains(fake.sentText(), "WOLF: Copy, rerouting") })
+	waitFor(
+		t,
+		"chat sent to Telegram",
+		5*time.Second,
+		func() bool { return strings.Contains(fake.sentText(), "WOLF: Copy, rerouting") },
+	)
 
 	em := cot.New("ANDROID-tg-9-1-1", "b-a-o-tbl", "h-e", time.Minute)
 	em.Point = cot.Point{Lat: 38.9, Lon: -77.0, Hae: 0, Ce: 5, Le: 5}
 	em.Detail.AddNew("contact", "callsign", "WOLF-Alert")
 	em.Detail.AddNew("emergency", "type", "911 Alert").Text = "WOLF"
 	tak.send(em.String())
-	waitFor(t, "alert sent to Telegram", 5*time.Second, func() bool { return strings.Contains(fake.sentText(), "911 Alert: WOLF-Alert") })
+	waitFor(
+		t,
+		"alert sent to Telegram",
+		5*time.Second,
+		func() bool { return strings.Contains(fake.sentText(), "911 Alert: WOLF-Alert") },
+	)
 	if strings.Contains(fake.sentText(), "Road blocked") {
 		t.Fatal("a Telegram message was echoed back to Telegram")
 	}

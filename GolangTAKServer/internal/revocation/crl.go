@@ -56,8 +56,16 @@ func ParseCRL(der []byte) (*CRL, error) {
 	if tbs.Version > 1 {
 		return nil, errors.New("unsupported certificate revocation list version")
 	}
-	l := &CRL{RawIssuer: tbs.Issuer.FullBytes, ThisUpdate: tbs.ThisUpdate, NextUpdate: tbs.NextUpdate, Version: tbs.Version + 1, revoked: map[string]bool{},
-		tbs: cl.TBS.FullBytes, sigAlg: signatureAlgorithm(cl.SignatureAlgorithm), sig: cl.Signature.RightAlign()}
+	l := &CRL{
+		RawIssuer:  tbs.Issuer.FullBytes,
+		ThisUpdate: tbs.ThisUpdate,
+		NextUpdate: tbs.NextUpdate,
+		Version:    tbs.Version + 1,
+		revoked:    map[string]bool{},
+		tbs:        cl.TBS.FullBytes,
+		sigAlg:     signatureAlgorithm(cl.SignatureAlgorithm),
+		sig:        cl.Signature.RightAlign(),
+	}
 	var name pkix.RDNSequence
 	if _, err := asn1.Unmarshal(tbs.Issuer.FullBytes, &name); err == nil {
 		var n pkix.Name

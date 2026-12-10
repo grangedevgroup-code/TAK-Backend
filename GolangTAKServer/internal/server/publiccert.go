@@ -30,7 +30,8 @@ func (s *Server) publicNames() []string {
 	var out []string
 	for _, n := range append([]string{cfg.Address, cfg.ACMEDomain}, cfg.ExtraNames...) {
 		n = strings.ToLower(strings.TrimSpace(strings.Trim(n, "[]")))
-		if n == "" || net.ParseIP(n) != nil || !strings.Contains(n, ".") || strings.HasSuffix(n, ".local") || slices.Contains(out, n) {
+		if n == "" || net.ParseIP(n) != nil || !strings.Contains(n, ".") || strings.HasSuffix(n, ".local") ||
+			slices.Contains(out, n) {
 			continue
 		}
 		out = append(out, n)
@@ -71,7 +72,14 @@ func (s *Server) publicCertCandidates() [][3]string {
 		out = append(out, [3]string{cfg.PublicCertFile, cfg.PublicKeyFile, "configured certificate"})
 	}
 	for _, n := range s.publicNames() {
-		out = append(out, [3]string{filepath.Join("/etc/letsencrypt/live", n, "fullchain.pem"), filepath.Join("/etc/letsencrypt/live", n, "privkey.pem"), "certbot"})
+		out = append(
+			out,
+			[3]string{
+				filepath.Join("/etc/letsencrypt/live", n, "fullchain.pem"),
+				filepath.Join("/etc/letsencrypt/live", n, "privkey.pem"),
+				"certbot",
+			},
+		)
 		for _, root := range caddyStores() {
 			dirs, _ := filepath.Glob(filepath.Join(root, "certificates", "*", n))
 			for _, d := range dirs {
@@ -96,7 +104,8 @@ func trustedLeaf(c *tls.Certificate) (*x509.Certificate, bool) {
 			inter.AddCert(ic)
 		}
 	}
-	if _, err := leaf.Verify(x509.VerifyOptions{Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err != nil {
+	opts := x509.VerifyOptions{Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	if _, err := leaf.Verify(opts); err != nil {
 		return nil, false
 	}
 	return leaf, true
@@ -147,7 +156,15 @@ func (s *Server) refreshPublicCert(force bool) *publicCert {
 		return nil
 	}
 	if prev == nil || prev.source != next.source || !prev.cert.Leaf.NotAfter.Equal(next.cert.Leaf.NotAfter) {
-		s.log.Info("using a publicly trusted certificate for the dashboard and enrollment port", "source", next.source, "names", strings.Join(next.cert.Leaf.DNSNames, ","), "expires", next.cert.Leaf.NotAfter.Format(time.DateOnly))
+		s.log.Info(
+			"using a publicly trusted certificate for the dashboard and enrollment port",
+			"source",
+			next.source,
+			"names",
+			strings.Join(next.cert.Leaf.DNSNames, ","),
+			"expires",
+			next.cert.Leaf.NotAfter.Format(time.DateOnly),
+		)
 	}
 	st.current.Store(next)
 	return next

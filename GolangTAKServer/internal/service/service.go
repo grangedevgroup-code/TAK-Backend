@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const statusPollInterval = 300 * time.Millisecond
+
 const (
 	StatusRunning      = "running"
 	StatusStopped      = "stopped"
@@ -39,7 +41,7 @@ func WaitFor(c Config, want string, timeout time.Duration) bool {
 		if st, _ := Status(c); st == want {
 			return true
 		}
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(statusPollInterval)
 	}
 	return false
 }

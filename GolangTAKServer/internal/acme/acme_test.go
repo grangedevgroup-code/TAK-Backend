@@ -69,7 +69,8 @@ func (f *fakeCA) verify(r *http.Request) (map[string]any, []byte, string) {
 	}
 	sig := decodeB64(jws.Signature)
 	sum := sha256.Sum256([]byte(jws.Protected + "." + jws.Payload))
-	if pub == nil || len(sig) != 64 || !ecdsa.Verify(pub, sum[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+	if pub == nil || len(sig) != 64 ||
+		!ecdsa.Verify(pub, sum[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
 		f.t.Errorf("bad JWS signature")
 		return nil, nil, ""
 	}
@@ -90,9 +91,24 @@ func (f *fakeCA) nonce(w http.ResponseWriter) {
 }
 
 func newFakeCA(t *testing.T) *fakeCA {
-	f := &fakeCA{t: t, nonces: map[string]bool{}, accounts: map[string]*ecdsa.PublicKey{}, thumb: map[string]string{}, token: "tok123", status: "pending"}
+	f := &fakeCA{
+		t:        t,
+		nonces:   map[string]bool{},
+		accounts: map[string]*ecdsa.PublicKey{},
+		thumb:    map[string]string{},
+		token:    "tok123",
+		status:   "pending",
+	}
 	f.key, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Fake ACME CA"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Fake ACME CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
 	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &f.key.PublicKey, f.key)
 	f.cert, _ = x509.ParseCertificate(der)
 	mux := http.NewServeMux()
@@ -100,7 +116,8 @@ func newFakeCA(t *testing.T) *fakeCA {
 	t.Cleanup(f.srv.Close)
 	base := f.srv.URL
 	mux.HandleFunc("/dir", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"newNonce": base + "/nonce", "newAccount": base + "/account", "newOrder": base + "/order"})
+		json.NewEncoder(w).
+			Encode(map[string]string{"newNonce": base + "/nonce", "newAccount": base + "/account", "newOrder": base + "/order"})
 	})
 	mux.HandleFunc("/nonce", func(w http.ResponseWriter, r *http.Request) { f.nonce(w) })
 	mux.HandleFunc("/account", func(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +137,8 @@ func newFakeCA(t *testing.T) *fakeCA {
 		f.nonce(w)
 		w.Header().Set("Location", base+"/order/1")
 		w.WriteHeader(http.StatusCreated)
-		json.NewEncoder(w).Encode(map[string]any{"status": "pending", "authorizations": []string{base + "/authz/1"}, "finalize": base + "/finalize/1"})
+		json.NewEncoder(w).
+			Encode(map[string]any{"status": "pending", "authorizations": []string{base + "/authz/1"}, "finalize": base + "/finalize/1"})
 	})
 	mux.HandleFunc("/authz/1", func(w http.ResponseWriter, r *http.Request) {
 		f.verify(r)
@@ -128,7 +146,8 @@ func newFakeCA(t *testing.T) *fakeCA {
 		f.mu.Lock()
 		st := f.status
 		f.mu.Unlock()
-		json.NewEncoder(w).Encode(map[string]any{"status": st, "identifier": map[string]string{"value": "tak.example.org"}, "challenges": []map[string]string{{"type": "dns-01", "url": base + "/chal/dns", "token": "x"}, {"type": "http-01", "url": base + "/chal/1", "token": f.token, "status": st}}})
+		json.NewEncoder(w).
+			Encode(map[string]any{"status": st, "identifier": map[string]string{"value": "tak.example.org"}, "challenges": []map[string]string{{"type": "dns-01", "url": base + "/chal/dns", "token": "x"}, {"type": "http-01", "url": base + "/chal/1", "token": f.token, "status": st}}})
 	})
 	mux.HandleFunc("/chal/1", func(w http.ResponseWriter, r *http.Request) {
 		f.verify(r)
@@ -152,10 +171,17 @@ func newFakeCA(t *testing.T) *fakeCA {
 		var body struct{ CSR string }
 		json.Unmarshal(payload, &body)
 		csr, err := x509.ParseCertificateRequest(decodeB64(body.CSR))
-		if err != nil || csr.CheckSignature() != nil || len(csr.DNSNames) != 1 || csr.DNSNames[0] != "tak.example.org" {
+		if err != nil || csr.CheckSignature() != nil || len(csr.DNSNames) != 1 ||
+			csr.DNSNames[0] != "tak.example.org" {
 			t.Errorf("bad csr: %v", err)
 		}
-		tmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "tak.example.org"}, DNSNames: csr.DNSNames, NotBefore: time.Now(), NotAfter: time.Now().Add(90 * 24 * time.Hour)}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(2),
+			Subject:      pkix.Name{CommonName: "tak.example.org"},
+			DNSNames:     csr.DNSNames,
+			NotBefore:    time.Now(),
+			NotAfter:     time.Now().Add(90 * 24 * time.Hour),
+		}
 		der, _ := x509.CreateCertificate(rand.Reader, tmpl, f.cert, csr.PublicKey, f.key)
 		f.issued = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 		f.nonce(w)
@@ -164,7 +190,8 @@ func newFakeCA(t *testing.T) *fakeCA {
 	mux.HandleFunc("/order/1", func(w http.ResponseWriter, r *http.Request) {
 		f.verify(r)
 		f.nonce(w)
-		json.NewEncoder(w).Encode(map[string]any{"status": "valid", "certificate": base + "/cert/1", "finalize": base + "/finalize/1"})
+		json.NewEncoder(w).
+			Encode(map[string]any{"status": "valid", "certificate": base + "/cert/1", "finalize": base + "/finalize/1"})
 	})
 	mux.HandleFunc("/cert/1", func(w http.ResponseWriter, r *http.Request) {
 		f.verify(r)
@@ -195,12 +222,17 @@ func TestObtainCertificate(t *testing.T) {
 	certKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	c := &Client{Directory: f.srv.URL + "/dir", Key: acct, Email: "ops@example.org"}
 	cleaned := false
-	pemData, err := c.Obtain(context.Background(), []string{"tak.example.org"}, certKey, func(token, keyAuth string) func() {
-		mu.Lock()
-		answers[token] = keyAuth
-		mu.Unlock()
-		return func() { cleaned = true }
-	})
+	pemData, err := c.Obtain(
+		context.Background(),
+		[]string{"tak.example.org"},
+		certKey,
+		func(token, keyAuth string) func() {
+			mu.Lock()
+			answers[token] = keyAuth
+			mu.Unlock()
+			return func() { cleaned = true }
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

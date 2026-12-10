@@ -23,17 +23,29 @@ type shapeView struct {
 	Route  bool         `json:"route,omitempty"`
 }
 
-func argbColor(v string) string {
+// parseARGB reads a TAK color, an ARGB value written as a signed or unsigned 32-bit decimal number.
+func parseARGB(v string) (uint32, bool) {
 	v = strings.TrimSpace(v)
-	var u uint32
 	if n, err := strconv.ParseInt(v, 10, 32); err == nil {
-		u = uint32(int32(n))
-	} else if n, err := strconv.ParseUint(v, 10, 32); err == nil {
-		u = uint32(n)
-	} else {
+		return uint32(int32(n)), true
+	}
+	if n, err := strconv.ParseUint(v, 10, 32); err == nil {
+		return uint32(n), true
+	}
+	return 0, false
+}
+
+// maxChannel is the largest value of one 8-bit color channel.
+const maxChannel = 255
+
+const maxShapePoints = 2000
+
+func argbColor(v string) string {
+	u, ok := parseARGB(v)
+	if !ok {
 		return ""
 	}
-	a := float64(u>>24) / 255
+	a := float64(u>>24) / maxChannel
 	return fmt.Sprintf("rgba(%d,%d,%d,%.2f)", (u>>16)&0xff, (u>>8)&0xff, u&0xff, a)
 }
 
@@ -44,7 +56,7 @@ func parsePoint(s string) ([2]float64, bool) {
 	}
 	lat, err1 := strconv.ParseFloat(strings.TrimSpace(f[0]), 64)
 	lon, err2 := strconv.ParseFloat(strings.TrimSpace(f[1]), 64)
-	if err1 != nil || err2 != nil || math.Abs(lat) > 90 || math.Abs(lon) > 180 {
+	if err1 != nil || err2 != nil || !onGlobe(lat, lon) {
 		return [2]float64{}, false
 	}
 	return [2]float64{lat, lon}, true
@@ -64,26 +76,26 @@ func shapeOf(e *cot.Event) *shapeView {
 		return nil
 	}
 	t := e.Type
-	sv := &shapeView{}
+	view := &shapeView{}
 	if n := e.D("strokeColor"); n != nil {
-		sv.Stroke = argbColor(n.Attr("value"))
+		view.Stroke = argbColor(n.Attr("value"))
 	}
 	if n := e.D("fillColor"); n != nil {
-		sv.Fill = argbColor(n.Attr("value"))
+		view.Fill = argbColor(n.Attr("value"))
 	}
 	if w, ok := numAttr(e, "strokeWeight", "value"); ok {
-		sv.Width = w
+		view.Width = w
 	}
 	for _, l := range e.Detail.All("link") {
 		if p, ok := parsePoint(l.Attr("point")); ok {
-			sv.Points = append(sv.Points, p)
+			view.Points = append(view.Points, p)
 		}
 	}
 	switch {
 	case strings.HasPrefix(t, "b-m-r"):
-		sv.Route = true
-		if n := e.D("link_attr"); n != nil && sv.Stroke == "" {
-			sv.Stroke = argbColor(n.Attr("color"))
+		view.Route = true
+		if n := e.D("link_attr"); n != nil && view.Stroke == "" {
+			view.Stroke = argbColor(n.Attr("color"))
 		}
 	case strings.HasPrefix(t, "u-rb-a"):
 		rng, ok1 := numAttr(e, "range", "value")
@@ -92,7 +104,7 @@ func shapeOf(e *cot.Event) *shapeView {
 			return nil
 		}
 		lat, lon := destination(e.Point.Lat, e.Point.Lon, rng, brg)
-		sv.Points = [][2]float64{{e.Point.Lat, e.Point.Lon}, {lat, lon}}
+		view.Points = [][2]float64{{e.Point.Lat, e.Point.Lon}, {lat, lon}}
 	case strings.HasPrefix(t, "u-d-c") || strings.HasPrefix(t, "u-r-b-c"):
 		el := e.D("shape", "ellipse")
 		if el == nil {
@@ -102,33 +114,33 @@ func shapeOf(e *cot.Event) *shapeView {
 		if err != nil || major <= 0 {
 			return nil
 		}
-		sv.Radius = major
-		sv.Minor, _ = strconv.ParseFloat(el.Attr("minor"), 64)
-		sv.Angle, _ = strconv.ParseFloat(el.Attr("angle"), 64)
-		sv.Points = nil
-		sv.Closed = true
-		if ls := e.D("shape", "link", "Style", "LineStyle", "color"); ls != nil && sv.Stroke == "" {
-			sv.Stroke = kmlColor(ls.Text)
+		view.Radius = major
+		view.Minor, _ = strconv.ParseFloat(el.Attr("minor"), 64)
+		view.Angle, _ = strconv.ParseFloat(el.Attr("angle"), 64)
+		view.Points = nil
+		view.Closed = true
+		if ls := e.D("shape", "link", "Style", "LineStyle", "color"); ls != nil && view.Stroke == "" {
+			view.Stroke = kmlColor(ls.Text)
 		}
 	case strings.HasPrefix(t, "u-d-r"):
-		sv.Closed = true
+		view.Closed = true
 	case strings.HasPrefix(t, "u-d-"):
-		if sv.Fill != "" || (len(sv.Points) > 2 && sv.Points[0] == sv.Points[len(sv.Points)-1]) {
-			sv.Closed = true
+		if view.Fill != "" || (len(view.Points) > 2 && view.Points[0] == view.Points[len(view.Points)-1]) {
+			view.Closed = true
 		}
 		if c := e.D("shape", "polyline"); c != nil && c.Attr("closed") == "true" {
-			sv.Closed = true
+			view.Closed = true
 		}
 	default:
 		return nil
 	}
-	if sv.Radius == 0 && len(sv.Points) < 2 {
+	if view.Radius == 0 && len(view.Points) < 2 {
 		return nil
 	}
-	if len(sv.Points) > 2000 {
-		sv.Points = sv.Points[:2000]
+	if len(view.Points) > maxShapePoints {
+		view.Points = view.Points[:maxShapePoints]
 	}
-	return sv
+	return view
 }
 
 func kmlColor(v string) string {
@@ -140,7 +152,7 @@ func kmlColor(v string) string {
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("rgba(%d,%d,%d,%.2f)", n&0xff, (n>>8)&0xff, (n>>16)&0xff, float64(n>>24)/255)
+	return fmt.Sprintf("rgba(%d,%d,%d,%.2f)", n&0xff, (n>>8)&0xff, (n>>16)&0xff, float64(n>>24)/maxChannel)
 }
 
 func medevacOf(e *cot.Event) map[string]string {

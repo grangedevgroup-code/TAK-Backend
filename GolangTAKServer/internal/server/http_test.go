@@ -67,7 +67,13 @@ func newCSR(t *testing.T, cn string) (*rsa.PrivateKey, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: cn, Organization: []string{"TAK"}, OrganizationalUnit: []string{"TAK"}}}, key)
+	der, err := x509.CreateCertificateRequest(
+		rand.Reader,
+		&x509.CertificateRequest{
+			Subject: pkix.Name{CommonName: cn, Organization: []string{"TAK"}, OrganizationalUnit: []string{"TAK"}},
+		},
+		key,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,17 +94,38 @@ func TestEnrollmentAndCertificateLogin(t *testing.T) {
 	}
 
 	key, csr := newCSR(t, "alice")
-	st, _ = doReq(t, c, "POST", enroll+"/Marti/api/tls/signClient/v2?clientUid=ANDROID-alice&version=3", strings.NewReader(csr), map[string]string{"basic": "alice:wrong-password", "Accept": "application/json"})
+	st, _ = doReq(
+		t,
+		c,
+		"POST",
+		enroll+"/Marti/api/tls/signClient/v2?clientUid=ANDROID-alice&version=3",
+		strings.NewReader(csr),
+		map[string]string{"basic": "alice:wrong-password", "Accept": "application/json"},
+	)
 	if st != http.StatusUnauthorized {
 		t.Fatalf("wrong password accepted: %d", st)
 	}
 	_, otherCSR := newCSR(t, "mallory")
-	st, _ = doReq(t, c, "POST", enroll+"/Marti/api/tls/signClient/v2", strings.NewReader(otherCSR), map[string]string{"basic": "alice:correct-horse"})
+	st, _ = doReq(
+		t,
+		c,
+		"POST",
+		enroll+"/Marti/api/tls/signClient/v2",
+		strings.NewReader(otherCSR),
+		map[string]string{"basic": "alice:correct-horse"},
+	)
 	if st != http.StatusBadRequest {
 		t.Fatalf("certificate request for another name accepted: %d", st)
 	}
 
-	st, body = doReq(t, c, "POST", enroll+"/Marti/api/tls/signClient/v2?clientUid=ANDROID-alice&version=3", strings.NewReader(csr), map[string]string{"basic": "alice:correct-horse", "Accept": "application/json"})
+	st, body = doReq(
+		t,
+		c,
+		"POST",
+		enroll+"/Marti/api/tls/signClient/v2?clientUid=ANDROID-alice&version=3",
+		strings.NewReader(csr),
+		map[string]string{"basic": "alice:correct-horse", "Accept": "application/json"},
+	)
 	if st != 200 {
 		t.Fatalf("signClient v2: %d %s", st, body)
 	}
@@ -128,11 +155,25 @@ func TestEnrollmentAndCertificateLogin(t *testing.T) {
 		t.Fatal("ca0 is not the server CA")
 	}
 
-	st, body = doReq(t, c, "POST", enroll+"/Marti/api/tls/signClient/v2", strings.NewReader(csr), map[string]string{"basic": "alice:correct-horse", "Accept": "application/xml"})
+	st, body = doReq(
+		t,
+		c,
+		"POST",
+		enroll+"/Marti/api/tls/signClient/v2",
+		strings.NewReader(csr),
+		map[string]string{"basic": "alice:correct-horse", "Accept": "application/xml"},
+	)
 	if st != 200 || !strings.Contains(string(body), "<signedCert>") {
 		t.Fatalf("xml enrollment: %d %s", st, body)
 	}
-	st, body = doReq(t, c, "POST", enroll+"/Marti/api/tls/signClient", strings.NewReader(csr), map[string]string{"basic": "alice:correct-horse"})
+	st, body = doReq(
+		t,
+		c,
+		"POST",
+		enroll+"/Marti/api/tls/signClient",
+		strings.NewReader(csr),
+		map[string]string{"basic": "alice:correct-horse"},
+	)
 	if st != 200 {
 		t.Fatalf("signClient v1: %d", st)
 	}
@@ -154,7 +195,14 @@ func TestEnrollmentAndCertificateLogin(t *testing.T) {
 	cl.expect(func(e *cot.Event) bool { return e.Type == "t-x-c-t-r" }, "pong over enrolled certificate")
 
 	hc := httpsClient(s, &tc)
-	st, body = doReq(t, hc, "GET", "https://127.0.0.1:"+strconv.Itoa(s.Config().Ports.HTTPS)+"/Marti/api/util/user/roles", nil, nil)
+	st, body = doReq(
+		t,
+		hc,
+		"GET",
+		"https://127.0.0.1:"+strconv.Itoa(s.Config().Ports.HTTPS)+"/Marti/api/util/user/roles",
+		nil,
+		nil,
+	)
 	if st != 200 {
 		t.Fatalf("certificate sign-in on HTTPS: %d %s", st, body)
 	}
@@ -273,7 +321,8 @@ func TestConnectionPackages(t *testing.T) {
 	if !strings.HasPrefix(s.ITAKString("10.1.2.3", false), "Pkg  Test,10.1.2.3,") {
 		t.Fatalf("iTAK string %q", s.ITAKString("10.1.2.3", false))
 	}
-	if u := s.ATAKEnrollURI("10.1.2.3", "bob", "tok"); !strings.HasPrefix(u, "tak://com.atakmap.app/enroll?") || !strings.Contains(u, "username=bob") {
+	if u := s.ATAKEnrollURI("10.1.2.3", "bob", "tok"); !strings.HasPrefix(u, "tak://com.atakmap.app/enroll?") ||
+		!strings.Contains(u, "username=bob") {
 		t.Fatalf("enroll uri %q", u)
 	}
 }
@@ -295,7 +344,14 @@ func uploadPackage(t *testing.T, s *Server, name string, content []byte, creator
 	fw, _ := mw.CreateFormFile("assetfile", name)
 	fw.Write(content)
 	mw.Close()
-	st, body := doReq(t, http.DefaultClient, "POST", plainURL(s, "/Marti/sync/missionupload?hash="+hash+"&filename="+name+"&creatorUid="+creator), &buf, map[string]string{"Content-Type": mw.FormDataContentType()})
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		plainURL(s, "/Marti/sync/missionupload?hash="+hash+"&filename="+name+"&creatorUid="+creator),
+		&buf,
+		map[string]string{"Content-Type": mw.FormDataContentType()},
+	)
 	if st != 200 || !strings.Contains(string(body), "/Marti/sync/content?hash=") {
 		t.Fatalf("upload: %d %s", st, body)
 	}
@@ -322,12 +378,35 @@ func TestDataPackageFlow(t *testing.T) {
 	if st != 200 || !strings.Contains(string(body), hash) || !strings.Contains(string(body), "orders.zip") {
 		t.Fatalf("search: %d %s", st, body)
 	}
-	st, _ = doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/sync/content?hash="+strings.Repeat("0", 64)), nil, nil)
+	st, _ = doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		plainURL(s, "/Marti/sync/content?hash="+strings.Repeat("0", 64)),
+		nil,
+		nil,
+	)
 	if st != http.StatusNotFound {
 		t.Fatalf("missing content returned %d", st)
 	}
 	share := cot.New(cot.NewUID(), "b-f-t-r", "h-e", time.Minute)
-	share.Detail.AddNew("fileshare", "filename", "orders.zip", "senderUrl", plainURL(s, "/Marti/sync/content?hash="+hash), "sizeInBytes", strconv.Itoa(len(content)), "sha256", hash, "senderUid", "ANDROID-up", "senderCallsign", "UP", "name", "orders")
+	share.Detail.AddNew(
+		"fileshare",
+		"filename",
+		"orders.zip",
+		"senderUrl",
+		plainURL(s, "/Marti/sync/content?hash="+hash),
+		"sizeInBytes",
+		strconv.Itoa(len(content)),
+		"sha256",
+		hash,
+		"senderUid",
+		"ANDROID-up",
+		"senderCallsign",
+		"UP",
+		"name",
+		"orders",
+	)
 	share.SetDests([]cot.Dest{{Callsign: "RECV"}})
 	up := dialTCP(t, s)
 	up.send(saXML("ANDROID-up", "UP", 1, 1))
@@ -345,7 +424,14 @@ func TestMissionLifecycle(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	base := plainURL(s, "/Marti/api/missions/ops")
 
-	st, body := doReq(t, http.DefaultClient, "PUT", base+"?creatorUid=ANDROID-m1&tool=public&description=Operations", nil, nil)
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"PUT",
+		base+"?creatorUid=ANDROID-m1&tool=public&description=Operations",
+		nil,
+		nil,
+	)
 	if st >= 300 {
 		t.Fatalf("create: %d %s", st, body)
 	}
@@ -354,11 +440,21 @@ func TestMissionLifecycle(t *testing.T) {
 		t.Fatalf("subscribe: %d %s", st, body)
 	}
 	hash := uploadPackage(t, s, "plan", []byte("mission file "+time.Now().String()), "ANDROID-m1")
-	st, body = doReq(t, http.DefaultClient, "PUT", base+"/contents?creatorUid=ANDROID-m1", strings.NewReader(`{"hashes":["`+hash+`"]}`), map[string]string{"Content-Type": "application/json"})
+	st, body = doReq(
+		t,
+		http.DefaultClient,
+		"PUT",
+		base+"/contents?creatorUid=ANDROID-m1",
+		strings.NewReader(`{"hashes":["`+hash+`"]}`),
+		map[string]string{"Content-Type": "application/json"},
+	)
 	if st >= 300 {
 		t.Fatalf("add contents: %d %s", st, body)
 	}
-	member.expect(func(e *cot.Event) bool { return strings.HasPrefix(e.Type, "t-x-m-c") }, "mission change notification")
+	member.expect(
+		func(e *cot.Event) bool { return strings.HasPrefix(e.Type, "t-x-m-c") },
+		"mission change notification",
+	)
 
 	marker := cot.New("mission-marker-1", "a-h-G", "h-e", 10*time.Minute)
 	marker.Point = cot.Point{Lat: 10, Lon: 20, Hae: 0, Ce: 1, Le: 1}
@@ -428,12 +524,30 @@ func checkBothWays(t *testing.T, a, b *Server, tag string) {
 func TestPeerLinksBothWays(t *testing.T) {
 	b := newTestServer(t, nil)
 	a := newTestServer(t, nil)
-	addPeer(t, a, PeerConfig{Name: "b-tcp", URL: "tcp://127.0.0.1:" + strconv.Itoa(b.Config().Ports.TCP), Enabled: true, Direction: "both"})
+	addPeer(
+		t,
+		a,
+		PeerConfig{
+			Name:      "b-tcp",
+			URL:       "tcp://127.0.0.1:" + strconv.Itoa(b.Config().Ports.TCP),
+			Enabled:   true,
+			Direction: "both",
+		},
+	)
 	waitPeer(t, a, "b-tcp")
 	checkBothWays(t, a, b, "tcp")
 
 	c := newTestServer(t, nil)
-	addPeer(t, c, PeerConfig{Name: "b-ws", URL: "ws://127.0.0.1:" + strconv.Itoa(b.Config().Ports.WebSocket) + "/", Enabled: true, Direction: "both"})
+	addPeer(
+		t,
+		c,
+		PeerConfig{
+			Name:      "b-ws",
+			URL:       "ws://127.0.0.1:" + strconv.Itoa(b.Config().Ports.WebSocket) + "/",
+			Enabled:   true,
+			Direction: "both",
+		},
+	)
 	waitPeer(t, c, "b-ws")
 	checkBothWays(t, c, b, "ws")
 
@@ -445,7 +559,19 @@ func TestPeerLinksBothWays(t *testing.T) {
 	if err := os.WriteFile(trust, b.pki.CA.CertPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addPeer(t, d, PeerConfig{Name: "b-tls", URL: "tls://127.0.0.1:" + strconv.Itoa(b.Config().Ports.TLS), Enabled: true, Direction: "both", Username: "linkuser", Password: "link-password", TrustFile: trust})
+	addPeer(
+		t,
+		d,
+		PeerConfig{
+			Name:      "b-tls",
+			URL:       "tls://127.0.0.1:" + strconv.Itoa(b.Config().Ports.TLS),
+			Enabled:   true,
+			Direction: "both",
+			Username:  "linkuser",
+			Password:  "link-password",
+			TrustFile: trust,
+		},
+	)
 	waitPeer(t, d, "b-tls")
 	checkBothWays(t, d, b, "tls")
 }
@@ -466,7 +592,17 @@ func TestFederationBothWays(t *testing.T) {
 	if err := os.WriteFile(trust, b.pki.CA.CertPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addPeer(t, a, PeerConfig{Name: "fed-b", URL: "fed://127.0.0.1:" + strconv.Itoa(b.Config().Ports.Federation), Enabled: true, Direction: "both", TrustFile: trust})
+	addPeer(
+		t,
+		a,
+		PeerConfig{
+			Name:      "fed-b",
+			URL:       "fed://127.0.0.1:" + strconv.Itoa(b.Config().Ports.Federation),
+			Enabled:   true,
+			Direction: "both",
+			TrustFile: trust,
+		},
+	)
 	waitPeer(t, a, "fed-b")
 	checkBothWays(t, a, b, "fed")
 }
@@ -498,7 +634,14 @@ func TestHistoryRespectsGroups(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 	get := func(user, pass string) string {
-		_, body := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/cot/history?uid=RED-UNIT&secago=600"), nil, map[string]string{"basic": user + ":" + pass, "X-Requested-With": "test"})
+		_, body := doReq(
+			t,
+			http.DefaultClient,
+			"GET",
+			plainURL(s, "/api/cot/history?uid=RED-UNIT&secago=600"),
+			nil,
+			map[string]string{"basic": user + ":" + pass, "X-Requested-With": "test"},
+		)
 		return string(body)
 	}
 	if !strings.Contains(get("red1", "password-red"), "RED-UNIT") {
@@ -526,11 +669,29 @@ func TestFreeTAKCompatibleAPI(t *testing.T) {
 	if st != 200 {
 		t.Fatalf("alive: %d %s", st, body)
 	}
-	st, _ = doReq(t, http.DefaultClient, "POST", api+"/ManageGeoObject/postGeoObject", strings.NewReader(`{"latitude":38.9,"longitude":-77.0,"attitude":"hostile","geoObject":"Ground","name":"Tango"}`), map[string]string{"Content-Type": "application/json"})
+	st, _ = doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		api+"/ManageGeoObject/postGeoObject",
+		strings.NewReader(
+			`{"latitude":38.9,"longitude":-77.0,"attitude":"hostile","geoObject":"Ground","name":"Tango"}`,
+		),
+		map[string]string{"Content-Type": "application/json"},
+	)
 	if st != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated FTS call returned %d", st)
 	}
-	st, body = doReq(t, http.DefaultClient, "POST", api+"/ManageGeoObject/postGeoObject", strings.NewReader(`{"latitude":38.9,"longitude":-77.0,"attitude":"hostile","geoObject":"Ground","how":"nonCoT","name":"Tango","timeout":600}`), map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + secret})
+	st, body = doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		api+"/ManageGeoObject/postGeoObject",
+		strings.NewReader(
+			`{"latitude":38.9,"longitude":-77.0,"attitude":"hostile","geoObject":"Ground","how":"nonCoT","name":"Tango","timeout":600}`,
+		),
+		map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + secret},
+	)
 	if st != 200 {
 		t.Fatalf("postGeoObject: %d %s", st, body)
 	}
@@ -538,9 +699,19 @@ func TestFreeTAKCompatibleAPI(t *testing.T) {
 	if e.Type != "a-h-G" {
 		t.Fatalf("geo object type %q", e.Type)
 	}
-	st, body = doReq(t, http.DefaultClient, "POST", api+"/ManageChat/postChatToAll", strings.NewReader(`{"message":"hello from the api","sender":"API"}`), map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + secret})
+	st, body = doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		api+"/ManageChat/postChatToAll",
+		strings.NewReader(`{"message":"hello from the api","sender":"API"}`),
+		map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + secret},
+	)
 	if st != 200 {
 		t.Fatalf("chat: %d %s", st, body)
 	}
-	recv.expect(func(e *cot.Event) bool { return e.IsChat() && e.Remarks() == "hello from the api" }, "chat from the API")
+	recv.expect(
+		func(e *cot.Event) bool { return e.IsChat() && e.Remarks() == "hello from the api" },
+		"chat from the API",
+	)
 }

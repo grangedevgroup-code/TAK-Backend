@@ -23,6 +23,11 @@ const (
 	typePingreq     = 12
 	typePingresp    = 13
 	typeDisconnect  = 14
+
+	// Remaining length is sent seven bits per byte, low group first.
+	lengthDigitBase = 128
+
+	maxStringBytes = 65535
 )
 
 var (
@@ -55,7 +60,7 @@ func readPacket(r *bufio.Reader, limit int) (packet, error) {
 		if b&0x80 == 0 {
 			break
 		}
-		mult *= 128
+		mult *= lengthDigitBase
 	}
 	if n > limit {
 		return packet{}, ErrTooLarge
@@ -75,8 +80,8 @@ func encode(kind, flags byte, parts ...[]byte) []byte {
 	out := []byte{kind<<4 | flags}
 	x := n
 	for {
-		b := byte(x % 128)
-		x /= 128
+		b := byte(x % lengthDigitBase)
+		x /= lengthDigitBase
 		if x > 0 {
 			b |= 0x80
 		}
@@ -152,11 +157,11 @@ func publishPacket(topic string, payload []byte, qos byte, id uint16, retain boo
 }
 
 func validTopic(t string) bool {
-	return t != "" && len(t) <= 65535 && !strings.ContainsAny(t, "+#\x00")
+	return t != "" && len(t) <= maxStringBytes && !strings.ContainsAny(t, "+#\x00")
 }
 
 func validFilter(f string) bool {
-	if f == "" || len(f) > 65535 || strings.ContainsRune(f, 0) {
+	if f == "" || len(f) > maxStringBytes || strings.ContainsRune(f, 0) {
 		return false
 	}
 	levels := strings.Split(f, "/")

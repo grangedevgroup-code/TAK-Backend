@@ -18,6 +18,15 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 )
 
+const (
+	telegramCallTimeout = 30 * time.Second
+
+	// Telegram holds a poll open for 25 seconds, so the request itself waits longer.
+	telegramPollSeconds = 25
+	telegramPollTimeout = 50 * time.Second
+	telegramQueue       = 256
+)
+
 const KindTelegram = "telegram"
 
 type TelegramConfig struct {
@@ -118,7 +127,11 @@ func (b *telegramBridge) call(ctx context.Context, method string, in any, out an
 		return fmt.Errorf("telegram %s: HTTP %d", method, resp.StatusCode)
 	}
 	if !env.OK {
-		return fmt.Errorf("telegram %s: %s", method, firstNonEmpty(env.Description, "HTTP "+strconv.Itoa(resp.StatusCode)))
+		return fmt.Errorf(
+			"telegram %s: %s",
+			method,
+			firstNonEmpty(env.Description, "HTTP "+strconv.Itoa(resp.StatusCode)),
+		)
 	}
 	if out != nil {
 		return json.Unmarshal(env.Result, out)
@@ -170,7 +183,7 @@ func (s *Server) startTelegram() {
 
 func (b *telegramBridge) pollLoop() {
 	var me tgUser
-	ctx, cancel := context.WithTimeout(b.s.ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(b.s.ctx, telegramCallTimeout)
 	if err := b.call(ctx, "getMe", map[string]any{}, &me); err != nil {
 		b.setErr(err)
 	} else {
@@ -183,8 +196,17 @@ func (b *telegramBridge) pollLoop() {
 	delay := time.Second
 	for b.s.ctx.Err() == nil {
 		var ups []tgUpdate
-		ctx, cancel := context.WithTimeout(b.s.ctx, 50*time.Second)
-		err := b.call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": 25, "allowed_updates": []string{"message", "edited_message"}}, &ups)
+		ctx, cancel := context.WithTimeout(b.s.ctx, telegramPollTimeout)
+		err := b.call(
+			ctx,
+			"getUpdates",
+			map[string]any{
+				"offset":          offset,
+				"timeout":         telegramPollSeconds,
+				"allowed_updates": []string{"message", "edited_message"},
+			},
+			&ups,
+		)
 		cancel()
 		if err != nil {
 			if b.s.ctx.Err() != nil {
@@ -229,7 +251,7 @@ func (b *telegramBridge) handle(msg *tgMessage) {
 	name := msg.From.name()
 	if msg.Location != nil && b.cfg.Locations {
 		lat, lon := msg.Location.Latitude, msg.Location.Longitude
-		if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		if !onGlobe(lat, lon) {
 			return
 		}
 		stale := 10 * time.Minute
@@ -253,8 +275,8 @@ func (b *telegramBridge) handle(msg *tgMessage) {
 	if text == "" || strings.HasPrefix(text, "/") || !b.cfg.Chat {
 		return
 	}
-	if len(text) > 2000 {
-		text = text[:2000]
+	if len(text) > maxChatChars {
+		text = text[:maxChatChars]
 	}
 	e := cot.Chat(uid, name, "All Chat Rooms", "All Chat Rooms", text, nil)
 	b.publish(e, true)
@@ -277,7 +299,7 @@ func telegramAlertText(e *cot.Event) string {
 
 func (b *telegramBridge) sendLoop() {
 	mask := b.client.InMask()
-	sub := b.s.hub.Subscribe(256, func(m *Message) bool {
+	sub := b.s.hub.Subscribe(telegramQueue, func(m *Message) bool {
 		if m.Source == b.client || (m.Source != nil && m.Source.Kind == KindTelegram) {
 			return false
 		}
@@ -316,8 +338,13 @@ func (b *telegramBridge) sendLoop() {
 				seenAlert[key] = time.Now()
 				text = telegramAlertText(e)
 			}
-			ctx, cancel := context.WithTimeout(b.s.ctx, 30*time.Second)
-			err := b.call(ctx, "sendMessage", map[string]any{"chat_id": b.cfg.ChatID, "text": text, "disable_web_page_preview": true}, nil)
+			ctx, cancel := context.WithTimeout(b.s.ctx, telegramCallTimeout)
+			err := b.call(
+				ctx,
+				"sendMessage",
+				map[string]any{"chat_id": b.cfg.ChatID, "text": text, "disable_web_page_preview": true},
+				nil,
+			)
 			cancel()
 			if err != nil {
 				b.setErr(err)
@@ -342,9 +369,14 @@ func (s *Server) apiTelegram(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusBadRequest, errors.New("save the Telegram settings and restart first"))
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), remoteCallTimeout)
 		defer cancel()
-		err := s.telegram.call(ctx, "sendMessage", map[string]any{"chat_id": cfg.ChatID, "text": "Test message from " + s.Config().Name}, nil)
+		err := s.telegram.call(
+			ctx,
+			"sendMessage",
+			map[string]any{"chat_id": cfg.ChatID, "text": "Test message from " + s.Config().Name},
+			nil,
+		)
 		if err != nil {
 			apiError(w, http.StatusBadGateway, err)
 			return

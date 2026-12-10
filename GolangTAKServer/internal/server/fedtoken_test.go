@@ -28,7 +28,14 @@ func TestFederationTokenManual(t *testing.T) {
 	b, trust := fedTokenServer(t)
 	a := newTestServer(t, nil)
 	h := adminHeaders(t, b)
-	st, body := doReq(t, http.DefaultClient, "POST", plainURL(b, "/Marti/api/generateAndSaveFederationJwtToken"), strings.NewReader(`{"expiration":-1,"attributes":{"name":"partner-a"}}`), h)
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		plainURL(b, "/Marti/api/generateAndSaveFederationJwtToken"),
+		strings.NewReader(`{"expiration":-1,"attributes":{"name":"partner-a"}}`),
+		h,
+	)
 	if st != 200 {
 		t.Fatalf("generate token: %d %s", st, body)
 	}
@@ -36,7 +43,18 @@ func TestFederationTokenManual(t *testing.T) {
 	if !looksLikeJWT(tok) {
 		t.Fatalf("no token in %s", body)
 	}
-	addPeer(t, a, PeerConfig{Name: "tok-b", URL: "fed2://127.0.0.1:" + strconv.Itoa(b.Config().Federation.Token.Port), Enabled: true, Direction: "both", TrustFile: trust, Token: tok})
+	addPeer(
+		t,
+		a,
+		PeerConfig{
+			Name:      "tok-b",
+			URL:       "fed2://127.0.0.1:" + strconv.Itoa(b.Config().Federation.Token.Port),
+			Enabled:   true,
+			Direction: "both",
+			TrustFile: trust,
+			Token:     tok,
+		},
+	)
 	waitPeer(t, a, "tok-b")
 	checkBothWays(t, a, b, "fedtoken")
 	if _, err := b.UpdateConfig(func(c *Config) error { c.Federation.Federates = nil; return nil }); err != nil {
@@ -57,7 +75,18 @@ func TestFederationTokenAutomatic(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	addPeer(t, a, PeerConfig{Name: "auto-b", URL: "fed2://127.0.0.1:" + strconv.Itoa(b.Config().Federation.Token.Port), Enabled: true, Direction: "both", TrustFile: trust, Token: "auto"})
+	addPeer(
+		t,
+		a,
+		PeerConfig{
+			Name:      "auto-b",
+			URL:       "fed2://127.0.0.1:" + strconv.Itoa(b.Config().Federation.Token.Port),
+			Enabled:   true,
+			Direction: "both",
+			TrustFile: trust,
+			Token:     "auto",
+		},
+	)
 	waitPeer(t, a, "auto-b")
 	checkBothWays(t, a, b, "fedauto")
 	waitFor(t, "token federate listed", 5*time.Second, func() bool {

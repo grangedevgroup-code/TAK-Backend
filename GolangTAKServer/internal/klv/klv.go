@@ -9,6 +9,50 @@ import (
 	"time"
 )
 
+// Tags of the MISB ST 0601 UAS Datalink Local Set that this decoder reads.
+const (
+	tagTimestamp             = 2
+	tagMissionID             = 3
+	tagTailNumber            = 4
+	tagPlatformHeading       = 5
+	tagPlatformPitch         = 6
+	tagPlatformRoll          = 7
+	tagPlatformDesignation   = 10
+	tagSensorName            = 11
+	tagSensorLatitude        = 13
+	tagSensorLongitude       = 14
+	tagSensorAltitude        = 15
+	tagHorizontalFOV         = 16
+	tagVerticalFOV           = 17
+	tagSensorRelAzimuth      = 18
+	tagSensorRelElevation    = 19
+	tagSensorRelRoll         = 20
+	tagSlantRange            = 21
+	tagFrameCenterLatitude   = 23
+	tagFrameCenterLongitude  = 24
+	tagFrameCenterElevation  = 25
+	tagGroundSpeed           = 56
+	tagSensorEllipsoidHeight = 75
+	tagFirstCornerOffset     = 26
+	tagFirstCorner           = 82
+	// Corners come as eight values, a latitude and a longitude for each of four corners.
+	cornerValues = 8
+)
+
+// Value ranges the standard maps each integer field onto.
+const (
+	minAltitudeMeters       = -900
+	maxAltitudeMeters       = 19000
+	maxSlantRangeMeters     = 5000000
+	pitchSpanDegrees        = 40
+	rollSpanDegrees         = 100
+	latitudeSpanDegrees     = 180.0
+	longitudeSpanDegrees    = 360.0
+	maxFOVDegrees           = 180
+	fullTurnDegrees         = 360
+	cornerOffsetSpanDegrees = 0.15
+)
+
 var UASKey = []byte{0x06, 0x0e, 0x2b, 0x34, 0x02, 0x0b, 0x01, 0x01, 0x0e, 0x01, 0x03, 0x01, 0x01, 0x00, 0x00, 0x00}
 
 var ErrChecksum = errors.New("klv: checksum mismatch")
@@ -62,7 +106,7 @@ func (u *UAS) Name() string {
 }
 
 func (u *UAS) SensorAzimuth() float64 {
-	return math.Mod(u.Heading+u.SensorRelAzimuth+720, 360)
+	return math.Mod(u.Heading+u.SensorRelAzimuth+2*fullTurnDegrees, fullTurnDegrees)
 }
 
 func ber(b []byte) (int, int, error) {
@@ -160,7 +204,7 @@ func scaleS(v []byte, span float64) (float64, bool) {
 }
 
 func Parse(pkt []byte) (*UAS, error) {
-	if len(pkt) < 17 || !bytes.Equal(pkt[:16], UASKey) {
+	if len(pkt) <= len(UASKey) || !bytes.Equal(pkt[:len(UASKey)], UASKey) {
 		return nil, errors.New("klv: not a UAS datalink local set")
 	}
 	n, l, err := ber(pkt[16:])
@@ -213,104 +257,108 @@ func Parse(pkt []byte) (*UAS, error) {
 }
 
 func (u *UAS) set(tag int, v []byte, corners, offsets *[8]float64, haveCorner, haveOffset *int) {
-	switch tag {
-	case 2:
-		if len(v) == 8 {
-			us := binary.BigEndian.Uint64(v)
-			u.Time = time.UnixMicro(int64(us)).UTC()
+	if tag >= tagFirstCornerOffset && tag < tagFirstCornerOffset+cornerValues {
+		if x, ok := scaleS(v, cornerOffsetSpanDegrees); ok && len(v) == 2 {
+			offsets[tag-tagFirstCornerOffset] = x
+			*haveOffset |= 1 << (tag - tagFirstCornerOffset)
 		}
-	case 3:
-		u.Mission = string(v)
-	case 4:
-		u.TailNumber = string(v)
-	case 5:
-		if len(v) == 2 {
-			u.Heading, u.HasHeading = scaleU(v, 0, 360), true
-		}
-	case 6:
-		u.Pitch, _ = scaleS(v, 40)
-	case 7:
-		u.Roll, _ = scaleS(v, 100)
-	case 10:
-		u.Designation = string(v)
-	case 11:
-		u.SensorName = string(v)
-	case 13:
-		if x, ok := scaleS(v, 180); ok && len(v) == 4 {
-			u.SensorLat = x
-			u.HasSensor = true
-		}
-	case 14:
-		if x, ok := scaleS(v, 360); ok && len(v) == 4 {
-			u.SensorLon = x
-		} else {
-			u.HasSensor = false
-		}
-	case 15:
-		if len(v) == 2 {
-			u.SensorAlt, u.HasAlt = scaleU(v, -900, 19000), true
-		}
-	case 16:
-		if len(v) == 2 {
-			u.HFOV, u.HasFOV = scaleU(v, 0, 180), true
-		}
-	case 17:
-		if len(v) == 2 {
-			u.VFOV = scaleU(v, 0, 180)
-		}
-	case 18:
-		if len(v) == 4 {
-			u.SensorRelAzimuth, u.HasRelAz = scaleU(v, 0, 360), true
-		}
-	case 19:
-		if x, ok := scaleS(v, 360); ok && len(v) == 4 {
-			u.SensorRelElev, u.HasRelElev = x, true
-		}
-	case 20:
-		if len(v) == 4 {
-			u.SensorRelRoll = scaleU(v, 0, 360)
-		}
-	case 21:
-		if len(v) == 4 {
-			u.SlantRange, u.HasSlant = scaleU(v, 0, 5000000), true
-		}
-	case 23:
-		if x, ok := scaleS(v, 180); ok && len(v) == 4 {
-			u.FrameLat = x
-			u.HasFrame = true
-		}
-	case 24:
-		if x, ok := scaleS(v, 360); ok && len(v) == 4 {
-			u.FrameLon = x
-		} else {
-			u.HasFrame = false
-		}
-	case 25:
-		if len(v) == 2 {
-			u.FrameElev, u.HasFrameElevation = scaleU(v, -900, 19000), true
-		}
-	case 26, 27, 28, 29, 30, 31, 32, 33:
-		if x, ok := scaleS(v, 0.15); ok && len(v) == 2 {
-			offsets[tag-26] = x
-			*haveOffset |= 1 << (tag - 26)
-		}
-	case 56:
-		if len(v) == 1 {
-			u.GroundSpeed, u.HasGroundSpeed = float64(v[0]), true
-		}
-	case 75:
-		if len(v) == 2 {
-			u.SensorHAE, u.HasHAE = scaleU(v, -900, 19000), true
-		}
-	case 82, 83, 84, 85, 86, 87, 88, 89:
-		i := tag - 82
-		span := 180.0
+		return
+	}
+	if tag >= tagFirstCorner && tag < tagFirstCorner+cornerValues {
+		i := tag - tagFirstCorner
+		span := latitudeSpanDegrees
 		if i%2 == 1 {
-			span = 360
+			span = longitudeSpanDegrees
 		}
 		if x, ok := scaleS(v, span); ok && len(v) == 4 {
 			corners[i] = x
 			*haveCorner |= 1 << i
+		}
+		return
+	}
+	switch tag {
+	case tagTimestamp:
+		if len(v) == 8 {
+			us := binary.BigEndian.Uint64(v)
+			u.Time = time.UnixMicro(int64(us)).UTC()
+		}
+	case tagMissionID:
+		u.Mission = string(v)
+	case tagTailNumber:
+		u.TailNumber = string(v)
+	case tagPlatformHeading:
+		if len(v) == 2 {
+			u.Heading, u.HasHeading = scaleU(v, 0, fullTurnDegrees), true
+		}
+	case tagPlatformPitch:
+		u.Pitch, _ = scaleS(v, pitchSpanDegrees)
+	case tagPlatformRoll:
+		u.Roll, _ = scaleS(v, rollSpanDegrees)
+	case tagPlatformDesignation:
+		u.Designation = string(v)
+	case tagSensorName:
+		u.SensorName = string(v)
+	case tagSensorLatitude:
+		if x, ok := scaleS(v, latitudeSpanDegrees); ok && len(v) == 4 {
+			u.SensorLat = x
+			u.HasSensor = true
+		}
+	case tagSensorLongitude:
+		if x, ok := scaleS(v, longitudeSpanDegrees); ok && len(v) == 4 {
+			u.SensorLon = x
+		} else {
+			u.HasSensor = false
+		}
+	case tagSensorAltitude:
+		if len(v) == 2 {
+			u.SensorAlt, u.HasAlt = scaleU(v, minAltitudeMeters, maxAltitudeMeters), true
+		}
+	case tagHorizontalFOV:
+		if len(v) == 2 {
+			u.HFOV, u.HasFOV = scaleU(v, 0, maxFOVDegrees), true
+		}
+	case tagVerticalFOV:
+		if len(v) == 2 {
+			u.VFOV = scaleU(v, 0, maxFOVDegrees)
+		}
+	case tagSensorRelAzimuth:
+		if len(v) == 4 {
+			u.SensorRelAzimuth, u.HasRelAz = scaleU(v, 0, fullTurnDegrees), true
+		}
+	case tagSensorRelElevation:
+		if x, ok := scaleS(v, longitudeSpanDegrees); ok && len(v) == 4 {
+			u.SensorRelElev, u.HasRelElev = x, true
+		}
+	case tagSensorRelRoll:
+		if len(v) == 4 {
+			u.SensorRelRoll = scaleU(v, 0, fullTurnDegrees)
+		}
+	case tagSlantRange:
+		if len(v) == 4 {
+			u.SlantRange, u.HasSlant = scaleU(v, 0, maxSlantRangeMeters), true
+		}
+	case tagFrameCenterLatitude:
+		if x, ok := scaleS(v, latitudeSpanDegrees); ok && len(v) == 4 {
+			u.FrameLat = x
+			u.HasFrame = true
+		}
+	case tagFrameCenterLongitude:
+		if x, ok := scaleS(v, longitudeSpanDegrees); ok && len(v) == 4 {
+			u.FrameLon = x
+		} else {
+			u.HasFrame = false
+		}
+	case tagFrameCenterElevation:
+		if len(v) == 2 {
+			u.FrameElev, u.HasFrameElevation = scaleU(v, minAltitudeMeters, maxAltitudeMeters), true
+		}
+	case tagGroundSpeed:
+		if len(v) == 1 {
+			u.GroundSpeed, u.HasGroundSpeed = float64(v[0]), true
+		}
+	case tagSensorEllipsoidHeight:
+		if len(v) == 2 {
+			u.SensorHAE, u.HasHAE = scaleU(v, minAltitudeMeters, maxAltitudeMeters), true
 		}
 	}
 }

@@ -92,7 +92,12 @@ func TestTAKCertificateAPIRevokeClosesLiveConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &tls.Config{RootCAs: s.pki.ClientPool(), ServerName: "127.0.0.1", Certificates: []tls.Certificate{pair}}
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", "127.0.0.1:"+strconv.Itoa(s.Config().Ports.TLS), cfg)
+	conn, err := tls.DialWithDialer(
+		&net.Dialer{Timeout: 5 * time.Second},
+		"tcp",
+		"127.0.0.1:"+strconv.Itoa(s.Config().Ports.TLS),
+		cfg,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

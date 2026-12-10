@@ -2,7 +2,6 @@ package server
 
 import (
 	"crypto/sha256"
-	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -11,6 +10,14 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
+)
+
+const (
+	maxDedupeEntries = 20000
+	dedupeWindow     = 30 * time.Second
+
+	// Largest CoT payload sent in one UDP datagram.
+	maxUDPPayload = 65000
 )
 
 func decodeDatagram(b []byte) []*cot.Event {
@@ -43,7 +50,17 @@ type dedupe struct {
 func newDedupe() *dedupe { return &dedupe{seen: map[[16]byte]time.Time{}} }
 
 func fingerprint(e *cot.Event) [16]byte {
-	h := sha256.Sum256([]byte(e.UID + "|" + e.Type + "|" + cot.FormatTime(e.Time) + "|" + cot.FormatFloat(e.Point.Lat) + "|" + cot.FormatFloat(e.Point.Lon)))
+	h := sha256.Sum256(
+		[]byte(
+			e.UID + "|" + e.Type + "|" + cot.FormatTime(
+				e.Time,
+			) + "|" + cot.FormatFloat(
+				e.Point.Lat,
+			) + "|" + cot.FormatFloat(
+				e.Point.Lon,
+			),
+		),
+	)
 	var k [16]byte
 	copy(k[:], h[:16])
 	return k
@@ -52,8 +69,8 @@ func fingerprint(e *cot.Event) [16]byte {
 func (d *dedupe) mark(e *cot.Event) {
 	d.mu.Lock()
 	d.seen[fingerprint(e)] = time.Now()
-	if len(d.seen) > 20000 {
-		cut := time.Now().Add(-30 * time.Second)
+	if len(d.seen) > maxDedupeEntries {
+		cut := time.Now().Add(-dedupeWindow)
 		for k, t := range d.seen {
 			if t.Before(cut) {
 				delete(d.seen, k)
@@ -67,7 +84,30 @@ func (d *dedupe) recent(e *cot.Event) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	t, ok := d.seen[fingerprint(e)]
-	return ok && time.Since(t) < 30*time.Second
+	return ok && time.Since(t) < dedupeWindow
+}
+
+// meshSend writes one message to every mesh group that carries its kind of traffic.
+func meshSend(c *Client, groups []*meshGroup, seen *dedupe, m *Message, protobuf bool) {
+	e := m.Event
+	if e.IsControl() && !e.IsDelete() {
+		return
+	}
+	payload := m.XML()
+	if protobuf {
+		payload = takproto.MeshFrame(m.Proto())
+	}
+	if len(payload) > maxUDPPayload {
+		return
+	}
+	seen.mark(e)
+	for _, mg := range groups {
+		if mg.out == nil || mg.chat != e.IsChat() {
+			continue
+		}
+		mg.out.Write(payload)
+		c.Sent()
+	}
 }
 
 func (s *Server) relayClient(kind, name, remote string, groups []string) *Client {
@@ -102,11 +142,11 @@ func (s *Server) startUDP() error {
 	go func() {
 		defer s.wg.Done()
 		defer s.hub.Remove(c)
-		buf := make([]byte, 65536)
+		buf := make([]byte, maxUDPBytes)
 		for {
 			n, from, err := pc.ReadFrom(buf)
 			if err != nil {
-				if errors.Is(err, net.ErrClosed) || s.ctx.Err() != nil {
+				if s.stopping(err) {
 					return
 				}
 				continue
@@ -170,7 +210,7 @@ func (s *Server) startMesh() error {
 		}
 		conn.SetReadBuffer(1 << 20)
 		s.track(conn)
-		mg := &meshGroup{addr: addr, conn: conn, chat: addr.Port == 17012}
+		mg := &meshGroup{addr: addr, conn: conn, chat: addr.Port == chatMulticastPort}
 		if cfg.Mesh.Send {
 			out, err := net.DialUDP("udp4", nil, addr)
 			if err == nil {
@@ -183,7 +223,7 @@ func (s *Server) startMesh() error {
 	if len(groups) == 0 {
 		return nil
 	}
-	dd := newDedupe()
+	dedupe := newDedupe()
 	c := s.relayClient(KindMesh, "Mesh (multicast)", "multicast", s.Config().Mesh.FilterGroups)
 	if !cfg.Mesh.Send {
 		c.filter = func(*Message) bool { return false }
@@ -191,16 +231,16 @@ func (s *Server) startMesh() error {
 		c.filter = func(m *Message) bool { return m.Source == nil || m.Source.Kind != KindMesh }
 	}
 	s.hub.Add(c)
-	for _, mg := range groups {
-		mg := mg
+	for _, group := range groups {
+		mg := group
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			buf := make([]byte, 65536)
+			buf := make([]byte, maxUDPBytes)
 			for {
 				n, from, err := mg.conn.ReadFromUDP(buf)
 				if err != nil {
-					if errors.Is(err, net.ErrClosed) || s.ctx.Err() != nil {
+					if s.stopping(err) {
 						return
 					}
 					continue
@@ -209,10 +249,10 @@ func (s *Server) startMesh() error {
 					continue
 				}
 				for _, e := range decodeDatagram(append([]byte(nil), buf[:n]...)) {
-					if dd.recent(e) {
+					if dedupe.recent(e) {
 						continue
 					}
-					dd.mark(e)
+					dedupe.mark(e)
 					c.touch()
 					s.ingestRelay(c, e, from.String())
 				}
@@ -230,27 +270,7 @@ func (s *Server) startMesh() error {
 				case <-s.ctx.Done():
 					return
 				case m := <-c.out:
-					e := m.Event
-					if e.IsControl() && !e.IsDelete() {
-						continue
-					}
-					var payload []byte
-					if cfg.Mesh.Protobuf {
-						payload = takproto.MeshFrame(m.Proto())
-					} else {
-						payload = m.XML()
-					}
-					if len(payload) > 65000 {
-						continue
-					}
-					dd.mark(e)
-					for _, mg := range groups {
-						if mg.out == nil || mg.chat != e.IsChat() {
-							continue
-						}
-						mg.out.Write(payload)
-						c.Sent()
-					}
+					meshSend(c, groups, dedupe, m, cfg.Mesh.Protobuf)
 				}
 			}
 		}()

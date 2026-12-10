@@ -26,7 +26,11 @@ func TestQoSLimiters(t *testing.T) {
 	tx.send(saXML("TX", "TX", 1, 1))
 	rx.expect(func(e *cot.Event) bool { return e.UID == "TX" }, "first report delivered")
 	tx.send(saXML("TX", "TX", 2, 2))
-	rx.expectNone(func(e *cot.Event) bool { return e.UID == "TX" }, "second report within the limit", 600*time.Millisecond)
+	rx.expectNone(
+		func(e *cot.Event) bool { return e.UID == "TX" },
+		"second report within the limit",
+		600*time.Millisecond,
+	)
 	_, b := doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/qos/ratelimit/delivery/active"), nil, a)
 	if !strings.Contains(string(b), `"data":60`) {
 		t.Fatalf("active delivery limit: %s", b)

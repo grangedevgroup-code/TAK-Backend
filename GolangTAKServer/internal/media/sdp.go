@@ -24,7 +24,7 @@ type Description struct {
 }
 
 func ParseSDP(body []byte) (*Description, error) {
-	d := &Description{}
+	desc := &Description{}
 	var cur *Track
 	for _, raw := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(raw)
@@ -34,18 +34,18 @@ func ParseSDP(body []byte) (*Description, error) {
 		key, val := line[0], line[2:]
 		switch {
 		case key == 's' && cur == nil:
-			d.Name = val
+			desc.Name = val
 		case key == 'm':
 			f := strings.Fields(val)
 			if len(f) < 4 {
 				return nil, fmt.Errorf("bad media line %q", line)
 			}
 			pt, err := strconv.Atoi(f[3])
-			if err != nil || pt < 0 || pt > 127 {
+			if err != nil || pt < 0 || pt > maxPayloadType {
 				return nil, fmt.Errorf("bad payload type in %q", line)
 			}
 			cur = &Track{Media: f[0], PayloadType: uint8(pt), Fmtp: map[string]string{}}
-			d.Tracks = append(d.Tracks, cur)
+			desc.Tracks = append(desc.Tracks, cur)
 		case cur == nil:
 		case key == 'a' && strings.HasPrefix(val, "control:"):
 			cur.Control = strings.TrimPrefix(val, "control:")
@@ -78,10 +78,10 @@ func ParseSDP(body []byte) (*Description, error) {
 			cur.Lines = append(cur.Lines, line)
 		}
 	}
-	if len(d.Tracks) == 0 {
+	if len(desc.Tracks) == 0 {
 		return nil, fmt.Errorf("the description has no media")
 	}
-	for _, t := range d.Tracks {
+	for _, t := range desc.Tracks {
 		if t.ClockRate == 0 {
 			t.ClockRate = staticClock(t.PayloadType)
 		}
@@ -89,34 +89,43 @@ func ParseSDP(body []byte) (*Description, error) {
 			t.Codec = staticCodec(t.PayloadType)
 		}
 	}
-	return d, nil
+	return desc, nil
 }
+
+// Static RTP payload types from the RTP audio and video profile.
+const (
+	staticPCMU = 0
+	staticPCMA = 8
+	staticG722 = 9
+	staticMPA  = 14
+	staticJPEG = 26
+	staticMPV  = 32
+	staticMP2T = 33
+
+	telephonyClockRate = 8000
+)
 
 func staticClock(pt uint8) int {
 	switch pt {
-	case 0, 8, 9:
-		return 8000
-	case 14:
-		return 90000
-	case 26, 32, 33:
-		return 90000
+	case staticPCMU, staticPCMA, staticG722:
+		return telephonyClockRate
 	}
-	return 90000
+	return videoClockRate
 }
 
 func staticCodec(pt uint8) string {
 	switch pt {
-	case 0:
+	case staticPCMU:
 		return "PCMU"
-	case 8:
+	case staticPCMA:
 		return "PCMA"
-	case 14:
+	case staticMPA:
 		return "MPA"
-	case 26:
+	case staticJPEG:
 		return "JPEG"
-	case 32:
+	case staticMPV:
 		return "MPV"
-	case 33:
+	case staticMP2T:
 		return "MP2T"
 	}
 	return ""

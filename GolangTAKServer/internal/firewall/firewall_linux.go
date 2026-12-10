@@ -45,8 +45,11 @@ func iptablesRestrictive(bin string) bool {
 		if len(f) >= 3 && f[0] == "-P" && f[1] == "INPUT" && (f[2] == "DROP" || f[2] == "REJECT") {
 			return true
 		}
-		if len(f) >= 2 && f[0] == "-A" && (strings.HasSuffix(line, "-j REJECT") || strings.HasSuffix(line, "-j DROP") || strings.Contains(line, "-j REJECT --reject-with")) {
-			if !strings.Contains(line, "--dport") && !strings.Contains(line, "-s ") && !strings.Contains(line, "--state INVALID") && !strings.Contains(line, "--ctstate INVALID") {
+		if len(f) >= 2 && f[0] == "-A" &&
+			(strings.HasSuffix(line, "-j REJECT") || strings.HasSuffix(line, "-j DROP") || strings.Contains(line, "-j REJECT --reject-with")) {
+			if !strings.Contains(line, "--dport") && !strings.Contains(line, "-s ") &&
+				!strings.Contains(line, "--state INVALID") &&
+				!strings.Contains(line, "--ctstate INVALID") {
 				return true
 			}
 		}

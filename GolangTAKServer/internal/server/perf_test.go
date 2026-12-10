@@ -53,7 +53,8 @@ func TestPerformanceAPI(t *testing.T) {
 	}
 	switch runtime.GOOS {
 	case "linux", "windows", "darwin", "freebsd":
-		if pf.System.MemoryTotal == 0 || pf.System.Disk == nil || pf.System.Disk.Total == 0 || !pf.Process.CPUMeasured {
+		if pf.System.MemoryTotal == 0 || pf.System.Disk == nil || pf.System.Disk.Total == 0 ||
+			!pf.Process.CPUMeasured {
 			t.Fatalf("system figures missing on %s: %s", runtime.GOOS, body)
 		}
 	}

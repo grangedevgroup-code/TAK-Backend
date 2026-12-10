@@ -173,7 +173,11 @@ func (s *Server) readUpload(w http.ResponseWriter, r *http.Request) (io.Reader, 
 				break
 			}
 			if part.FormName() == "assetfile" || part.FormName() == "resource" || part.FileName() != "" {
-				return part, path.Base(strings.ReplaceAll(part.FileName(), "\\", "/")), part.Header.Get("Content-Type"), func() { part.Close() }, nil
+				return part, path.Base(
+						strings.ReplaceAll(part.FileName(), "\\", "/"),
+					), part.Header.Get(
+						"Content-Type",
+					), func() { part.Close() }, nil
 			}
 			part.Close()
 		}
@@ -203,11 +207,15 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, defaults Re
 	if res.Name == "" {
 		res.Name = fname
 	}
-	res.Name = safeFileName(firstNonEmpty(res.Name, hash[:12]))
+	res.Name = safeFileName(firstNonEmpty(res.Name, hash[:shortHashChars]))
 	res.Hash = hash
 	res.Size = size
 	if res.MIMEType == "" {
-		res.MIMEType = firstNonEmpty(ctype, mime.TypeByExtension(strings.ToLower(path.Ext(res.Name))), "application/octet-stream")
+		res.MIMEType = firstNonEmpty(
+			ctype,
+			mime.TypeByExtension(strings.ToLower(path.Ext(res.Name))),
+			"application/octet-stream",
+		)
 	}
 	if res.UID == "" {
 		res.UID = hash
@@ -493,7 +501,10 @@ func (s *Server) martiMetadataTool(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusForbidden, "only the submitter or an administrator can change this file")
 		return
 	}
-	s.res.Update(res.UID, func(x *Resource) { x.Tool = tool })
+	_, err := s.res.Update(res.UID, func(x *Resource) { x.Tool = tool })
+	if s.saveFailed(w, "file details", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -508,13 +519,16 @@ func (s *Server) martiMetadataKeywords(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "expected a JSON list of keywords")
 		return
 	}
-	s.res.Update(res.UID, func(x *Resource) {
+	_, err := s.res.Update(res.UID, func(x *Resource) {
 		for _, k := range kws {
 			if !slices.Contains(x.Keywords, k) {
 				x.Keywords = append(x.Keywords, k)
 			}
 		}
 	})
+	if s.saveFailed(w, "file keywords", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -529,7 +543,10 @@ func (s *Server) martiMetadataExpiration(w http.ResponseWriter, r *http.Request)
 		writeText(w, http.StatusBadRequest, "expiration must be seconds since 1970 or -1")
 		return
 	}
-	s.res.Update(res.UID, func(x *Resource) { x.Expiration = exp })
+	_, err = s.res.Update(res.UID, func(x *Resource) { x.Expiration = exp })
+	if s.saveFailed(w, "file expiration", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -596,7 +613,9 @@ func (s *Server) expireResources() {
 		if res.Package && ret.PackageDays > 0 {
 			days = ret.PackageDays
 		}
-		if days > 0 && !res.Enrollment && !res.Connection && time.Since(res.Submitted) > time.Duration(days)*24*time.Hour && !s.missionUsesHash(res.Hash) && !resourceExempt(res, ret.ExemptKeywords) {
+		expired := days > 0 && time.Since(res.Submitted) > time.Duration(days)*24*time.Hour
+		if expired && !res.Enrollment && !res.Connection && !s.missionUsesHash(res.Hash) &&
+			!resourceExempt(res, ret.ExemptKeywords) {
 			if archived == nil {
 				archived = s.archivedHashes()
 			}
@@ -607,4 +626,13 @@ func (s *Server) expireResources() {
 			s.log.Info("old file removed by retention policy", "name", res.Name)
 		}
 	}
+}
+
+func (s *Server) syncMetadata(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.res.Get(r.PathValue("hash"))
+	if !ok || !s.resourceVisible(identityOf(r), res) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no file with that hash"})
+		return
+	}
+	writeJSON(w, http.StatusOK, legacyMetadata(res))
 }

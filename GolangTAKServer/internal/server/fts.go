@@ -2,7 +2,7 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -85,7 +85,7 @@ func readFTS(r *http.Request) (ftsBody, error) {
 		return ftsBody{}, nil
 	}
 	if err := json.Unmarshal(body, &b); err != nil {
-		return nil, errors.New("invalid JSON")
+		return nil, fmt.Errorf("the request body is not valid JSON: %w", err)
 	}
 	return b, nil
 }
@@ -113,7 +113,7 @@ func destination(lat, lon, meters, bearing float64) (float64, float64) {
 	lo1 := lon * math.Pi / 180
 	la2 := math.Asin(math.Sin(la1)*math.Cos(d) + math.Cos(la1)*math.Sin(d)*math.Cos(br))
 	lo2 := lo1 + math.Atan2(math.Sin(br)*math.Sin(d)*math.Cos(la1), math.Cos(d)-math.Sin(la1)*math.Sin(la2))
-	return la2 * 180 / math.Pi, math.Mod(lo2*180/math.Pi+540, 360) - 180
+	return la2 * 180 / math.Pi, normalizeLongitude(lo2 * 180 / math.Pi)
 }
 
 func (s *Server) ftsPublish(r *http.Request, e *cot.Event) *Message {
@@ -195,7 +195,19 @@ func (s *Server) ftsGetGeoObjects(w http.ResponseWriter, r *http.Request) {
 		if distanceMeters(lat, lon, e.Point.Lat, e.Point.Lon) > radius {
 			continue
 		}
-		out = append(out, map[string]any{"uid": e.UID, "type": e.Type, "name": e.Callsign(), "latitude": e.Point.Lat, "longitude": e.Point.Lon, "how": e.How, "time": e.Time, "stale": e.Stale})
+		out = append(
+			out,
+			map[string]any{
+				"uid":       e.UID,
+				"type":      e.Type,
+				"name":      e.Callsign(),
+				"latitude":  e.Point.Lat,
+				"longitude": e.Point.Lon,
+				"how":       e.How,
+				"time":      e.Time,
+				"stale":     e.Stale,
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -249,7 +261,13 @@ func (s *Server) ftsPresence(w http.ResponseWriter, r *http.Request) {
 	e := cot.New(uid, "a-f-G-U-C", firstNonEmpty(ftsHow[b.str("how")], "h-g-i-g-o"), s.ftsTimeout(b, 5*time.Minute))
 	e.Point = cot.Point{Lat: lat, Lon: lon, Hae: cot.Unknown, Ce: cot.Unknown, Le: cot.Unknown}
 	e.Detail.AddNew("contact", "callsign", firstNonEmpty(b.str("name"), "Presence"))
-	e.Detail.AddNew("__group", "name", firstNonEmpty(b.str("team"), "Cyan"), "role", firstNonEmpty(b.str("role"), "Team Member"))
+	e.Detail.AddNew(
+		"__group",
+		"name",
+		firstNonEmpty(b.str("team"), "Cyan"),
+		"role",
+		firstNonEmpty(b.str("role"), "Team Member"),
+	)
 	if rem := b.str("remarks"); rem != "" {
 		e.Detail.AddNew("remarks").Text = rem
 	}
@@ -274,9 +292,49 @@ func (s *Server) ftsRoute(w http.ResponseWriter, r *http.Request) {
 	uid := cot.NewUID()
 	e := cot.New(uid, "b-m-r", "h-e", s.ftsTimeout(b, 24*time.Hour))
 	e.Point = cot.Point{Lat: lat, Lon: lon, Hae: cot.Unknown, Ce: cot.Unknown, Le: cot.Unknown}
-	e.Detail.AddNew("link", "uid", cot.NewUID(), "callsign", firstNonEmpty(b.str("startName"), "Start"), "type", "b-m-p-w", "point", cot.FormatFloat(lat)+","+cot.FormatFloat(lon), "remarks", "", "relation", "c")
-	e.Detail.AddNew("link", "uid", cot.NewUID(), "callsign", firstNonEmpty(b.str("endName"), "End"), "type", "b-m-p-w", "point", cot.FormatFloat(lat2)+","+cot.FormatFloat(lon2), "remarks", "", "relation", "c")
-	e.Detail.AddNew("link_attr", "color", "-1", "method", firstNonEmpty(b.str("method"), "Driving"), "direction", "Infil", "routetype", "Primary", "order", "Ascending Check Points")
+	e.Detail.AddNew(
+		"link",
+		"uid",
+		cot.NewUID(),
+		"callsign",
+		firstNonEmpty(b.str("startName"), "Start"),
+		"type",
+		"b-m-p-w",
+		"point",
+		cot.FormatFloat(lat)+","+cot.FormatFloat(lon),
+		"remarks",
+		"",
+		"relation",
+		"c",
+	)
+	e.Detail.AddNew(
+		"link",
+		"uid",
+		cot.NewUID(),
+		"callsign",
+		firstNonEmpty(b.str("endName"), "End"),
+		"type",
+		"b-m-p-w",
+		"point",
+		cot.FormatFloat(lat2)+","+cot.FormatFloat(lon2),
+		"remarks",
+		"",
+		"relation",
+		"c",
+	)
+	e.Detail.AddNew(
+		"link_attr",
+		"color",
+		"-1",
+		"method",
+		firstNonEmpty(b.str("method"), "Driving"),
+		"direction",
+		"Infil",
+		"routetype",
+		"Primary",
+		"order",
+		"Ascending Check Points",
+	)
 	e.Detail.AddNew("strokeColor", "value", "-1")
 	e.Detail.AddNew("strokeWeight", "value", "4.0")
 	e.Detail.AddNew("contact", "callsign", firstNonEmpty(b.str("routeName"), "Route"))
@@ -337,7 +395,17 @@ func (s *Server) ftsEmergencyGet(w http.ResponseWriter, r *http.Request) {
 	for _, m := range s.hub.Emergencies() {
 		e := m.Event
 		em := e.D("emergency")
-		list = append(list, map[string]any{"uid": e.UID, "lat": e.Point.Lat, "lon": e.Point.Lon, "type": em.Attr("type"), "name": e.Callsign(), "remarks": e.Remarks()})
+		list = append(
+			list,
+			map[string]any{
+				"uid":     e.UID,
+				"lat":     e.Point.Lat,
+				"lon":     e.Point.Lon,
+				"type":    em.Attr("type"),
+				"name":    e.Callsign(),
+				"remarks": e.Remarks(),
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"json_list": list})
 }
@@ -358,9 +426,33 @@ func (s *Server) ftsDrone(w http.ResponseWriter, r *http.Request) {
 	e := cot.New(uid, "a-f-A-M-F-Q", "m-g", s.ftsTimeout(b, 5*time.Minute))
 	e.Point = cot.Point{Lat: lat, Lon: lon, Hae: cot.Unknown, Ce: cot.Unknown, Le: cot.Unknown}
 	e.Detail.AddNew("contact", "callsign", firstNonEmpty(b.str("name"), "Drone"))
-	e.Detail.AddNew("sensor", "fov", firstNonEmpty(b.str("FieldOfView"), "45"), "vfov", "45", "range", firstNonEmpty(b.str("Range"), "100"),
-		"azimuth", firstNonEmpty(b.str("Bearing"), "0"), "elevation", "0", "roll", "0", "model", "Drone", "type", "r-e",
-		"strokeColor", "-16777216", "fovAlpha", "0.3", "displayMagneticReference", "0", "hideFov", "false")
+	e.Detail.AddNew(
+		"sensor",
+		"fov",
+		firstNonEmpty(b.str("FieldOfView"), "45"),
+		"vfov",
+		"45",
+		"range",
+		firstNonEmpty(b.str("Range"), "100"),
+		"azimuth",
+		firstNonEmpty(b.str("Bearing"), "0"),
+		"elevation",
+		"0",
+		"roll",
+		"0",
+		"model",
+		"Drone",
+		"type",
+		"r-e",
+		"strokeColor",
+		"-16777216",
+		"fovAlpha",
+		"0.3",
+		"displayMagneticReference",
+		"0",
+		"hideFov",
+		"false",
+	)
 	if v := b.str("VideoURLUID"); v != "" {
 		if f, ok := s.videos.Get(v); ok {
 			e.Detail.AddNew("__video", "url", f.URL(), "uid", v)
@@ -412,7 +504,14 @@ func (s *Server) ftsSPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ftsVideoGet(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
 	for i, f := range s.videos.All() {
-		out[strconv.Itoa(i+1)] = map[string]any{"url": f.Path, "path": f.Path, "port": f.Port, "address": f.Address, "uid": f.UID, "alias": f.Alias}
+		out[strconv.Itoa(i+1)] = map[string]any{
+			"url":     f.Path,
+			"path":    f.Path,
+			"port":    f.Port,
+			"address": f.Address,
+			"uid":     f.UID,
+			"alias":   f.Alias,
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"video_stream": out})
 }
@@ -434,8 +533,17 @@ func (s *Server) ftsVideoPost(w http.ResponseWriter, r *http.Request) {
 		addr, proto = f.Address, firstNonEmpty(f.Protocol, proto)
 	}
 	port, _ := strconv.Atoi(b.str("streamPort"))
-	f := VideoFeed{UID: cot.NewUID(), Alias: firstNonEmpty(b.str("alias"), b.str("streamPath"), addr), Protocol: proto, Address: addr, Port: port,
-		Path: b.str("streamPath"), Groups: s.identityGroups(identityOf(r)), Creator: identityOf(r).Name, Active: true}
+	f := VideoFeed{
+		UID:      cot.NewUID(),
+		Alias:    firstNonEmpty(b.str("alias"), b.str("streamPath"), addr),
+		Protocol: proto,
+		Address:  addr,
+		Port:     port,
+		Path:     b.str("streamPath"),
+		Groups:   s.identityGroups(identityOf(r)),
+		Creator:  identityOf(r).Name,
+		Active:   true,
+	}
 	for _, old := range s.videos.All() {
 		if old.URL() == f.URL() {
 			s.ftsPublish(r, s.VideoEvent(old))
@@ -443,7 +551,10 @@ func (s *Server) ftsVideoPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.videos.Put(f)
+	err = s.videos.Put(f)
+	if s.saveFailed(w, "video feed", err) {
+		return
+	}
 	s.ftsPublish(r, s.VideoEvent(f))
 	writeText(w, http.StatusOK, f.UID)
 }
@@ -456,7 +567,8 @@ func (s *Server) ftsVideoDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := firstNonEmpty(b.str("uid"), b.str("id"))
 	for _, f := range s.videos.All() {
-		if f.UID == uid || (b.str("streamAddress") != "" && f.Address == b.str("streamAddress") && f.Path == b.str("streamPath")) {
+		if f.UID == uid ||
+			(b.str("streamAddress") != "" && f.Address == b.str("streamAddress") && f.Path == b.str("streamPath")) {
 			s.videos.Delete(f.UID)
 			s.ftsPublish(r, cot.DeleteFor(f.UID, "b-i-v"))
 		}
@@ -471,7 +583,19 @@ func (s *Server) ftsClients(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		info := c.Info()
-		out = append(out, map[string]any{"uid": info.UID, "callsign": info.Callsign, "team": info.Team, "role": info.Role, "ip": remoteIP(c.Remote), "lastUpdate": c.LastSeen(), "protocol": c.Kind, "user": c.User()})
+		out = append(
+			out,
+			map[string]any{
+				"uid":        info.UID,
+				"callsign":   info.Callsign,
+				"team":       info.Team,
+				"role":       info.Role,
+				"ip":         remoteIP(c.Remote),
+				"lastUpdate": c.LastSeen(),
+				"protocol":   c.Kind,
+				"user":       c.User(),
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"Clients": out})
 }
@@ -486,9 +610,21 @@ func (s *Server) ftsRecent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) ftsURL(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Config()
-	writeJSON(w, http.StatusOK, map[string]any{"COTURL": cfg.Address + ":" + itoa(cfg.Ports.TCP), "SSLCOTURL": cfg.Address + ":" + itoa(cfg.Ports.TLS),
-		"DATAPACKAGEURL": "http://" + HostForURL(cfg.Address) + ":" + itoa(cfg.Ports.HTTP), "SSLDATAPACKAGEURL": "https://" + HostForURL(cfg.Address) + ":" + itoa(cfg.Ports.HTTPS),
-		"APIURL": "http://" + HostForURL(cfg.Address) + ":" + itoa(cfg.Ports.API)})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{
+			"COTURL":    cfg.Address + ":" + itoa(cfg.Ports.TCP),
+			"SSLCOTURL": cfg.Address + ":" + itoa(cfg.Ports.TLS),
+			"DATAPACKAGEURL": "http://" + HostForURL(
+				cfg.Address,
+			) + ":" + itoa(
+				cfg.Ports.HTTP,
+			),
+			"SSLDATAPACKAGEURL": "https://" + HostForURL(cfg.Address) + ":" + itoa(cfg.Ports.HTTPS),
+			"APIURL":            "http://" + HostForURL(cfg.Address) + ":" + itoa(cfg.Ports.API),
+		},
+	)
 }
 
 func (s *Server) ftsStatus(w http.ResponseWriter, r *http.Request) {
@@ -496,7 +632,9 @@ func (s *Server) ftsStatus(w http.ResponseWriter, r *http.Request) {
 	st := func(port int) map[string]any { return map[string]any{"status": port > 0, "port": port} }
 	writeJSON(w, http.StatusOK, map[string]any{
 		"CoTService": st(cfg.Ports.TCP), "SSLCoTService": st(cfg.Ports.TLS), "DataPackageService": st(cfg.Ports.HTTP),
-		"SSLDataPackageService": st(cfg.Ports.HTTPS), "FederationServerService": st(cfg.Ports.Federation), "RestAPIService": st(cfg.Ports.API),
+		"SSLDataPackageService": st(
+			cfg.Ports.HTTPS,
+		), "FederationServerService": st(cfg.Ports.Federation), "RestAPIService": st(cfg.Ports.API),
 	})
 }
 
@@ -523,8 +661,21 @@ func (s *Server) ftsDataPackages(w http.ResponseWriter, r *http.Request) {
 			if res.Tool == "private" {
 				priv = 1
 			}
-			out = append(out, map[string]any{"PrimaryKey": res.Key, "UID": res.UID, "Name": res.Name, "Hash": res.Hash, "SubmissionUser": res.Submitter,
-				"CreatorUid": res.CreatorUID, "SubmissionDateTime": isoTime(res.Submitted), "Size": res.Size, "Privacy": priv, "Keywords": strings.Join(res.Keywords, ",")})
+			out = append(
+				out,
+				map[string]any{
+					"PrimaryKey":         res.Key,
+					"UID":                res.UID,
+					"Name":               res.Name,
+					"Hash":               res.Hash,
+					"SubmissionUser":     res.Submitter,
+					"CreatorUid":         res.CreatorUID,
+					"SubmissionDateTime": isoTime(res.Submitted),
+					"Size":               res.Size,
+					"Privacy":            priv,
+					"Keywords":           strings.Join(res.Keywords, ","),
+				},
+			)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"DataPackages": out})
 	case http.MethodDelete:
@@ -539,7 +690,10 @@ func (s *Server) ftsDataPackages(w http.ResponseWriter, r *http.Request) {
 					h, _ := m["hash"].(string)
 					h = firstNonEmpty(h, ftsBody(m).str("Hash"))
 					if res, ok := s.res.Get(h); ok && s.canEdit(id, res) {
-						s.res.Delete(res.UID)
+						err := s.res.Delete(res.UID)
+						if s.saveFailed(w, "data package", err) {
+							return
+						}
 					}
 				}
 			}
@@ -547,8 +701,21 @@ func (s *Server) ftsDataPackages(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusOK, "success")
 	case http.MethodPost:
 		q := r.URL.Query()
-		res, code, err := s.storeUpload(w, r, Resource{Name: q.Get("filename"), Keywords: []string{"missionpackage"}, Tool: "public", CreatorUID: q.Get("creatorUid"),
-			Submitter: id.Name, Groups: s.identityGroups(id), UID: cot.NewUID(), Package: true, MIMEType: "application/x-zip-compressed"})
+		res, code, err := s.storeUpload(
+			w,
+			r,
+			Resource{
+				Name:       q.Get("filename"),
+				Keywords:   []string{"missionpackage"},
+				Tool:       "public",
+				CreatorUID: q.Get("creatorUid"),
+				Submitter:  id.Name,
+				Groups:     s.identityGroups(id),
+				UID:        cot.NewUID(),
+				Package:    true,
+				MIMEType:   "application/x-zip-compressed",
+			},
+		)
 		if err != nil {
 			writeText(w, code, err.Error())
 			return
@@ -560,36 +727,40 @@ func (s *Server) ftsDataPackages(w http.ResponseWriter, r *http.Request) {
 			writeText(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if list, ok := b["DataPackages"].([]any); ok {
-			for _, item := range list {
-				m, ok := item.(map[string]any)
-				if !ok {
+		list, _ := b["DataPackages"].([]any)
+		for _, item := range list {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			fb := ftsBody(m)
+			for _, res := range s.res.All() {
+				if strconv.FormatInt(res.Key, 10) != fb.str("PrimaryKey") || !s.canEdit(id, res) {
 					continue
 				}
-				fb := ftsBody(m)
-				for _, res := range s.res.All() {
-					if strconv.FormatInt(res.Key, 10) != fb.str("PrimaryKey") || !s.canEdit(id, res) {
-						continue
-					}
-					s.res.Update(res.UID, func(x *Resource) {
-						if v := fb.str("Privacy"); v != "" {
-							if v == "1" || v == "true" {
-								x.Tool = "private"
-							} else {
-								x.Tool = "public"
-							}
-						}
-						if v := fb.str("Name"); v != "" {
-							x.Name = safeFileName(v)
-						}
-						if v := fb.str("Keywords"); v != "" {
-							x.Keywords = splitList(v)
-						}
-					})
+				_, err := s.res.Update(res.UID, func(x *Resource) { applyFTSPackageEdit(x, fb) })
+				if s.saveFailed(w, "data package", err) {
+					return
 				}
 			}
 		}
 		writeText(w, http.StatusOK, "success")
+	}
+}
+
+// applyFTSPackageEdit copies the privacy, name and keywords a FreeTAKServer client sent onto a file record.
+func applyFTSPackageEdit(x *Resource, fb ftsBody) {
+	if v := fb.str("Privacy"); v != "" {
+		x.Tool = "public"
+		if v == "1" || v == "true" {
+			x.Tool = "private"
+		}
+	}
+	if v := fb.str("Name"); v != "" {
+		x.Name = safeFileName(v)
+	}
+	if v := fb.str("Keywords"); v != "" {
+		x.Keywords = splitList(v)
 	}
 }
 
@@ -599,7 +770,9 @@ func (s *Server) ftsBroadcastPackage(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, ok := s.res.Get(firstNonEmpty(b.str("DataPackageUID"), b.str("hash"), b.str("uid"), r.URL.Query().Get("DataPackageUID")))
+	res, ok := s.res.Get(
+		firstNonEmpty(b.str("DataPackageUID"), b.str("hash"), b.str("uid"), r.URL.Query().Get("DataPackageUID")),
+	)
 	if !ok {
 		writeText(w, http.StatusNotFound, "data package not found")
 		return
@@ -632,7 +805,18 @@ func (s *Server) ftsSystemUsers(w http.ResponseWriter, r *http.Request) {
 		if isSelfTest(u.Name) {
 			continue
 		}
-		out = append(out, map[string]any{"Name": u.Name, "Group": strings.Join(u.In, ","), "Token": "", "Password": "", "Certs": len(u.Certs) > 0, "Uid": u.Name, "DeviceType": "mobile"})
+		out = append(
+			out,
+			map[string]any{
+				"Name":       u.Name,
+				"Group":      strings.Join(u.In, ","),
+				"Token":      "",
+				"Password":   "",
+				"Certs":      len(u.Certs) > 0,
+				"Uid":        u.Name,
+				"DeviceType": "mobile",
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"SystemUsers": out})
 }
@@ -645,7 +829,10 @@ func (s *Server) ftsMissions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ftsRoutes() *http.ServeMux {
 	mux := http.NewServeMux()
 	g := func(p string, h http.HandlerFunc) { mux.HandleFunc(p, s.guard(accessUser, h)) }
-	mux.HandleFunc("GET /Alive", func(w http.ResponseWriter, r *http.Request) { writeText(w, http.StatusOK, "API Alive") })
+	mux.HandleFunc(
+		"GET /Alive",
+		func(w http.ResponseWriter, r *http.Request) { writeText(w, http.StatusOK, "API Alive") },
+	)
 	mux.HandleFunc("GET /AuthenticateUser", s.ftsAuthenticate)
 	g("POST /ManageGeoObject/postGeoObject", s.ftsGeoObject)
 	g("PUT /ManageGeoObject/putGeoObject", s.ftsGeoObject)
@@ -691,12 +878,47 @@ func (s *Server) ftsRoutes() *http.ServeMux {
 	g("POST /ManageKML/postKML", s.ftsKML)
 	g("GET /ManageGeoObject/getGeoObjectByZone", s.ftsGeoByZone)
 	mux.HandleFunc("GET /manageAPI/getHelp", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"APIs": []string{"/ManageGeoObject/postGeoObject", "/ManageGeoObject/putGeoObject", "/ManageGeoObject/getGeoObject", "/ManageGeoObject/GetRepeatedMessages", "/ManageGeoObject/DeleteRepeatedMessage",
-			"/ManageChat/postChatToAll", "/ManagePresence/postPresence", "/ManagePresence/putPresence", "/ManageRoute/postRoute",
-			"/ManageEmergency/postEmergency", "/ManageEmergency/getEmergency", "/ManageEmergency/deleteEmergency", "/Sensor/postDrone", "/Sensor/postSPI",
-			"/ManageVideoStream/getVideoStream", "/ManageVideoStream/postVideoStream", "/ManageVideoStream/deleteVideoStream", "/Clients", "/RecentCoT", "/URL",
-			"/checkStatus", "/DataPackageTable", "/BroadcastDataPackage", "/GenerateQR", "/MissionTable", "/ManageSystemUser/getAll",
-			"/ManageSystemUser/postSystemUser", "/ManageSystemUser/putSystemUser", "/ManageSystemUser/deleteSystemUser", "/FederationTable", "/ExCheckTable", "/ManageKML/postKML", "/ManageGeoObject/getGeoObjectByZone"}})
+		writeJSON(
+			w,
+			http.StatusOK,
+			map[string]any{
+				"APIs": []string{
+					"/ManageGeoObject/postGeoObject",
+					"/ManageGeoObject/putGeoObject",
+					"/ManageGeoObject/getGeoObject",
+					"/ManageGeoObject/GetRepeatedMessages",
+					"/ManageGeoObject/DeleteRepeatedMessage",
+					"/ManageChat/postChatToAll",
+					"/ManagePresence/postPresence",
+					"/ManagePresence/putPresence",
+					"/ManageRoute/postRoute",
+					"/ManageEmergency/postEmergency",
+					"/ManageEmergency/getEmergency",
+					"/ManageEmergency/deleteEmergency",
+					"/Sensor/postDrone",
+					"/Sensor/postSPI",
+					"/ManageVideoStream/getVideoStream",
+					"/ManageVideoStream/postVideoStream",
+					"/ManageVideoStream/deleteVideoStream",
+					"/Clients",
+					"/RecentCoT",
+					"/URL",
+					"/checkStatus",
+					"/DataPackageTable",
+					"/BroadcastDataPackage",
+					"/GenerateQR",
+					"/MissionTable",
+					"/ManageSystemUser/getAll",
+					"/ManageSystemUser/postSystemUser",
+					"/ManageSystemUser/putSystemUser",
+					"/ManageSystemUser/deleteSystemUser",
+					"/FederationTable",
+					"/ExCheckTable",
+					"/ManageKML/postKML",
+					"/ManageGeoObject/getGeoObjectByZone",
+				},
+			},
+		)
 	})
 	return mux
 }

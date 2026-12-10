@@ -12,7 +12,7 @@
   --panel: #ffffff;
   --raised: #ffffff;
   --input: #ffffff;
-  --hover: rgba(20, 20, 22, 0.045);
+  --hover: rgba(20, 20, 22, 0.05);
   --press: rgba(20, 20, 22, 0.08);
   --border: rgba(20, 20, 22, 0.09);
   --border-strong: rgba(20, 20, 22, 0.17);
@@ -29,7 +29,7 @@
   --warn-weak: rgba(196, 128, 22, 0.14);
   --bad: #cf3434;
   --bad-weak: rgba(207, 52, 52, 0.1);
-  --grid: rgba(20, 20, 22, 0.045);
+  --grid: rgba(20, 20, 22, 0.05);
   --shadow: 0 1px 0 rgba(20, 20, 22, 0.04);
   --overlay: 0 24px 64px rgba(20, 20, 22, 0.22), 0 0 0 1px rgba(20, 20, 22, 0.1);
   --sans: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -47,9 +47,9 @@
     --panel: #232326;
     --raised: #2b2b2f;
     --input: #19191b;
-    --hover: rgba(255, 255, 255, 0.045);
+    --hover: rgba(255, 255, 255, 0.05);
     --press: rgba(255, 255, 255, 0.08);
-    --border: rgba(255, 255, 255, 0.075);
+    --border: rgba(255, 255, 255, 0.08);
     --border-strong: rgba(255, 255, 255, 0.14);
     --text: #ececec;
     --text-2: #a3a3a9;
@@ -64,7 +64,7 @@
     --warn-weak: rgba(228, 169, 68, 0.14);
     --bad: #f0605d;
     --bad-weak: rgba(240, 96, 93, 0.15);
-    --grid: rgba(255, 255, 255, 0.028);
+    --grid: rgba(255, 255, 255, 0.03);
     --shadow: none;
     --overlay: 0 28px 72px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
     color-scheme: dark;
@@ -80,9 +80,9 @@
   --panel: #232326;
   --raised: #2b2b2f;
   --input: #19191b;
-  --hover: rgba(255, 255, 255, 0.045);
+  --hover: rgba(255, 255, 255, 0.05);
   --press: rgba(255, 255, 255, 0.08);
-  --border: rgba(255, 255, 255, 0.075);
+  --border: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.14);
   --text: #ececec;
   --text-2: #a3a3a9;
@@ -97,7 +97,7 @@
   --warn-weak: rgba(228, 169, 68, 0.14);
   --bad: #f0605d;
   --bad-weak: rgba(240, 96, 93, 0.15);
-  --grid: rgba(255, 255, 255, 0.028);
+  --grid: rgba(255, 255, 255, 0.03);
   --shadow: none;
   --overlay: 0 28px 72px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
   color-scheme: dark;
@@ -169,7 +169,7 @@ a:hover { text-decoration-color: currentColor; }
 .pop.right { right: 0; }
 .pop.beside { top: 0; left: calc(100% + 8px); }
 .menu-list { display: flex; flex-direction: column; }
-.menu-list a, .menu-list button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border: none; background: none; color: var(--text-2); font-size: 13.5px; font-weight: 400; text-decoration: none; white-space: nowrap; }
+.menu-list a, .menu-list button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border: none; background: none; color: var(--text-2); font-size: 14px; font-weight: 400; text-decoration: none; white-space: nowrap; }
 .menu-list a:hover, .menu-list button:hover, .menu-list a:focus-visible, .menu-list button:focus-visible { background: var(--hover); color: var(--text); outline: none; }
 .menu-list .icon { width: 16px; height: 16px; color: var(--text-3); }
 .menu-list a[aria-current="page"] { color: var(--text); font-weight: 600; }
@@ -371,7 +371,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 form.grid, div.grid { display: grid; grid-template-columns: minmax(170px, 240px) minmax(0, 500px); gap: 14px 28px; align-items: start; margin: 4px 0 8px; }
 .grid > label { color: var(--text); padding-top: 7px; font-weight: 500; }
 .grid input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), .grid select, .grid textarea { width: 100%; }
-.grid .hint { color: var(--text-3); font-size: 12.5px; margin-top: 6px; line-height: 1.45; }
+.grid .hint { color: var(--text-3); font-size: 13px; margin-top: 6px; line-height: 1.4; }
 .grid .full { grid-column: 1 / -1; }
 .grid h3.full { margin: 14px 0 0; padding-top: 18px; border-top: 1px solid var(--border); }
 label.check { display: inline-flex; gap: 10px; align-items: center; min-height: 34px; }
@@ -497,7 +497,7 @@ details.more > .inner { padding: 16px; }
 .rail button[aria-pressed="true"] .icon { color: var(--accent); }
 .rail .sep { height: 1px; margin: 3px 7px; background: var(--border-strong); }
 .hud { position: absolute; left: 10px; bottom: 10px; display: grid; gap: 4px; justify-items: start; pointer-events: none; }
-.hud > div { background: color-mix(in srgb, var(--chrome) 90%, transparent); border: 1px solid var(--border-strong); padding: 5px 9px; font: 11.5px/1.45 var(--mono); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.hud > div { background: color-mix(in srgb, var(--chrome) 90%, transparent); border: 1px solid var(--border-strong); padding: 5px 9px; font: 12px/1.45 var(--mono); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .hud-cursor b { display: block; color: var(--text); font-weight: 600; }
 .hud .hud-count { font-family: var(--sans); font-size: 12px; }
 .hud-count:empty { display: none; }
@@ -556,13 +556,13 @@ details.more > .inner { padding: 16px; }
 .crow .cmain { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; height: auto; min-height: 48px; padding: 6px 6px 6px 8px; border: none; background: none; text-align: left; font-weight: 400; white-space: normal; }
 .crow button.cmain:hover { background: none; }
 .crow .cmain b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 650; line-height: 1.3; }
-.crow .cmain small { max-width: 100%; display: flex; align-items: center; gap: 12px; overflow: hidden; white-space: nowrap; color: var(--text-2); font-size: 12.5px; line-height: 1.35; }
+.crow .cmain small { max-width: 100%; display: flex; align-items: center; gap: 12px; overflow: hidden; white-space: nowrap; color: var(--text-2); font-size: 13px; line-height: 1.35; }
 .crow .cmain small > span { overflow: hidden; text-overflow: ellipsis; }
 .team { display: inline-flex; align-items: center; gap: 6px; }
 .team .sw { width: 9px; height: 9px; flex: none; border: 1px solid rgba(0, 0, 0, 0.35); }
 .crow .button { border-color: transparent; background: none; }
 .crow .button:hover { background: var(--press); border-color: transparent; }
-.crow .bat { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--text-2); white-space: nowrap; }
+.crow .bat { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-2); white-space: nowrap; }
 .crow .bat .icon { color: var(--text-3); }
 .crow .bat.low, .crow .bat.low .icon { color: var(--bad); font-weight: 600; }
 .dock-empty { padding: 28px 16px; color: var(--text-2); font-size: 13px; }
@@ -624,7 +624,7 @@ details.more > .inner { padding: 16px; }
 .cbox .now span { color: var(--text-3); font-size: 13px; }
 .meter { display: grid; gap: 7px; }
 .meter .row { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
-.meter .row span:last-child { color: var(--text-2); font-family: var(--mono); font-size: 12.5px; }
+.meter .row span:last-child { color: var(--text-2); font-family: var(--mono); font-size: 13px; }
 .meter .track { height: 6px; background: var(--accent-weak); }
 .meter .fill { height: 100%; background: var(--accent); }
 .meter.warn .track { background: var(--warn-weak); }

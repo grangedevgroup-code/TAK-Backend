@@ -13,11 +13,29 @@ type RTPHeader struct {
 	SSRC        uint32
 }
 
+const (
+	rtpVersion     = 2
+	rtpHeaderBytes = 12
+
+	// Payload types this server assigns to its own outgoing tracks.
+	h264PayloadType = 96
+	aacPayloadType  = 97
+	klvPayloadType  = 98
+	maxPayloadType  = 127
+
+	// Largest RTP payload sent, so packets fit a typical network MTU.
+	maxRTPPayloadBytes = 1400
+
+	// Video RTP clocks run at 90 kHz.
+	videoClockRate  = 90000
+	videoTicksPerMs = videoClockRate / 1000
+)
+
 var errShortRTP = errors.New("rtp packet too short")
 
 func ParseRTP(pkt []byte) (RTPHeader, []byte, error) {
 	var h RTPHeader
-	if len(pkt) < 12 || pkt[0]>>6 != 2 {
+	if len(pkt) < rtpHeaderBytes || pkt[0]>>6 != rtpVersion {
 		return h, nil, errShortRTP
 	}
 	cc := int(pkt[0] & 0x0f)
@@ -26,7 +44,7 @@ func ParseRTP(pkt []byte) (RTPHeader, []byte, error) {
 	h.Seq = binary.BigEndian.Uint16(pkt[2:])
 	h.Timestamp = binary.BigEndian.Uint32(pkt[4:])
 	h.SSRC = binary.BigEndian.Uint32(pkt[8:])
-	off := 12 + cc*4
+	off := rtpHeaderBytes + cc*4
 	if len(pkt) < off {
 		return h, nil, errShortRTP
 	}
@@ -51,7 +69,7 @@ func ParseRTP(pkt []byte) (RTPHeader, []byte, error) {
 }
 
 func MarshalRTP(h RTPHeader, payload []byte) []byte {
-	out := make([]byte, 12+len(payload))
+	out := make([]byte, rtpHeaderBytes+len(payload))
 	out[0] = 0x80
 	out[1] = h.PayloadType & 0x7f
 	if h.Marker {
@@ -60,6 +78,6 @@ func MarshalRTP(h RTPHeader, payload []byte) []byte {
 	binary.BigEndian.PutUint16(out[2:], h.Seq)
 	binary.BigEndian.PutUint32(out[4:], h.Timestamp)
 	binary.BigEndian.PutUint32(out[8:], h.SSRC)
-	copy(out[12:], payload)
+	copy(out[rtpHeaderBytes:], payload)
 	return out
 }

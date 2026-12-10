@@ -10,14 +10,19 @@ import (
 )
 
 func TestParseArgs(t *testing.T) {
-	a, err := parseArgs([]string{"add", "bob", "--admin", "--groups", "Red,Blue", "--password=s3cret-pass", "--data", "/tmp/x", "-5"}, []string{"groups", "password"}, []string{"admin"})
+	a, err := parseArgs(
+		[]string{"add", "bob", "--admin", "--groups", "Red,Blue", "--password=s3cret-pass", "--data", "/tmp/x", "-5"},
+		[]string{"groups", "password"},
+		[]string{"admin"},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(a.pos, []string{"add", "bob", "-5"}) {
 		t.Fatalf("positionals %v", a.pos)
 	}
-	if !a.on("admin") || a.val("groups") != "Red,Blue" || a.val("password") != "s3cret-pass" || a.val("data") != "/tmp/x" {
+	if !a.on("admin") || a.val("groups") != "Red,Blue" || a.val("password") != "s3cret-pass" ||
+		a.val("data") != "/tmp/x" {
 		t.Fatalf("flags %+v %+v", a.vals, a.flags)
 	}
 	if _, err := parseArgs([]string{"--nope"}, nil, nil); err == nil {
@@ -26,7 +31,9 @@ func TestParseArgs(t *testing.T) {
 	if _, err := parseArgs([]string{"--groups"}, []string{"groups"}, nil); err == nil {
 		t.Fatal("missing value accepted")
 	}
-	if a, err := parseArgs([]string{"--admin=false", "--", "--literal"}, nil, []string{"admin"}); err != nil || a.on("admin") || a.arg(0) != "--literal" {
+	if a, err := parseArgs([]string{"--admin=false", "--", "--literal"}, nil, []string{"admin"}); err != nil ||
+		a.on("admin") ||
+		a.arg(0) != "--literal" {
 		t.Fatalf("%v %+v", err, a)
 	}
 }
@@ -111,7 +118,11 @@ func TestFirewallRules(t *testing.T) {
 		t.Fatal("federation port not opened")
 	}
 	cfg.Federation.Token.Enabled = true
-	cfg.Inputs = []server.InputConfig{{Name: "quic", Protocol: "quic", Port: 8091}, {Name: "extra", Protocol: "tls", Port: 8092}, {Name: "off", Protocol: "tcp", Port: 8093, Disabled: true}}
+	cfg.Inputs = []server.InputConfig{
+		{Name: "quic", Protocol: "quic", Port: 8091},
+		{Name: "extra", Protocol: "tls", Port: 8092},
+		{Name: "off", Protocol: "tcp", Port: 8093, Disabled: true},
+	}
 	got = strings.Join(ruleStrings(firewallRules(cfg)), " ")
 	for _, want := range []string{"8444/tcp", "9002/tcp", "8091/udp", "8092/tcp"} {
 		if !strings.Contains(got, want) {

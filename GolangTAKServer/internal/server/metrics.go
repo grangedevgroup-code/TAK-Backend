@@ -57,7 +57,8 @@ func (s *Server) metricsAllowed(r *http.Request) bool {
 	mc := s.Config().Metrics
 	if mc.Token != "" {
 		h := r.Header.Get("Authorization")
-		if scheme, cred, ok := strings.Cut(h, " "); ok && strings.EqualFold(scheme, "bearer") && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(cred)), []byte(mc.Token)) == 1 {
+		if scheme, cred, ok := strings.Cut(h, " "); ok && strings.EqualFold(scheme, "bearer") &&
+			subtle.ConstantTimeCompare([]byte(strings.TrimSpace(cred)), []byte(mc.Token)) == 1 {
 			return true
 		}
 	}
@@ -107,18 +108,48 @@ func (s *Server) collectMetrics() *promWriter {
 	for _, k := range names {
 		p.metric(pre+"clients", "gauge", "Connected clients by connection type.", float64(kinds[k]), "kind", k)
 	}
-	p.metric(pre+"messages_received_total", "counter", "CoT messages accepted from clients, links and feeds.", float64(s.hub.Events.Load()))
-	p.metric(pre+"messages_delivered_total", "counter", "CoT messages queued to clients.", float64(s.hub.Delivered.Load()))
+	p.metric(
+		pre+"messages_received_total",
+		"counter",
+		"CoT messages accepted from clients, links and feeds.",
+		float64(s.hub.Events.Load()),
+	)
+	p.metric(
+		pre+"messages_delivered_total",
+		"counter",
+		"CoT messages queued to clients.",
+		float64(s.hub.Delivered.Load()),
+	)
 	p.metric(pre+"bytes_sent_total", "counter", "Bytes written to stream clients.", float64(s.hub.Bytes.Load()))
-	p.metric(pre+"rate_limited_messages_total", "counter", "Messages dropped by rate limits.", float64(s.hub.RateDropped.Load()))
-	p.metric(pre+"rate_limited_connections_total", "counter", "Connections refused by the connection rate limit.", float64(s.hub.RateRefused.Load()))
-	p.metric(pre+"client_queue_drops", "gauge", "Messages dropped because a connected client's send queue was full.", float64(queueDrops))
+	p.metric(
+		pre+"rate_limited_messages_total",
+		"counter",
+		"Messages dropped by rate limits.",
+		float64(s.hub.RateDropped.Load()),
+	)
+	p.metric(
+		pre+"rate_limited_connections_total",
+		"counter",
+		"Connections refused by the connection rate limit.",
+		float64(s.hub.RateRefused.Load()),
+	)
+	p.metric(
+		pre+"client_queue_drops",
+		"gauge",
+		"Messages dropped because a connected client's send queue was full.",
+		float64(queueDrops),
+	)
 	p.metric(pre+"cached_items", "gauge", "Items kept for replay to new clients.", float64(len(s.hub.Cached())))
 	p.metric(pre+"emergencies_active", "gauge", "Active emergency alerts.", float64(len(s.hub.Emergencies())))
 	p.metric(pre+"missions", "gauge", "Missions (data sync feeds).", float64(len(s.missions.All())))
 	p.metric(pre+"files", "gauge", "Stored files and data packages.", float64(len(s.res.All())))
 	p.metric(pre+"users", "gauge", "User accounts.", float64(len(s.dir.Users())))
-	p.metric(pre+"pending_chats", "gauge", "Chat messages waiting for offline recipients.", float64(len(s.PendingChats())))
+	p.metric(
+		pre+"pending_chats",
+		"gauge",
+		"Chat messages waiting for offline recipients.",
+		float64(len(s.PendingChats())),
+	)
 	if s.live != nil {
 		streams := s.live.reg.List()
 		viewers := 0
@@ -138,7 +169,12 @@ func (s *Server) collectMetrics() *promWriter {
 		p.metric("process_resident_memory_bytes", "gauge", "Resident memory size in bytes.", float64(st.ProcRSS))
 	}
 	if st.HaveProc {
-		p.metric("process_cpu_seconds_total", "counter", "Total user and system CPU time spent in seconds.", st.ProcCPU.Seconds())
+		p.metric(
+			"process_cpu_seconds_total",
+			"counter",
+			"Total user and system CPU time spent in seconds.",
+			st.ProcCPU.Seconds(),
+		)
 	}
 	p.metric("go_goroutines", "gauge", "Number of goroutines that currently exist.", float64(runtime.NumGoroutine()))
 	p.metric("go_memstats_heap_inuse_bytes", "gauge", "Number of heap bytes that are in use.", float64(ms.HeapInuse))
@@ -152,8 +188,18 @@ func (s *Server) collectMetrics() *promWriter {
 		p.metric(pre+"system_load1", "gauge", "One minute load average.", st.Load[0])
 	}
 	if st.HaveDisk {
-		p.metric(pre+"data_disk_total_bytes", "gauge", "Size of the disk holding the data directory.", float64(st.DiskTotal))
-		p.metric(pre+"data_disk_free_bytes", "gauge", "Free space on the disk holding the data directory.", float64(st.DiskFree))
+		p.metric(
+			pre+"data_disk_total_bytes",
+			"gauge",
+			"Size of the disk holding the data directory.",
+			float64(st.DiskTotal),
+		)
+		p.metric(
+			pre+"data_disk_free_bytes",
+			"gauge",
+			"Free space on the disk holding the data directory.",
+			float64(st.DiskFree),
+		)
 	}
 	return p
 }

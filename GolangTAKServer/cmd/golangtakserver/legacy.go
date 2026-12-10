@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/firewall"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/server"
@@ -39,7 +38,12 @@ func legacyInstallPath() string {
 
 func migrateLegacyInstall(newDir string) {
 	oldDir := server.LegacySystemDataDir()
-	old := service.Config{Name: legacyServiceName(), DisplayName: "GolangTAK", Executable: legacyInstallPath(), DataDir: oldDir}
+	old := service.Config{
+		Name:        legacyServiceName(),
+		DisplayName: "GolangTAK",
+		Executable:  legacyInstallPath(),
+		DataDir:     oldDir,
+	}
 	st, _ := service.Status(old)
 	_, binErr := os.Stat(legacyInstallPath())
 	if st == service.StatusNotInstalled && binErr != nil {
@@ -49,7 +53,7 @@ func migrateLegacyInstall(newDir string) {
 	step("Replacing the old GolangTAK installation")
 	if st != service.StatusNotInstalled {
 		service.Stop(old)
-		service.WaitFor(old, service.StatusStopped, 30*time.Second)
+		service.WaitFor(old, service.StatusStopped, serviceStopTimeout)
 		if err := service.Uninstall(old); err != nil {
 			warn("could not remove the old GolangTAK service: %v", err)
 		}
@@ -81,7 +85,13 @@ func migrateLegacyData(oldDir, newDir string) {
 	moved, err := server.MigrateLegacyData(oldDir, newDir)
 	switch {
 	case err != nil:
-		warn("could not move the old data from %s to %s: %v; move it by hand or install with --data %s", oldDir, newDir, err, oldDir)
+		warn(
+			"could not move the old data from %s to %s: %v; move it by hand or install with --data %s",
+			oldDir,
+			newDir,
+			err,
+			oldDir,
+		)
 	case moved:
 		step("Moved the existing data from %s to %s", oldDir, newDir)
 	}

@@ -28,7 +28,11 @@ func TestFormLogin(t *testing.T) {
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	post := func(user, pass, origin string) *http.Response {
 		t.Helper()
-		req, _ := http.NewRequest("POST", plainURL(s, "/login"), strings.NewReader(url.Values{"username": {user}, "password": {pass}}.Encode()))
+		req, _ := http.NewRequest(
+			"POST",
+			plainURL(s, "/login"),
+			strings.NewReader(url.Values{"username": {user}, "password": {pass}}.Encode()),
+		)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if origin != "" {
 			req.Header.Set("Origin", origin)
@@ -40,7 +44,9 @@ func TestFormLogin(t *testing.T) {
 		resp.Body.Close()
 		return resp
 	}
-	if r := post("formuser", "wrong", ""); r.StatusCode != http.StatusFound || r.Header.Get("Location") != "/login?error" || len(r.Cookies()) != 0 {
+	if r := post("formuser", "wrong", ""); r.StatusCode != http.StatusFound ||
+		r.Header.Get("Location") != "/login?error" ||
+		len(r.Cookies()) != 0 {
 		t.Fatalf("bad password: %d %q %v", r.StatusCode, r.Header.Get("Location"), r.Cookies())
 	}
 	if r := post("formuser", "form-pass-1234", "https://evil.example"); r.StatusCode != http.StatusForbidden {

@@ -51,18 +51,44 @@ func (s *Server) ensureExCheckTemplates() {
 		if exists {
 			return m, true, nil
 		}
-		return Mission{Name: exTemplates, GUID: cot.NewUID(), Description: "ExCheck templates", Tool: exTool, Created: time.Now().UTC(), DefaultRole: RoleSubscriber, Expiration: -1, Keywords: []string{}}, true, nil
+		return Mission{
+			Name:        exTemplates,
+			GUID:        cot.NewUID(),
+			Description: "ExCheck templates",
+			Tool:        exTool,
+			Created:     time.Now().UTC(),
+			DefaultRole: RoleSubscriber,
+			Expiration:  -1,
+			Keywords:    []string{},
+		}, true, nil
 	})
 }
 
-func (s *Server) storeXMLResource(uid string, data []byte, keywords []string, submitter, tool string, groups []string) (Resource, error) {
+func (s *Server) storeXMLResource(
+	uid string,
+	data []byte,
+	keywords []string,
+	submitter, tool string,
+	groups []string,
+) (Resource, error) {
 	hash, err := s.res.blobs.PutBytes(data)
 	if err != nil {
 		return Resource{}, err
 	}
 	old, hadOld := s.res.db.Get(uid)
-	res := Resource{UID: uid, Hash: hash, Name: uid, MIMEType: "application/xml", Size: int64(len(data)), Keywords: keywords, Tool: tool,
-		Submitter: submitter, Submitted: time.Now().UTC(), Groups: groups, Expiration: -1}
+	res := Resource{
+		UID:        uid,
+		Hash:       hash,
+		Name:       uid,
+		MIMEType:   "application/xml",
+		Size:       int64(len(data)),
+		Keywords:   keywords,
+		Tool:       tool,
+		Submitter:  submitter,
+		Submitted:  time.Now().UTC(),
+		Groups:     groups,
+		Expiration: -1,
+	}
 	if hadOld {
 		res.Key = old.Key
 	}
@@ -78,7 +104,8 @@ func (s *Server) storeXMLResource(uid string, data []byte, keywords []string, su
 			}
 		}
 		if !inUse {
-			s.res.blobs.Delete(old.Hash)
+			// A blob left behind only wastes disk space, so a failed delete does not fail the save.
+			_ = s.res.blobs.Delete(old.Hash)
 		}
 	}
 	return res, nil
@@ -87,7 +114,10 @@ func (s *Server) storeXMLResource(uid string, data []byte, keywords []string, su
 func (s *Server) missionPutContent(name string, res Resource, creator string) (Mission, error) {
 	m, err := s.missions.Update(name, func(x *Mission) error {
 		x.Contents = slices.DeleteFunc(x.Contents, func(c MissionContent) bool { return c.UID == res.UID })
-		x.Contents = append(x.Contents, MissionContent{UID: res.UID, Hash: res.Hash, CreatorUID: creator, Added: time.Now().UTC()})
+		x.Contents = append(
+			x.Contents,
+			MissionContent{UID: res.UID, Hash: res.Hash, CreatorUID: creator, Added: time.Now().UTC()},
+		)
 		rc := res
 		x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: creator, ContentUID: res.UID, Resource: &rc})
 		return nil
@@ -131,10 +161,10 @@ func parseCSVTemplate(data []byte) (*xmltree.Node, error) {
 	if len(rows) < 3 {
 		return nil, errors.New("a checklist template needs a header row, a format row and at least one task")
 	}
-	cl := xmltree.New("checklist")
-	details := cl.AddNew("checklistDetails")
+	checklist := xmltree.New("checklist")
+	details := checklist.AddNew("checklistDetails")
 	setChildText(details, "uid", cot.NewUID())
-	cols := cl.AddNew("checklistColumns")
+	cols := checklist.AddNew("checklistColumns")
 	header := rows[0][1:]
 	format := rows[1][1:]
 	notesIdx := -1
@@ -170,7 +200,7 @@ func parseCSVTemplate(data []byte) (*xmltree.Node, error) {
 			setChildText(col, "columnType", "ShortString")
 		}
 	}
-	tasks := cl.AddNew("checklistTasks")
+	tasks := checklist.AddNew("checklistTasks")
 	for _, row := range rows[2:] {
 		if len(row) == 0 || (len(row) == 1 && strings.TrimSpace(row[0]) == "") {
 			continue
@@ -208,7 +238,7 @@ func parseCSVTemplate(data []byte) (*xmltree.Node, error) {
 		setChildText(task, "status", "Pending")
 		tasks.Add(task)
 	}
-	return cl, nil
+	return checklist, nil
 }
 
 func (s *Server) readExCheckBody(w http.ResponseWriter, r *http.Request) ([]byte, string, error) {
@@ -284,7 +314,10 @@ func (s *Server) excheckTemplatePost(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.missionPutContent(exTemplates, res, clientUID)
+	_, err = s.missionPutContent(exTemplates, res, clientUID)
+	if s.saveFailed(w, "checklist template", err) {
+		return
+	}
 	s.log.Info("checklist template saved", "name", name, "uid", uid, "by", id.Name)
 	writeText(w, http.StatusOK, uid)
 }
@@ -329,7 +362,10 @@ func (s *Server) excheckTemplateDelete(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusNotFound, "template not found")
 		return
 	}
-	s.res.Delete(uid)
+	err := s.res.Delete(uid)
+	if s.saveFailed(w, "checklist template", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -392,7 +428,10 @@ func (s *Server) excheckTemplateTask(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.missionPutContent(exTemplates, nres, r.URL.Query().Get("clientUid"))
+	_, err = s.missionPutContent(exTemplates, nres, r.URL.Query().Get("clientUid"))
+	if s.saveFailed(w, "checklist template", err) {
+		return
+	}
 	if r.Method == http.MethodPut && found == nil {
 		w.WriteHeader(http.StatusCreated)
 		return
@@ -400,7 +439,11 @@ func (s *Server) excheckTemplateTask(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) createChecklistMission(r *http.Request, cl *xmltree.Node, clientUID, defaultRole string) (Mission, error) {
+func (s *Server) createChecklistMission(
+	r *http.Request,
+	cl *xmltree.Node,
+	clientUID, defaultRole string,
+) (Mission, error) {
 	id := identityOf(r)
 	details := cl.Child("checklistDetails")
 	uid := childText(details, "uid")
@@ -423,10 +466,25 @@ func (s *Server) createChecklistMission(r *http.Request, cl *xmltree.Node, clien
 		if exists {
 			return m, true, nil
 		}
-		m = Mission{Name: uid, GUID: cot.NewUID(), Description: childText(details, "description"), Tool: exTool, Created: time.Now().UTC(),
-			CreatorUID: clientUID, CreatorUser: id.Name, Groups: groups, DefaultRole: role, Expiration: -1, Keywords: []string{}, Parent: exTemplates}
+		m = Mission{
+			Name:        uid,
+			GUID:        cot.NewUID(),
+			Description: childText(details, "description"),
+			Tool:        exTool,
+			Created:     time.Now().UTC(),
+			CreatorUID:  clientUID,
+			CreatorUser: id.Name,
+			Groups:      groups,
+			DefaultRole: role,
+			Expiration:  -1,
+			Keywords:    []string{},
+			Parent:      exTemplates,
+		}
 		if clientUID != "" {
-			m.Subs = append(m.Subs, MissionSub{ClientUID: clientUID, Username: id.Name, Role: RoleOwner, Created: time.Now().UTC()})
+			m.Subs = append(
+				m.Subs,
+				MissionSub{ClientUID: clientUID, Username: id.Name, Role: RoleOwner, Created: time.Now().UTC()},
+			)
 		}
 		m.addChange(MissionChange{Type: "CREATE_MISSION", CreatorUID: clientUID})
 		return m, true, nil
@@ -438,7 +496,9 @@ func (s *Server) createChecklistMission(r *http.Request, cl *xmltree.Node, clien
 	if err != nil {
 		return Mission{}, err
 	}
-	s.missionPutContent(uid, res, clientUID)
+	if _, err := s.missionPutContent(uid, res, clientUID); err != nil {
+		return Mission{}, err
+	}
 	for i, t := range taskNodes {
 		if childText(t, "uid") == "" {
 			setChildText(t, "uid", cot.NewUID())
@@ -450,7 +510,9 @@ func (s *Server) createChecklistMission(r *http.Request, cl *xmltree.Node, clien
 		if err != nil {
 			return Mission{}, err
 		}
-		s.missionPutContent(uid, tr, clientUID)
+		if _, err := s.missionPutContent(uid, tr, clientUID); err != nil {
+			return Mission{}, err
+		}
 	}
 	m, _ := s.missions.Get(uid)
 	return m, nil
@@ -569,9 +631,19 @@ func (s *Server) excheckChecklistPost(w http.ResponseWriter, r *http.Request) {
 				if childText(t, "uid") == "" {
 					setChildText(t, "uid", cot.NewUID())
 				}
-				tr, err := s.storeXMLResource(childText(t, "uid"), xmlDoc(t), []string{"Task"}, identityOf(r).Name, exTool, existing.Groups)
+				tr, err := s.storeXMLResource(
+					childText(t, "uid"),
+					xmlDoc(t),
+					[]string{"Task"},
+					identityOf(r).Name,
+					exTool,
+					existing.Groups,
+				)
 				if err == nil {
-					s.missionPutContent(uid, tr, q.Get("clientUid"))
+					_, err := s.missionPutContent(uid, tr, q.Get("clientUid"))
+					if s.saveFailed(w, "checklist task", err) {
+						return
+					}
 				}
 			}
 		}
@@ -579,8 +651,13 @@ func (s *Server) excheckChecklistPost(w http.ResponseWriter, r *http.Request) {
 		if st := skeleton.Child("checklistTasks"); st != nil {
 			st.Children = nil
 		}
-		if res, err := s.storeXMLResource(uid, xmlDoc(skeleton), []string{"Template"}, identityOf(r).Name, exTool, existing.Groups); err == nil {
-			s.missionPutContent(uid, res, q.Get("clientUid"))
+		if res, err := s.storeXMLResource(
+			uid, xmlDoc(skeleton), []string{"Template"}, identityOf(r).Name, exTool, existing.Groups,
+		); err == nil {
+			_, err := s.missionPutContent(uid, res, q.Get("clientUid"))
+			if s.saveFailed(w, "checklist", err) {
+				return
+			}
 		}
 	} else if _, err := s.createChecklistMission(r, cl, q.Get("clientUid"), q.Get("defaultRole")); err != nil {
 		writeText(w, http.StatusInternalServerError, err.Error())
@@ -647,10 +724,16 @@ func (s *Server) excheckStop(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePermission(w, r, m, "MISSION_DELETE") {
 		return
 	}
-	s.missions.db.Delete(m.Name)
+	err := s.missions.db.Delete(m.Name)
+	if s.saveFailed(w, "checklist", err) {
+		return
+	}
 	for _, c := range m.Contents {
 		if !s.missionUsesHash(c.Hash) {
-			s.res.Delete(c.UID)
+			err := s.res.Delete(c.UID)
+			if s.saveFailed(w, "checklist content", err) {
+				return
+			}
 		}
 	}
 	s.notifyMissionAll(m, "t-x-m-d", "DELETE", r.URL.Query().Get("clientUid"))
@@ -681,7 +764,10 @@ func (s *Server) excheckTask(w http.ResponseWriter, r *http.Request) {
 			writeText(w, http.StatusNotFound, "task not found")
 			return
 		}
-		s.res.Delete(taskUID)
+		err := s.res.Delete(taskUID)
+		if s.saveFailed(w, "checklist task", err) {
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -705,13 +791,18 @@ func (s *Server) excheckTask(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	m, _ = s.missionPutContent(m.Name, res, clientUID)
+	saved, err := s.missionPutContent(m.Name, res, clientUID)
+	if s.saveFailed(w, "checklist task", err) {
+		return
+	}
+	m = saved
 	op := "added"
 	if previous != nil {
 		op = "updated"
 		prevStatus := childText(previous, "status")
 		newStatus := childText(task, "status")
-		if strings.EqualFold(prevStatus, "Pending") && (strings.EqualFold(newStatus, "Complete") || strings.EqualFold(newStatus, "Late")) {
+		if strings.EqualFold(prevStatus, "Pending") &&
+			(strings.EqualFold(newStatus, "Complete") || strings.EqualFold(newStatus, "Late")) {
 			op = "completed"
 		}
 	}
@@ -782,8 +873,22 @@ func (s *Server) excheckStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	name := childText(cl.Child("checklistDetails"), "name")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte("<html><body><h2>Checklist : " + html.EscapeString(name) + "</h2><h3>Progress : " + strconv.Itoa(done) + "/" + strconv.Itoa(total) +
-		"</h3><progress value=\"" + strconv.Itoa(done) + "\" max=\"" + strconv.Itoa(total) + "\"></progress></body></html>"))
+	w.Write(
+		[]byte(
+			"<html><body><h2>Checklist : " + html.EscapeString(
+				name,
+			) + "</h2><h3>Progress : " + strconv.Itoa(
+				done,
+			) + "/" + strconv.Itoa(
+				total,
+			) +
+				"</h3><progress value=\"" + strconv.Itoa(
+				done,
+			) + "\" max=\"" + strconv.Itoa(
+				total,
+			) + "\"></progress></body></html>",
+		),
+	)
 }
 
 func (s *Server) excheckMissionRef(w http.ResponseWriter, r *http.Request) {
@@ -825,11 +930,17 @@ func (s *Server) excheckMissionRef(w http.ResponseWriter, r *http.Request) {
 	}
 	cl.Child("checklistTasks").Children = nil
 	if res, err := s.storeXMLResource(m.Name, xmlDoc(cl), []string{"Template"}, identityOf(r).Name, exTool, m.Groups); err == nil {
-		s.missionPutContent(m.Name, res, clientUID)
+		_, err := s.missionPutContent(m.Name, res, clientUID)
+		if s.saveFailed(w, "checklist", err) {
+			return
+		}
 	}
 	base := s.baseURL(r)
-	target, _ = s.missions.Update(target.Name, func(x *Mission) error {
-		x.ExternalData = slices.DeleteFunc(x.ExternalData, func(ed map[string]any) bool { id, _ := ed["id"].(string); return id == m.Name })
+	saved, err := s.missions.Update(target.Name, func(x *Mission) error {
+		x.ExternalData = slices.DeleteFunc(
+			x.ExternalData,
+			func(ed map[string]any) bool { id, _ := ed["id"].(string); return id == m.Name },
+		)
 		if r.Method != http.MethodDelete {
 			x.ExternalData = append(x.ExternalData, map[string]any{
 				"id": m.Name, "name": childText(d, "name"), "tool": exTool,
@@ -840,6 +951,10 @@ func (s *Server) excheckMissionRef(w http.ResponseWriter, r *http.Request) {
 		x.addChange(MissionChange{Type: "CHANGE", CreatorUID: clientUID})
 		return nil
 	})
+	if s.saveFailed(w, "mission", err) {
+		return
+	}
+	target = saved
 	s.sendToSubscribers(target, s.missionEvent(target, "t-x-m-c-e", "CHANGE", clientUID), "")
 	w.WriteHeader(http.StatusOK)
 }
@@ -949,7 +1064,11 @@ func (s *Server) citrapPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(body) > citrapMaxBytes {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "CI-TRAP reports are limited to 64 MB"})
+		writeJSON(
+			w,
+			http.StatusRequestEntityTooLarge,
+			map[string]string{"error": "CI-TRAP reports are limited to 64 MB"},
+		)
 		return
 	}
 	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
@@ -978,7 +1097,11 @@ func (s *Server) citrapPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rep := CITrapReport{
-		ID: firstNonEmpty(r.PathValue("id"), report.Attr("id"), cot.NewUID()), Type: report.Attr("type"), Title: report.Attr("title"),
+		ID: firstNonEmpty(
+			r.PathValue("id"),
+			report.Attr("id"),
+			cot.NewUID(),
+		), Type: report.Attr("type"), Title: report.Attr("title"),
 		UserCallsign: report.Attr("userCallsign"), UserDescription: report.Attr("userDescription"),
 		DateTimeDescription: report.Attr("dateTimeDescription"), Location: report.Attr("location"),
 		LocationDescription: report.Attr("locationDescription"), EventScale: report.Attr("eventScale"),
@@ -987,7 +1110,11 @@ func (s *Server) citrapPost(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, exists := s.reports.db.Get(rep.ID); exists {
 		if old, ok := s.res.Get("citrap-" + rep.ID); !id.Admin && (!ok || old.Submitter != id.Name) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the author or an administrator can change this report"})
+			writeJSON(
+				w,
+				http.StatusForbidden,
+				map[string]string{"error": "only the author or an administrator can change this report"},
+			)
 			return
 		}
 	} else if m, ok := s.missions.Get(rep.ID); ok && m.Tool != "citrap" {
@@ -1001,27 +1128,46 @@ func (s *Server) citrapPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.res.Update(res.UID, func(x *Resource) {
+	_, err = s.res.Update(res.UID, func(x *Resource) {
 		x.MIMEType = "application/zip"
 		x.Name = safeFileName(firstNonEmpty(rep.Title, rep.ID)) + ".zip"
 	})
+	if s.saveFailed(w, "report file", err) {
+		return
+	}
 	rep.Hash = res.Hash
 	if err := s.reports.db.Put(rep.ID, rep); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.missions.db.Update(rep.ID, func(m Mission, exists bool) (Mission, bool, error) {
+	_, err = s.missions.db.Update(rep.ID, func(m Mission, exists bool) (Mission, bool, error) {
 		if exists {
 			return m, true, nil
 		}
-		m = Mission{Name: rep.ID, GUID: cot.NewUID(), Description: rep.Title, Tool: "citrap", Created: time.Now().UTC(), CreatorUID: clientUID,
-			CreatorUser: id.Name, Groups: rep.Groups, DefaultRole: RoleSubscriber, Expiration: -1, Keywords: []string{}}
+		m = Mission{
+			Name:        rep.ID,
+			GUID:        cot.NewUID(),
+			Description: rep.Title,
+			Tool:        "citrap",
+			Created:     time.Now().UTC(),
+			CreatorUID:  clientUID,
+			CreatorUser: id.Name,
+			Groups:      rep.Groups,
+			DefaultRole: RoleSubscriber,
+			Expiration:  -1,
+			Keywords:    []string{},
+		}
 		if clientUID != "" {
-			m.Subs = []MissionSub{{ClientUID: clientUID, Username: id.Name, Role: RoleOwner, Created: time.Now().UTC()}}
+			m.Subs = []MissionSub{
+				{ClientUID: clientUID, Username: id.Name, Role: RoleOwner, Created: time.Now().UTC()},
+			}
 		}
 		m.addChange(MissionChange{Type: "CREATE_MISSION", CreatorUID: clientUID})
 		return m, true, nil
 	})
+	if s.saveFailed(w, "report mission", err) {
+		return
+	}
 	s.log.Info("report received", "id", rep.ID, "title", rep.Title, "by", id.Name)
 	writeJSON(w, http.StatusCreated, map[string]string{"id": rep.ID})
 }
@@ -1090,12 +1236,25 @@ func (s *Server) citrapDelete(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
 	res, _ := s.res.Get("citrap-" + rep.ID)
 	if !id.Admin && res.Submitter != id.Name {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the author or an administrator can delete a report"})
+		writeJSON(
+			w,
+			http.StatusForbidden,
+			map[string]string{"error": "only the author or an administrator can delete a report"},
+		)
 		return
 	}
-	s.reports.db.Delete(rep.ID)
-	s.res.Delete("citrap-" + rep.ID)
-	s.missions.db.Delete(rep.ID)
+	err := s.reports.db.Delete(rep.ID)
+	if s.saveFailed(w, "report", err) {
+		return
+	}
+	err = s.res.Delete("citrap-" + rep.ID)
+	if s.saveFailed(w, "report file", err) {
+		return
+	}
+	err = s.missions.db.Delete(rep.ID)
+	if s.saveFailed(w, "report mission", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1110,19 +1269,37 @@ func (s *Server) citrapAttachment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !s.canWriteMission(r, m) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "your mission role does not allow MISSION_WRITE"})
+			writeJSON(
+				w,
+				http.StatusForbidden,
+				map[string]string{"error": "your mission role does not allow MISSION_WRITE"},
+			)
 			return
 		}
 	}
-	res, code, err := s.storeUpload(w, r, Resource{Name: q.Get("filename"), Keywords: []string{"citrap", "attachment"}, Tool: "citrap", Submitter: id.Name,
-		CreatorUID: q.Get("clientUid"), Groups: s.identityGroups(id), UID: cot.NewUID()})
+	res, code, err := s.storeUpload(
+		w,
+		r,
+		Resource{
+			Name:       q.Get("filename"),
+			Keywords:   []string{"citrap", "attachment"},
+			Tool:       "citrap",
+			Submitter:  id.Name,
+			CreatorUID: q.Get("clientUid"),
+			Groups:     s.identityGroups(id),
+			UID:        cot.NewUID(),
+		},
+	)
 	if err != nil {
 		writeJSON(w, code, map[string]string{"error": err.Error()})
 		return
 	}
 	if reportID != "" {
 		if _, ok := s.missions.Get(reportID); ok {
-			s.missionPutContent(reportID, res, q.Get("clientUid"))
+			_, err := s.missionPutContent(reportID, res, q.Get("clientUid"))
+			if s.saveFailed(w, "attachment", err) {
+				return
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, legacyMetadata(res))

@@ -142,7 +142,12 @@ func parseFrames(b []byte) ([]frame, error) {
 				r.b = nil
 			}
 			f.fin = t&0x01 != 0
-		case t == frMaxData, t == frMaxStreamsBidi, t == frMaxStreamsUni, t == frDataBlocked, t == frStreamsBlockedB, t == frStreamsBlockedU:
+		case t == frMaxData,
+			t == frMaxStreamsBidi,
+			t == frMaxStreamsUni,
+			t == frDataBlocked,
+			t == frStreamsBlockedB,
+			t == frStreamsBlockedU:
 			f.maxValue = r.varint()
 		case t == frMaxStreamData, t == frStreamBlocked:
 			f.streamID = r.varint()
@@ -183,7 +188,8 @@ func parseFrames(b []byte) ([]frame, error) {
 
 func ackEliciting(frames []frame) bool {
 	for _, f := range frames {
-		if f.typ != frAck && f.typ != frAckECN && f.typ != frPadding && f.typ != frConnClose && f.typ != frConnCloseApp {
+		if f.typ != frAck && f.typ != frAckECN && f.typ != frPadding && f.typ != frConnClose &&
+			f.typ != frConnCloseApp {
 			return true
 		}
 	}

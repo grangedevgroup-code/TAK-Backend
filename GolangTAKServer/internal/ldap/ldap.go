@@ -230,8 +230,22 @@ func (c *conn) search(base string, scope int, filter string, attrs []string, lim
 			al = append(al, encStr(tagOctetString, a))
 		}
 	}
-	id, err := c.send(seq(opSearchRequest, encStr(tagOctetString, base), encInt(tagEnumerated, int64(scope)), encInt(tagEnumerated, 0),
-		encInt(tagInteger, int64(limit)), encInt(tagInteger, int64(c.timeout/time.Second)), encBool(false), f, seq(tagSequence, al...)))
+	id, err := c.send(
+		seq(
+			opSearchRequest,
+			encStr(tagOctetString, base),
+			encInt(tagEnumerated, int64(scope)),
+			encInt(tagEnumerated, 0),
+			encInt(
+				tagInteger,
+				int64(limit),
+			),
+			encInt(tagInteger, int64(c.timeout/time.Second)),
+			encBool(false),
+			f,
+			seq(tagSequence, al...),
+		),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +304,10 @@ func Authenticate(cfg Config, user, password string) (*Entry, error) {
 	}
 	defer c.close()
 	attrs := append([]string{"memberOf", "cn", "displayName", "mail"}, cfg.Attributes...)
-	filter := fill(firstNonEmpty(cfg.UserFilter, "(|(uid={user})(sAMAccountName={user})(userPrincipalName={user}))"), map[string]string{"user": EscapeFilter(user)})
+	filter := fill(
+		firstNonEmpty(cfg.UserFilter, "(|(uid={user})(sAMAccountName={user})(userPrincipalName={user}))"),
+		map[string]string{"user": EscapeFilter(user)},
+	)
 	find := func() (*Entry, error) {
 		list, err := c.search(cfg.BaseDN, ScopeSubtree, filter, attrs, 2)
 		if err != nil {

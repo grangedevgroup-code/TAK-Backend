@@ -143,11 +143,12 @@ func (h *Hub) qosAllowDelivery(c *Client, m *Message) bool {
 		st.delivered = map[string]time.Time{}
 	}
 	uid := m.Event.UID
-	if last, seen := st.delivered[uid]; seen && now.Sub(last) < time.Duration(r.ReportingRateLimitSeconds)*time.Second {
+	if last, seen := st.delivered[uid]; seen &&
+		now.Sub(last) < time.Duration(r.ReportingRateLimitSeconds)*time.Second {
 		return false
 	}
 	st.delivered[uid] = now
-	if len(st.delivered) > 20000 {
+	if len(st.delivered) > maxTrackedUIDs {
 		cut := now.Add(-time.Duration(r.ReportingRateLimitSeconds) * time.Second)
 		for k, t := range st.delivered {
 			if t.Before(cut) {
@@ -168,7 +169,11 @@ func (s *Server) qosConfJSON() map[string]any {
 	return map[string]any{
 		"deliveryRateLimiter": map[string]any{"enabled": q.DeliveryEnabled, "rateLimitRule": rules(q.DeliveryRules)},
 		"readRateLimiter":     map[string]any{"enabled": q.ReadEnabled, "rateLimitRule": rules(q.ReadRules)},
-		"dosRateLimiter":      map[string]any{"enabled": q.DOSEnabled, "intervalSeconds": q.DOSIntervalSeconds, "dosLimitRule": q.DOSRules},
+		"dosRateLimiter": map[string]any{
+			"enabled":         q.DOSEnabled,
+			"intervalSeconds": q.DOSIntervalSeconds,
+			"dosLimitRule":    q.DOSRules,
+		},
 	}
 }
 

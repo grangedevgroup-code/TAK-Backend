@@ -22,8 +22,14 @@ var (
 )
 
 func videoSDP() []byte {
-	return []byte("v=0\r\ns=Cam\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;sprop-parameter-sets=" +
-		base64.StdEncoding.EncodeToString(videoSPS) + "," + base64.StdEncoding.EncodeToString(videoPPS) + "\r\na=control:trackID=0\r\n")
+	return []byte(
+		"v=0\r\ns=Cam\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;sprop-parameter-sets=" +
+			base64.StdEncoding.EncodeToString(
+				videoSPS,
+			) + "," + base64.StdEncoding.EncodeToString(
+			videoPPS,
+		) + "\r\na=control:trackID=0\r\n",
+	)
 }
 
 func publishTestVideo(t *testing.T, raw string) *media.Client {
@@ -63,7 +69,13 @@ func publishTestVideo(t *testing.T, raw string) *media.Client {
 func TestLiveVideoServer(t *testing.T) {
 	rtspPort := freePort(t)
 	s := newTestServer(t, func(c *Config) {
-		c.Video = VideoServerConfig{Enabled: true, RTSPPort: rtspPort, AnonymousRead: true, RecordPaths: []string{"live"}, RecordMinutes: 30}
+		c.Video = VideoServerConfig{
+			Enabled:       true,
+			RTSPPort:      rtspPort,
+			AnonymousRead: true,
+			RecordPaths:   []string{"live"},
+			RecordMinutes: 30,
+		}
 	})
 	s.dir.AddUser("pilot", "pilot-password", false, nil)
 	base := "rtsp://127.0.0.1:" + strconv.Itoa(rtspPort) + "/live/uas1"
@@ -105,7 +117,8 @@ func TestLiveVideoServer(t *testing.T) {
 	var list struct {
 		Streams []streamView `json:"streams"`
 	}
-	if st != 200 || json.Unmarshal(body, &list) != nil || len(list.Streams) != 1 || !list.Streams[0].Browser || list.Streams[0].Publisher != "pilot" {
+	if st != 200 || json.Unmarshal(body, &list) != nil || len(list.Streams) != 1 || !list.Streams[0].Browser ||
+		list.Streams[0].Publisher != "pilot" {
 		t.Fatalf("streams: %d %s", st, body)
 	}
 
@@ -145,7 +158,14 @@ func TestLiveVideoServer(t *testing.T) {
 		t.Fatalf("recording: %+v", recs[0])
 	}
 	fileURL := plainURL(s, "/api/video/recordings/live/uas1/"+recs[0].File)
-	st, body = doReq(t, http.DefaultClient, "GET", fileURL, nil, map[string]string{"Authorization": "Bearer " + secret, "Range": "bytes=0-99"})
+	st, body = doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		fileURL,
+		nil,
+		map[string]string{"Authorization": "Bearer " + secret, "Range": "bytes=0-99"},
+	)
 	if st != http.StatusPartialContent || len(body) != 100 || string(body[4:8]) != "ftyp" {
 		t.Fatalf("ranged recording: %d %d", st, len(body))
 	}

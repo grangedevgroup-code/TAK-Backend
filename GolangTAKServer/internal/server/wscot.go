@@ -11,6 +11,11 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
+const (
+	wsCoTPingInterval = 20 * time.Second
+	wsCoTWriteTimeout = 30 * time.Second
+)
+
 func (s *Server) wsIdentity(r *http.Request) (*Identity, error) {
 	ip := requestIP(r)
 	if t := r.URL.Query().Get("token"); t != "" {
@@ -44,7 +49,15 @@ func (s *Server) serveWebSocketPort(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveCoTWebSocket(w http.ResponseWriter, r *http.Request) {
 	if !websocket.IsUpgrade(r) {
 		cfg := s.Config()
-		writeText(w, http.StatusOK, "GolangTAKServer CoT WebSocket endpoint. Connect a WebSocket client to ws://"+HostForURL(s.hostOf(r))+":"+itoa(cfg.Ports.WebSocket)+"/ and exchange CoT XML, one event per message.\n")
+		writeText(
+			w,
+			http.StatusOK,
+			"GolangTAKServer CoT WebSocket endpoint. Connect a WebSocket client to ws://"+HostForURL(
+				s.hostOf(r),
+			)+":"+itoa(
+				cfg.Ports.WebSocket,
+			)+"/ and exchange CoT XML, one event per message.\n",
+		)
 		return
 	}
 	s.serveWebSocket(w, r, false)
@@ -52,7 +65,11 @@ func (s *Server) serveCoTWebSocket(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveTakProtoWebSocket(w http.ResponseWriter, r *http.Request) {
 	if !websocket.IsUpgrade(r) {
-		writeText(w, http.StatusUpgradeRequired, "TAK protocol WebSocket endpoint: upgrade to a WebSocket and exchange binary TAK protobuf messages.\n")
+		writeText(
+			w,
+			http.StatusUpgradeRequired,
+			"TAK protocol WebSocket endpoint: upgrade to a WebSocket and exchange binary TAK protobuf messages.\n",
+		)
 		return
 	}
 	s.serveWebSocket(w, r, true)
@@ -96,7 +113,7 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request, proto bo
 		conn.Close(websocket.CloseTryAgainLater, "server at capacity")
 		return
 	}
-	s.log.Info("client connected", "kind", KindWebSocket, "remote", remote, "user", c.User(), "takproto", proto)
+	s.log.Info("client connected", append(c.LogAttrs(), "takproto", proto)...)
 	go s.wsWriter(c, conn, proto)
 	s.afterAuth(c)
 	st := &clientState{}
@@ -137,18 +154,18 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request, proto bo
 		}
 	}
 	s.hub.Remove(c)
-	s.log.Info("client disconnected", "kind", KindWebSocket, "remote", remote, "user", c.User(), "callsign", c.Callsign())
+	s.log.Info("client disconnected", c.LogAttrs()...)
 }
 
 func (s *Server) wsWriter(c *Client, conn *websocket.Conn, proto bool) {
-	ping := time.NewTicker(20 * time.Second)
+	ping := time.NewTicker(wsCoTPingInterval)
 	defer ping.Stop()
 	for {
 		select {
 		case <-c.closed:
 			return
 		case <-ping.C:
-			conn.SetWriteDeadline(time.Now().Add(20 * time.Second))
+			conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			if err := conn.Ping(nil); err != nil {
 				c.Close()
 				return
@@ -157,7 +174,7 @@ func (s *Server) wsWriter(c *Client, conn *websocket.Conn, proto bool) {
 			if m.SwitchProto || (proto && m.ForceXML) {
 				continue
 			}
-			conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			conn.SetWriteDeadline(time.Now().Add(wsCoTWriteTimeout))
 			b := m.XML()
 			if proto {
 				b = m.StreamFrame()

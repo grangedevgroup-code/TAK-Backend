@@ -45,12 +45,13 @@ line &lt;two&gt; <![CDATA[<raw & stuff>]]></remarks>
 	if again.String() != out {
 		t.Fatalf("not stable:\n%s\n%s", out, again.String())
 	}
-	if !strings.Contains(out, `callsign="Alpha &amp; Co"`) || !strings.Contains(out, "line &lt;two&gt; &lt;raw &amp; stuff&gt;") {
+	if !strings.Contains(out, `callsign="Alpha &amp; Co"`) ||
+		!strings.Contains(out, "line &lt;two&gt; &lt;raw &amp; stuff&gt;") {
 		t.Fatalf("escaping wrong: %s", out)
 	}
 }
 
-func TestErrors(t *testing.T) {
+func TestMalformedXMLIsRejected(t *testing.T) {
 	cases := []string{
 		``,
 		`   `,
@@ -113,7 +114,7 @@ func TestEntitiesAndEscaping(t *testing.T) {
 	}
 }
 
-func TestFragment(t *testing.T) {
+func TestParseFragmentSkipsJunkAndComments(t *testing.T) {
 	nodes, err := ParseFragment([]byte(`<a x="1"/> junk <b><c/></b><!-- c --><d>t</d>`))
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +124,7 @@ func TestFragment(t *testing.T) {
 	}
 }
 
-func TestEditing(t *testing.T) {
+func TestNodeEditingAddsAndFindsChildren(t *testing.T) {
 	n := New("detail")
 	n.AddNew("contact", "callsign", "A")
 	n.AddNew("marti").AddNew("dest", "callsign", "B")

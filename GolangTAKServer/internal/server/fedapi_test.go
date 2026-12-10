@@ -33,7 +33,8 @@ func TestFederationAPIGroupMapping(t *testing.T) {
 	if st, body := doReq(t, http.DefaultClient, "POST", plainURL(b, "/Marti/api/inputs"), strings.NewReader(`{"name":"ops","protocol":"stcp","port":`+itoa(port)+`,"auth":"anonymous","filtergroup":["Ops"]}`), h); st != 200 {
 		t.Fatalf("input: %d %s", st, body)
 	}
-	if st, body := doReq(t, http.DefaultClient, "POST", plainURL(b, "/Marti/api/federategroupsmap/"+url.PathEscape(fedID)+"?remoteGroup=__ANON__&localGroup=Ops"), nil, h); st != 200 || !strings.Contains(string(body), `"Ops"`) {
+	if st, body := doReq(t, http.DefaultClient, "POST", plainURL(b, "/Marti/api/federategroupsmap/"+url.PathEscape(fedID)+"?remoteGroup=__ANON__&localGroup=Ops"), nil, h); st != 200 ||
+		!strings.Contains(string(body), `"Ops"`) {
 		t.Fatalf("group map: %d %s", st, body)
 	}
 	ops := dialPort(t, port)
@@ -44,14 +45,30 @@ func TestFederationAPIGroupMapping(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	src.send(saXML("FED-A", "FEDA", 1, 1))
 	ops.expect(func(e *cot.Event) bool { return e.UID == "FED-A" }, "mapped group receives federated traffic")
-	anon.expectNone(func(e *cot.Event) bool { return e.UID == "FED-A" }, "unmapped group must not receive it", 700*time.Millisecond)
+	anon.expectNone(
+		func(e *cot.Event) bool { return e.UID == "FED-A" },
+		"unmapped group must not receive it",
+		700*time.Millisecond,
+	)
 	if st, body := doReq(t, http.DefaultClient, "POST", plainURL(b, "/Marti/api/federategroups"), strings.NewReader(`{"federateId":"`+fedID+`","group":"Nobody","direction":"OUTBOUND"}`), h); st != 200 {
 		t.Fatalf("outbound group: %d %s", st, body)
 	}
 	anon.send(saXML("ANON-2", "ANON2", 3, 3))
-	src.expectNone(func(e *cot.Event) bool { return e.UID == "ANON-2" }, "traffic outside the outbound groups must not federate", 700*time.Millisecond)
-	_, body := doReq(t, http.DefaultClient, "GET", plainURL(b, "/Marti/api/federatedetails/"+url.PathEscape(fedID)), nil, h)
-	if !strings.Contains(string(body), `"outboundGroup":["Nobody"]`) || !strings.Contains(string(body), `"__ANON__:Ops"`) {
+	src.expectNone(
+		func(e *cot.Event) bool { return e.UID == "ANON-2" },
+		"traffic outside the outbound groups must not federate",
+		700*time.Millisecond,
+	)
+	_, body := doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		plainURL(b, "/Marti/api/federatedetails/"+url.PathEscape(fedID)),
+		nil,
+		h,
+	)
+	if !strings.Contains(string(body), `"outboundGroup":["Nobody"]`) ||
+		!strings.Contains(string(body), `"__ANON__:Ops"`) {
 		t.Fatalf("details: %s", body)
 	}
 	_, body = doReq(t, http.DefaultClient, "GET", plainURL(b, "/Marti/api/federationconfig"), nil, h)

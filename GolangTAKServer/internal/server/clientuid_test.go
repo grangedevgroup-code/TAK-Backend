@@ -11,8 +11,14 @@ import (
 
 func ownSA(uid string) string {
 	now := time.Now().UTC()
-	return fmt.Sprintf(`<event version="2.0" uid="%s" type="a-f-G-U-C" how="m-g" time="%s" start="%s" stale="%s"><point lat="1" lon="1" hae="0" ce="9" le="9"/><detail><takv device="Pixel" platform="ATAK-CIV" os="34" version="5.5"/><contact callsign="%s" endpoint="*:-1:stcp"/><__group name="Red" role="Team Member"/></detail></event>`,
-		uid, now.Format(time.RFC3339), now.Format(time.RFC3339), now.Add(time.Minute).Format(time.RFC3339), uid)
+	return fmt.Sprintf(
+		`<event version="2.0" uid="%s" type="a-f-G-U-C" how="m-g" time="%s" start="%s" stale="%s"><point lat="1" lon="1" hae="0" ce="9" le="9"/><detail><takv device="Pixel" platform="ATAK-CIV" os="34" version="5.5"/><contact callsign="%s" endpoint="*:-1:stcp"/><__group name="Red" role="Team Member"/></detail></event>`,
+		uid,
+		now.Format(time.RFC3339),
+		now.Format(time.RFC3339),
+		now.Add(time.Minute).Format(time.RFC3339),
+		uid,
+	)
 }
 
 func TestValidateClientUIDAgainstEnrollment(t *testing.T) {
@@ -42,13 +48,23 @@ func TestValidateClientUIDAgainstEnrollment(t *testing.T) {
 	a.send(ownSA("ANDROID-1"))
 	b.expect(uidIs("ANDROID-1"), "position report from the enrolled device")
 	now := time.Now().UTC()
-	a.send(fmt.Sprintf(`<event version="2.0" uid="MARKER-1" type="a-h-G" how="h-g-i-g-o" time="%s" start="%s" stale="%s"><point lat="2" lon="2" hae="0" ce="9" le="9"/><detail><contact callsign="Enemy 1"/></detail></event>`,
-		now.Format(time.RFC3339), now.Format(time.RFC3339), now.Add(time.Minute).Format(time.RFC3339)))
+	a.send(
+		fmt.Sprintf(
+			`<event version="2.0" uid="MARKER-1" type="a-h-G" how="h-g-i-g-o" time="%s" start="%s" stale="%s"><point lat="2" lon="2" hae="0" ce="9" le="9"/><detail><contact callsign="Enemy 1"/></detail></event>`,
+			now.Format(time.RFC3339),
+			now.Format(time.RFC3339),
+			now.Add(time.Minute).Format(time.RFC3339),
+		),
+	)
 	b.expect(uidIs("MARKER-1"), "a marker with another uid")
 	b.send(ownSA("ANY-UID"))
 	time.Sleep(200 * time.Millisecond)
 	a.send(ownSA("SPOOFED"))
-	b.expectNone(uidIs("SPOOFED"), "position report with a uid the certificate was not enrolled for", 500*time.Millisecond)
+	b.expectNone(
+		uidIs("SPOOFED"),
+		"position report with a uid the certificate was not enrolled for",
+		500*time.Millisecond,
+	)
 	a.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for {
 		if _, err := a.r.Next(); err != nil {

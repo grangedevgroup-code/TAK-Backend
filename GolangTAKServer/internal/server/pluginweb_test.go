@@ -24,7 +24,15 @@ func webHelper() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/hello", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := plugin.UserOf(r)
-		fmt.Fprintf(w, "%s %s %v cookie=%q auth=%q", p.Setting("greeting", "?"), u.Name, ok, r.Header.Get("Cookie"), r.Header.Get("Authorization"))
+		fmt.Fprintf(
+			w,
+			"%s %s %v cookie=%q auth=%q",
+			p.Setting("greeting", "?"),
+			u.Name,
+			ok,
+			r.Header.Get("Cookie"),
+			r.Header.Get("Authorization"),
+		)
 	})
 	mux.HandleFunc("/submit", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -47,10 +55,25 @@ func TestPluginWebPagesAndSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(`{"name":"web","version":"2.0.0","description":"test pages","command":"x","http":true,"public":true,"page":"Test page",
-"settings":[{"key":"greeting","label":"Greeting","type":"text","default":"hello"},{"key":"apikey","label":"Key","type":"secret"},{"key":"mode","label":"Mode","type":"select","options":["a","b"]}]}`), 0o600)
+	os.WriteFile(
+		filepath.Join(dir, "plugin.json"),
+		[]byte(
+			`{"name":"web","version":"2.0.0","description":"test pages","command":"x","http":true,"public":true,"page":"Test page",
+"settings":[{"key":"greeting","label":"Greeting","type":"text","default":"hello"},{"key":"apikey","label":"Key","type":"secret"},{"key":"mode","label":"Mode","type":"select","options":["a","b"]}]}`,
+		),
+		0o600,
+	)
 	s := newTestServer(t, func(c *Config) {
-		c.Plugins = []PluginConfig{{Name: "web", Command: exe, Args: []string{"-test.run=^TestPluginHelperProcess$"}, Dir: dir, Enabled: true, Env: map[string]string{"GOLANGTAKSERVER_TEST_HELPER": "web"}}}
+		c.Plugins = []PluginConfig{
+			{
+				Name:    "web",
+				Command: exe,
+				Args:    []string{"-test.run=^TestPluginHelperProcess$"},
+				Dir:     dir,
+				Enabled: true,
+				Env:     map[string]string{"GOLANGTAKSERVER_TEST_HELPER": "web"},
+			},
+		}
 	})
 	s.dir.AddUser("viewer", "viewer-password", false, nil)
 	tok, _, _ := s.dir.CreateToken("viewer", "api", "t", time.Hour, 0)
@@ -91,11 +114,25 @@ func TestPluginWebPagesAndSettings(t *testing.T) {
 		_, body = doReq(t, http.DefaultClient, "GET", plainURL(s, "/plugins/web/hello"), nil, auth)
 		return strings.HasPrefix(string(body), "howdy ")
 	})
-	st, body = doReq(t, http.DefaultClient, "POST", plainURL(s, "/Marti/api/plugins/web/submit?track=7"), strings.NewReader("payload"), auth)
+	st, body = doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		plainURL(s, "/Marti/api/plugins/web/submit?track=7"),
+		strings.NewReader("payload"),
+		auth,
+	)
 	if st != 200 || string(body) != "POST track=7 payload" {
 		t.Fatalf("submit: %d %s", st, body)
 	}
-	st, body = doReq(t, http.DefaultClient, "PUT", plainURL(s, "/Marti/api/plugins/web/submit/result"), strings.NewReader("x"), auth)
+	st, body = doReq(
+		t,
+		http.DefaultClient,
+		"PUT",
+		plainURL(s, "/Marti/api/plugins/web/submit/result"),
+		strings.NewReader("x"),
+		auth,
+	)
 	if st != 200 || string(body) != "result x" {
 		t.Fatalf("submit result: %d %s", st, body)
 	}
@@ -106,7 +143,8 @@ func TestPluginWebPagesAndSettings(t *testing.T) {
 	_, body = doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/server-plugins"), nil, adminAuth)
 	var list []PluginStatus
 	json.Unmarshal(body, &list)
-	if len(list) != 1 || list[0].Version != "2.0.0" || list[0].Settings["apikey"] != secretMask || list[0].URL != "/plugins/web/" {
+	if len(list) != 1 || list[0].Version != "2.0.0" || list[0].Settings["apikey"] != secretMask ||
+		list[0].URL != "/plugins/web/" {
 		t.Fatalf("status: %s", body)
 	}
 	if st, _ := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/server-plugins/web/settings"), strings.NewReader(`{"apikey":"********","greeting":"yo"}`), adminAuth); st != 200 {

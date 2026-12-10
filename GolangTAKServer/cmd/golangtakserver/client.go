@@ -37,11 +37,14 @@ func openClient(dataDir string) (*client, error) {
 			return nil, err
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("no GolangTAKServer data in %s yet; run 'golangtakserver install' (or 'golangtakserver run') first, or pass --data DIR", dataDir)
+			return nil, fmt.Errorf(
+				"no GolangTAKServer data in %s yet; run 'golangtakserver install' (or 'golangtakserver run') first, or pass --data DIR",
+				dataDir,
+			)
 		}
 		return nil, err
 	}
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(serverAnswerTimeout)
 	for {
 		s, err := server.New(dataDir, server.Options{Version: version})
 		if err == nil {
@@ -69,7 +72,7 @@ func openClient(dataDir string) (*client, error) {
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("the server is running but did not answer: %w", rerr)
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(pollInterval)
 	}
 }
 
@@ -91,8 +94,16 @@ func remoteClient(dataDir string) (*client, error) {
 		return nil, err
 	}
 	host := localHost(cfg)
-	tr := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second}
-	c := &client{dataDir: dataDir, token: strings.TrimSpace(string(tok)), hc: &http.Client{Transport: tr, Timeout: 10 * time.Minute}}
+	tr := &http.Transport{
+		Proxy:               nil,
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	c := &client{
+		dataDir: dataDir,
+		token:   strings.TrimSpace(string(tok)),
+		hc:      &http.Client{Transport: tr, Timeout: 10 * time.Minute},
+	}
 	switch {
 	case cfg.Ports.HTTP > 0:
 		c.base = "http://" + net.JoinHostPort(host, strconv.Itoa(cfg.Ports.HTTP))
@@ -159,7 +170,7 @@ func apiError(status int, body []byte) error {
 		return errors.New(e.Error)
 	}
 	msg := strings.TrimSpace(string(body))
-	if msg == "" || len(msg) > 300 {
+	if msg == "" || len(msg) > maxShownErrorChars {
 		msg = http.StatusText(status)
 	}
 	return errors.New(msg)
@@ -177,7 +188,7 @@ func (c *client) call(method, path string, in, out any) error {
 	if err != nil {
 		return err
 	}
-	if st >= 400 {
+	if st >= http.StatusBadRequest {
 		return apiError(st, b)
 	}
 	if out != nil {

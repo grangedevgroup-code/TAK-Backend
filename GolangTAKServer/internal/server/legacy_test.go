@@ -18,7 +18,13 @@ func TestMigrateLegacyData(t *testing.T) {
 	os.WriteFile(cert, []byte("x"), 0o600)
 	os.WriteFile(filepath.Join(oldDir, "logs", "golangtak.log"), []byte("log"), 0o600)
 	os.WriteFile(filepath.Join(oldDir, "golangtak.lock"), nil, 0o600)
-	cfg, _ := json.Marshal(map[string]any{"peers": []map[string]string{{"name": "peer", "certFile": cert, "trustFile": oldDir + "/links/ca.pem"}}, "data": oldDir, "other": oldDir + "Extra"})
+	cfg, _ := json.Marshal(
+		map[string]any{
+			"peers": []map[string]string{{"name": "peer", "certFile": cert, "trustFile": oldDir + "/links/ca.pem"}},
+			"data":  oldDir,
+			"other": oldDir + "Extra",
+		},
+	)
 	os.WriteFile(ConfigPath(oldDir), cfg, 0o600)
 
 	moved, err := MigrateLegacyData(oldDir, newDir)
@@ -43,7 +49,9 @@ func TestMigrateLegacyData(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Peers[0]["certFile"] != filepath.Join(newDir, "links", "peer.pem") || got.Peers[0]["trustFile"] != newDir+"/links/ca.pem" || got.Data != newDir {
+	if got.Peers[0]["certFile"] != filepath.Join(newDir, "links", "peer.pem") ||
+		got.Peers[0]["trustFile"] != newDir+"/links/ca.pem" ||
+		got.Data != newDir {
 		t.Fatalf("paths not rewritten: %s", b)
 	}
 	if got.Other != oldDir+"Extra" {

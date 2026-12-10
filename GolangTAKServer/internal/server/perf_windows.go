@@ -52,7 +52,9 @@ func readOSStats(dir string) osStats {
 		st.MemTotal, st.MemAvail, st.HaveAvail = m.TotalPhys, m.AvailPhys, true
 	}
 	var idle, kernel, user syscall.Filetime
-	if r, _, _ := procGetSystemTimes.Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user))); r != 0 {
+	if r, _, _ := procGetSystemTimes.Call(
+		uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user)),
+	); r != 0 {
 		total := filetime64(kernel) + filetime64(user)
 		st.CPUTotal, st.CPUBusy, st.HaveCPU = total, total-filetime64(idle), total > 0
 	}
@@ -70,7 +72,10 @@ func readOSStats(dir string) osStats {
 	}
 	if p, err := syscall.UTF16PtrFromString(dir); err == nil {
 		var avail, total, free uint64
-		if r, _, _ := procGetDiskFreeSpace.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&avail)), uintptr(unsafe.Pointer(&total)), uintptr(unsafe.Pointer(&free))); r != 0 {
+		if r, _, _ := procGetDiskFreeSpace.Call(
+			uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&avail)),
+			uintptr(unsafe.Pointer(&total)), uintptr(unsafe.Pointer(&free)),
+		); r != 0 {
 			st.DiskTotal, st.DiskFree, st.HaveDisk = total, avail, total > 0
 		}
 	}

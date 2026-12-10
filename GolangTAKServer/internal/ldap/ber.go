@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"io"
+	"math"
 )
 
 var errBER = errors.New("ldap: malformed message")
@@ -56,7 +57,7 @@ func encInt(tag byte, v int64) []byte {
 	var b []byte
 	for {
 		b = append([]byte{byte(v)}, b...)
-		if (v >= -128 && v < 128) || len(b) >= 8 {
+		if (v >= math.MinInt8 && v <= math.MaxInt8) || len(b) >= 8 {
 			break
 		}
 		v >>= 8

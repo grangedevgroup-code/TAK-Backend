@@ -13,7 +13,12 @@ import (
 func TestFedEventFeedAndMissionGUIDs(t *testing.T) {
 	e := cot.New("FEED-1", "a-f-G-U-C", "m-g", time.Minute)
 	e.Point = cot.Point{Lat: 1.5, Lon: 2.5, Hae: 3, Ce: 4, Le: 5}
-	in := FedEvent{Event: e, Groups: []string{"Red"}, FeedUID: "8b1f8e1c-feed", MissionGUIDs: []string{"6f0c1b2a-0000-4000-8000-000000000001"}}
+	in := FedEvent{
+		Event:        e,
+		Groups:       []string{"Red"},
+		FeedUID:      "8b1f8e1c-feed",
+		MissionGUIDs: []string{"6f0c1b2a-0000-4000-8000-000000000001"},
+	}
 	out, err := UnmarshalFed(MarshalFed(in))
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +53,8 @@ func TestGeoEventMatchesOfficialDetailHandling(t *testing.T) {
 	if st := od.Child("status"); st == nil || st.Attr("battery") != "88" {
 		t.Fatalf("status %v", od)
 	}
-	if pl := od.Child("precisionlocation"); pl == nil || pl.Attr("geopointsrc") != "GPS" || pl.Attr("altsrc") != "DTED0" {
+	if pl := od.Child("precisionlocation"); pl == nil || pl.Attr("geopointsrc") != "GPS" ||
+		pl.Attr("altsrc") != "DTED0" {
 		t.Fatalf("precisionlocation %v", od)
 	}
 	if c := od.Child("contact"); c == nil || c.Attr("callsign") != "ALPHA" {
@@ -61,7 +67,11 @@ func TestGeoEventMatchesOfficialDetailHandling(t *testing.T) {
 
 func FuzzUnmarshalFed(f *testing.F) {
 	e := cot.New("FZ-1", "a-f-G", "m-g", time.Minute)
-	f.Add(MarshalFed(FedEvent{Event: e, Groups: []string{"Red"}, FeedUID: "feed", MissionGUIDs: []string{"g"}, MaxHops: 3}))
+	f.Add(
+		MarshalFed(
+			FedEvent{Event: e, Groups: []string{"Red"}, FeedUID: "feed", MissionGUIDs: []string{"g"}, MaxHops: 3},
+		),
+	)
 	f.Add([]byte{0x0a, 0x02, 0x4a, 0x00})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if fe, err := UnmarshalFed(b); err == nil && fe.Event != nil {

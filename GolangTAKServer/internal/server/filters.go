@@ -57,7 +57,8 @@ func (s *Server) enrolledUID(c *Client) string {
 }
 
 func validCoT(e *cot.Event) bool {
-	if e.Version == "" || e.UID == "" || e.Type == "" || e.How == "" || e.Time.IsZero() || e.Start.IsZero() || e.Stale.IsZero() {
+	if e.Version == "" || e.UID == "" || e.Type == "" || e.How == "" || e.Time.IsZero() || e.Start.IsZero() ||
+		e.Stale.IsZero() {
 		return false
 	}
 	for _, r := range e.Type {
@@ -69,7 +70,7 @@ func validCoT(e *cot.Event) bool {
 	if math.IsNaN(p.Lat) || math.IsNaN(p.Lon) || math.IsNaN(p.Hae) || math.IsNaN(p.Ce) || math.IsNaN(p.Le) {
 		return false
 	}
-	return p.Lat >= -90 && p.Lat <= 90 && p.Lon >= -180 && p.Lon <= 180 && p.Ce >= 0 && p.Le >= 0
+	return onGlobe(p.Lat, p.Lon) && p.Ce >= 0 && p.Le >= 0
 }
 
 func parseArea(v string) (*geoFilter, error) {
@@ -89,7 +90,7 @@ func parseArea(v string) (*geoFilter, error) {
 		}
 		f[i] = x
 	}
-	if f[0] < -90 || f[2] > 90 || f[0] >= f[2] || f[1] < -180 || f[3] > 180 || f[1] >= f[3] {
+	if !validArea(f[0], f[1], f[2], f[3]) {
 		return nil, errors.New("area corners are out of range or in the wrong order")
 	}
 	return &geoFilter{boxes: []bbox{{minLat: f[0], minLon: f[1], maxLat: f[2], maxLon: f[3]}}}, nil
@@ -144,7 +145,17 @@ func (s *Server) messageFilter(m *Message) bool {
 	}
 	if f.ValidateUID && !m.Source.Relay && isOwnSA(e) {
 		if want := s.enrolledUID(m.Source); want != "" && want != e.UID {
-			s.log.Warn("connection closed: position report with a uid that does not match the certificate's enrollment", "user", m.Source.User(), "uid", e.UID, "enrolled", want, "remote", m.Source.Remote)
+			s.log.Warn(
+				"connection closed: position report with a uid that does not match the certificate's enrollment",
+				"user",
+				m.Source.User(),
+				"uid",
+				e.UID,
+				"enrolled",
+				want,
+				"remote",
+				m.Source.Remote,
+			)
 			m.Source.Close()
 			return false
 		}

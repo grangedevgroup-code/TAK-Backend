@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// Lengths from 128 up are written in long form with a byte count first.
+const asn1LongLength = 128
+
 var (
 	oidSHA1      = asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}
 	oidSHA256    = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}
@@ -142,7 +145,12 @@ func makeCertID(h crypto.Hash, oid asn1.ObjectIdentifier, cert, issuer *x509.Cer
 	nh.Write(issuer.RawSubject)
 	kh := h.New()
 	kh.Write(key)
-	return certID{HashAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oid, Parameters: asn1.NullRawValue}, IssuerNameHash: nh.Sum(nil), IssuerKeyHash: kh.Sum(nil), SerialNumber: cert.SerialNumber}, nil
+	return certID{
+		HashAlgorithm:  pkix.AlgorithmIdentifier{Algorithm: oid, Parameters: asn1.NullRawValue},
+		IssuerNameHash: nh.Sum(nil),
+		IssuerKeyHash:  kh.Sum(nil),
+		SerialNumber:   cert.SerialNumber,
+	}, nil
 }
 
 func CreateRequest(cert, issuer *x509.Certificate) ([]byte, error) {
@@ -242,7 +250,8 @@ func ParseResponse(b []byte, cert, issuer *x509.Certificate, now time.Time) (OCS
 			continue
 		}
 		want, err := makeCertID(h, sr.CertID.HashAlgorithm.Algorithm, cert, issuer)
-		if err != nil || !bytes.Equal(want.IssuerNameHash, sr.CertID.IssuerNameHash) || !bytes.Equal(want.IssuerKeyHash, sr.CertID.IssuerKeyHash) {
+		if err != nil || !bytes.Equal(want.IssuerNameHash, sr.CertID.IssuerNameHash) ||
+			!bytes.Equal(want.IssuerKeyHash, sr.CertID.IssuerKeyHash) {
 			continue
 		}
 		const skew = 5 * time.Minute
@@ -272,7 +281,7 @@ func ParseResponse(b []byte, cert, issuer *x509.Certificate, now time.Time) (OCS
 }
 
 func asn1Length(n int) []byte {
-	if n < 128 {
+	if n < asn1LongLength {
 		return []byte{byte(n)}
 	}
 	var b []byte
@@ -289,7 +298,14 @@ type ResponseTemplate struct {
 	RevokedAt  time.Time
 }
 
-func CreateResponse(issuer, responder *x509.Certificate, key crypto.Signer, serial *big.Int, nameHash, keyHash []byte, hashOID asn1.ObjectIdentifier, t ResponseTemplate) ([]byte, error) {
+func CreateResponse(
+	issuer, responder *x509.Certificate,
+	key crypto.Signer,
+	serial *big.Int,
+	nameHash, keyHash []byte,
+	hashOID asn1.ObjectIdentifier,
+	t ResponseTemplate,
+) ([]byte, error) {
 	status := asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0}
 	switch t.Status {
 	case Revoked:
@@ -313,12 +329,23 @@ func CreateResponse(issuer, responder *x509.Certificate, key crypto.Signer, seri
 		return nil, err
 	}
 	sr := singleResponse{
-		CertID:     certID{HashAlgorithm: pkix.AlgorithmIdentifier{Algorithm: hashOID, Parameters: asn1.NullRawValue}, IssuerNameHash: nameHash, IssuerKeyHash: keyHash, SerialNumber: serial},
+		CertID: certID{
+			HashAlgorithm:  pkix.AlgorithmIdentifier{Algorithm: hashOID, Parameters: asn1.NullRawValue},
+			IssuerNameHash: nameHash,
+			IssuerKeyHash:  keyHash,
+			SerialNumber:   serial,
+		},
 		Status:     status,
 		ThisUpdate: t.ThisUpdate.UTC(),
 		NextUpdate: t.NextUpdate.UTC(),
 	}
-	tbs, err := asn1.Marshal(responseData{ResponderID: asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, IsCompound: true, Bytes: rid}, ProducedAt: time.Now().UTC().Truncate(time.Second), Responses: []singleResponse{sr}})
+	tbs, err := asn1.Marshal(
+		responseData{
+			ResponderID: asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, IsCompound: true, Bytes: rid},
+			ProducedAt:  time.Now().UTC().Truncate(time.Second),
+			Responses:   []singleResponse{sr},
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +370,11 @@ func CreateResponse(issuer, responder *x509.Certificate, key crypto.Signer, seri
 	if err != nil {
 		return nil, err
 	}
-	br := basicResponse{TBSResponseData: asn1.RawValue{FullBytes: tbs}, SignatureAlgorithm: pkix.AlgorithmIdentifier{Algorithm: sigAlg}, Signature: asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}}
+	br := basicResponse{
+		TBSResponseData:    asn1.RawValue{FullBytes: tbs},
+		SignatureAlgorithm: pkix.AlgorithmIdentifier{Algorithm: sigAlg},
+		Signature:          asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)},
+	}
 	if !bytes.Equal(responder.Raw, issuer.Raw) {
 		br.Certificates = []asn1.RawValue{{FullBytes: responder.Raw}}
 	}

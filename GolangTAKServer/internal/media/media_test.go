@@ -36,8 +36,14 @@ func TestParseSPS(t *testing.T) {
 }
 
 func testSDP() []byte {
-	return []byte("v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=Test\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;sprop-parameter-sets=" +
-		base64.StdEncoding.EncodeToString(testSPS) + "," + base64.StdEncoding.EncodeToString(testPPS) + "\r\na=control:streamid=0\r\n")
+	return []byte(
+		"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=Test\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;sprop-parameter-sets=" +
+			base64.StdEncoding.EncodeToString(
+				testSPS,
+			) + "," + base64.StdEncoding.EncodeToString(
+			testPPS,
+		) + "\r\na=control:streamid=0\r\n",
+	)
 }
 
 func fakeAU(i int) AccessUnit {
@@ -69,7 +75,8 @@ func TestH264RoundTrip(t *testing.T) {
 			d.Push(h, payload)
 		}
 	}
-	if len(got) != 3 || !got[0].Key || got[1].Key || len(got[0].NALUs) != 3 || !bytes.Equal(got[0].NALUs[2], fakeAU(0).NALUs[2]) {
+	if len(got) != 3 || !got[0].Key || got[1].Key || len(got[0].NALUs) != 3 ||
+		!bytes.Equal(got[0].NALUs[2], fakeAU(0).NALUs[2]) {
 		t.Fatalf("depacketized %d units", len(got))
 	}
 	if !bytes.Equal(d.SPS, testSPS) {
@@ -265,7 +272,12 @@ func TestRTSPUDPPlayback(t *testing.T) {
 		t.Fatal(err)
 	}
 	lp := rtp.LocalAddr().(*net.UDPAddr).Port
-	resp, err := c.Do("SETUP", c.trackURL(desc.Tracks[0]), map[string]string{"Transport": fmt.Sprintf("RTP/AVP;unicast;client_port=%d-%d", lp, lp+1)}, nil)
+	resp, err := c.Do(
+		"SETUP",
+		c.trackURL(desc.Tracks[0]),
+		map[string]string{"Transport": fmt.Sprintf("RTP/AVP;unicast;client_port=%d-%d", lp, lp+1)},
+		nil,
+	)
 	if err != nil || !strings.Contains(resp.Get("transport"), fmt.Sprintf("server_port=%d-%d", port, port+1)) {
 		t.Fatalf("setup: %v %v", err, resp)
 	}
@@ -377,7 +389,13 @@ func digestProxy(ln net.Listener, upstream string) {
 				}
 				ah := req.Get("authorization")
 				if !strings.HasPrefix(ah, "Digest ") || !strings.Contains(ah, `username="admin"`) {
-					writeResponse(nc, req.Get("cseq"), 401, map[string]string{"WWW-Authenticate": `Digest realm="cam", nonce="abc123"`}, nil)
+					writeResponse(
+						nc,
+						req.Get("cseq"),
+						401,
+						map[string]string{"WWW-Authenticate": `Digest realm="cam", nonce="abc123"`},
+						nil,
+					)
 					continue
 				}
 				p := digestParams(ah[7:])
@@ -387,7 +405,12 @@ func digestProxy(ln net.Listener, upstream string) {
 					return
 				}
 				var b strings.Builder
-				fmt.Fprintf(&b, "%s %s RTSP/1.0\r\n", req.Method, strings.Replace(req.URL, ln.Addr().String(), upstream, 1))
+				fmt.Fprintf(
+					&b,
+					"%s %s RTSP/1.0\r\n",
+					req.Method,
+					strings.Replace(req.URL, ln.Addr().String(), upstream, 1),
+				)
 				for k, v := range req.Header {
 					if k != "authorization" && k != "content-length" {
 						fmt.Fprintf(&b, "%s: %s\r\n", k, v)
@@ -438,7 +461,25 @@ func TestFFmpegInterop(t *testing.T) {
 	_, reg, addr := startServer(t, nil, freeUDPPair(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	pub := exec.CommandContext(ctx, filepath.Join(bin, "ffmpeg"), "-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1", "-i", clip, "-c", "copy", "-f", "rtsp", "-rtsp_transport", "udp", "rtsp://"+addr+"/ff/test")
+	pub := exec.CommandContext(
+		ctx,
+		filepath.Join(bin, "ffmpeg"),
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-re",
+		"-stream_loop",
+		"-1",
+		"-i",
+		clip,
+		"-c",
+		"copy",
+		"-f",
+		"rtsp",
+		"-rtsp_transport",
+		"udp",
+		"rtsp://"+addr+"/ff/test",
+	)
 	var pubErr bytes.Buffer
 	pub.Stderr = &pubErr
 	if err := pub.Start(); err != nil {
@@ -452,7 +493,8 @@ func TestFFmpegInterop(t *testing.T) {
 	st := waitStream(t, reg, "ff/test")
 
 	for _, transport := range []string{"tcp", "udp"} {
-		out, err := exec.Command(filepath.Join(bin, "ffprobe"), "-hide_banner", "-loglevel", "error", "-rtsp_transport", transport, "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", "rtsp://"+addr+"/ff/test").CombinedOutput()
+		out, err := exec.Command(filepath.Join(bin, "ffprobe"), "-hide_banner", "-loglevel", "error", "-rtsp_transport", transport, "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", "rtsp://"+addr+"/ff/test").
+			CombinedOutput()
 		if err != nil || !strings.Contains(string(out), "h264,640,360") {
 			t.Fatalf("ffprobe over %s: %v %s", transport, err, out)
 		}
@@ -498,17 +540,20 @@ func TestFFmpegInterop(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	out, err := exec.Command(filepath.Join(bin, "ffprobe"), "-hide_banner", "-loglevel", "error", "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", hs.URL+"/index.m3u8").CombinedOutput()
+	out, err := exec.Command(filepath.Join(bin, "ffprobe"), "-hide_banner", "-loglevel", "error", "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", hs.URL+"/index.m3u8").
+		CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "h264,640,360") {
 		t.Fatalf("ffprobe hls: %v %s", err, out)
 	}
-	frames, err := exec.Command(filepath.Join(bin, "ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", hs.URL+"/index.m3u8", "-frames:v", "25", "-f", "null", "-").CombinedOutput()
+	frames, err := exec.Command(filepath.Join(bin, "ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", hs.URL+"/index.m3u8", "-frames:v", "25", "-f", "null", "-").
+		CombinedOutput()
 	if err != nil {
 		t.Fatalf("decoding hls: %v %s", err, frames)
 	}
 	rec := filepath.Join(t.TempDir(), "ff.mp4")
 	w := recordFor(t, l, rec, 3*time.Second)
-	out, err = exec.Command(filepath.Join(bin, "ffprobe"), "-hide_banner", "-loglevel", "error", "-count_frames", "-show_entries", "stream=codec_name,nb_read_frames:format=duration", "-of", "default=nw=1", rec).CombinedOutput()
+	out, err = exec.Command(filepath.Join(bin, "ffprobe"), "-hide_banner", "-loglevel", "error", "-count_frames", "-show_entries", "stream=codec_name,nb_read_frames:format=duration", "-of", "default=nw=1", rec).
+		CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "codec_name=h264") {
 		t.Fatalf("ffprobe recording: %v %s", err, out)
 	}
@@ -542,14 +587,57 @@ func TestFFmpegRTMP(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	src := []string{"-f", "lavfi", "-re", "-i", "testsrc=size=640x360:rate=25", "-f", "lavfi", "-re", "-i", "sine=frequency=440:sample_rate=48000", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k"}
-	bad := exec.CommandContext(ctx, filepath.Join(bin, "ffmpeg"), append(append([]string{"-hide_banner", "-loglevel", "error"}, src...), "-t", "2", "-f", "flv", "rtmp://"+ln.Addr().String()+"/live/drone?user=pilot&pass=wrong")...)
+	src := []string{
+		"-f",
+		"lavfi",
+		"-re",
+		"-i",
+		"testsrc=size=640x360:rate=25",
+		"-f",
+		"lavfi",
+		"-re",
+		"-i",
+		"sine=frequency=440:sample_rate=48000",
+		"-c:v",
+		"libx264",
+		"-preset",
+		"ultrafast",
+		"-tune",
+		"zerolatency",
+		"-g",
+		"25",
+		"-pix_fmt",
+		"yuv420p",
+		"-c:a",
+		"aac",
+		"-b:a",
+		"64k",
+	}
+	bad := exec.CommandContext(
+		ctx,
+		filepath.Join(bin, "ffmpeg"),
+		append(
+			append([]string{"-hide_banner", "-loglevel", "error"}, src...),
+			"-t",
+			"2",
+			"-f",
+			"flv",
+			"rtmp://"+ln.Addr().String()+"/live/drone?user=pilot&pass=wrong",
+		)...)
 	bad.Run()
 	if _, ok := reg.Get("live/drone"); ok {
 		t.Fatal("wrong password published")
 	}
 	var pubErr bytes.Buffer
-	pub := exec.CommandContext(ctx, filepath.Join(bin, "ffmpeg"), append(append([]string{"-hide_banner", "-loglevel", "error"}, src...), "-f", "flv", "rtmp://"+ln.Addr().String()+"/live/drone?user=pilot&pass=pw")...)
+	pub := exec.CommandContext(
+		ctx,
+		filepath.Join(bin, "ffmpeg"),
+		append(
+			append([]string{"-hide_banner", "-loglevel", "error"}, src...),
+			"-f",
+			"flv",
+			"rtmp://"+ln.Addr().String()+"/live/drone?user=pilot&pass=pw",
+		)...)
 	pub.Stderr = &pubErr
 	if err := pub.Start(); err != nil {
 		t.Fatal(err)
@@ -558,11 +646,13 @@ func TestFFmpegRTMP(t *testing.T) {
 	if st.Publisher != "pilot" || len(st.Desc.Tracks) != 2 {
 		t.Fatalf("stream %+v tracks %d: %s", st.Publisher, len(st.Desc.Tracks), pubErr.String())
 	}
-	out, err := exec.Command(filepath.Join(bin, "ffprobe"), "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-show_entries", "stream=codec_name,width,height,sample_rate", "-of", "csv=p=0", "rtsp://"+rtspAddr+"/live/drone").CombinedOutput()
+	out, err := exec.Command(filepath.Join(bin, "ffprobe"), "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-show_entries", "stream=codec_name,width,height,sample_rate", "-of", "csv=p=0", "rtsp://"+rtspAddr+"/live/drone").
+		CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "h264,640,360") || !strings.Contains(string(out), "aac,48000") {
 		t.Fatalf("ffprobe: %v %s / %s", err, out, pubErr.String())
 	}
-	frames, err := exec.Command(filepath.Join(bin, "ffmpeg"), "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", "rtsp://"+rtspAddr+"/live/drone", "-t", "2", "-f", "null", "-").CombinedOutput()
+	frames, err := exec.Command(filepath.Join(bin, "ffmpeg"), "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", "rtsp://"+rtspAddr+"/live/drone", "-t", "2", "-f", "null", "-").
+		CombinedOutput()
 	if err != nil {
 		t.Fatalf("decoding the relayed RTMP stream: %v %s", err, frames)
 	}
@@ -626,10 +716,23 @@ func TestRecordMP4(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b[4:8]) != "ftyp" || !bytes.Contains(b[:4096], []byte("moov")) || !bytes.Contains(b[:4096], []byte("stss")) || uint64(len(b)) < w.Bytes() {
+	if string(b[4:8]) != "ftyp" || !bytes.Contains(b[:4096], []byte("moov")) ||
+		!bytes.Contains(b[:4096], []byte("stss")) ||
+		uint64(len(b)) < w.Bytes() {
 		t.Fatal("recording is not a progressive MP4")
 	}
 	if len(w.samples) < 20 || !w.samples[0].key {
 		t.Fatalf("samples %d first key %v", len(w.samples), len(w.samples) > 0 && w.samples[0].key)
+	}
+}
+
+func TestTrackRunShorterThanItsSamplesIsAnError(t *testing.T) {
+	b := []byte{0, 0, 0x02, 0x00, 0, 0, 0, 3, 0, 0, 0, 9}
+	samples, err := parseTrun(b)
+	if !errors.Is(err, errShortTrun) {
+		t.Fatalf("err = %v, want errShortTrun", err)
+	}
+	if len(samples) != 1 || samples[0].size != 9 {
+		t.Fatalf("samples = %+v, want the one complete sample", samples)
 	}
 }

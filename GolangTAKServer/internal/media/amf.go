@@ -6,6 +6,13 @@ import (
 	"math"
 )
 
+// AMF0 type markers past the small ones, and the size of an encoded date.
+const (
+	amfDate       = 11
+	amfLongString = 12
+	amfDateBytes  = 11
+)
+
 type amfObject map[string]any
 
 type amfUndefined struct{}
@@ -87,7 +94,7 @@ func amfValue(b []byte, depth int) (any, int, error) {
 	case 2:
 		s, n, err := amfString(b[1:], false)
 		return s, n + 1, err
-	case 12:
+	case amfLongString:
 		s, n, err := amfString(b[1:], true)
 		return s, n + 1, err
 	case 3:
@@ -121,11 +128,11 @@ func amfValue(b []byte, depth int) (any, int, error) {
 			}
 		}
 		return arr, pos, nil
-	case 11:
-		if len(b) < 11 {
+	case amfDate:
+		if len(b) < amfDateBytes {
 			return nil, 0, errAMF
 		}
-		return math.Float64frombits(binary.BigEndian.Uint64(b[1:])), 11, nil
+		return math.Float64frombits(binary.BigEndian.Uint64(b[1:])), amfDateBytes, nil
 	}
 	return nil, 0, errAMF
 }

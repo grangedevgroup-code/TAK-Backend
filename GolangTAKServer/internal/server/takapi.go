@@ -44,7 +44,7 @@ func (s *Server) martiFilePutMetadata(w http.ResponseWriter, r *http.Request) {
 	for _, v := range q["keywords"] {
 		keywords = append(keywords, splitList(v)...)
 	}
-	s.res.Update(res.UID, func(x *Resource) {
+	_, err := s.res.Update(res.UID, func(x *Resource) {
 		if u := q.Get("user"); u != "" {
 			x.Submitter = u
 		}
@@ -58,6 +58,9 @@ func (s *Server) martiFilePutMetadata(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
+	if s.saveFailed(w, "file details", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -75,7 +78,7 @@ func (s *Server) martiSetMetadata(w http.ResponseWriter, r *http.Request) {
 	value := strings.TrimSpace(strings.Trim(strings.TrimSpace(string(body)), `"`))
 	field := strings.ToLower(r.PathValue("metadata"))
 	var fail string
-	s.res.Update(res.UID, func(x *Resource) {
+	_, err := s.res.Update(res.UID, func(x *Resource) {
 		switch field {
 		case "tool":
 			x.Tool = firstNonEmpty(value, "public")
@@ -107,6 +110,9 @@ func (s *Server) martiSetMetadata(w http.ResponseWriter, r *http.Request) {
 			fail = "unknown metadata field " + r.PathValue("metadata")
 		}
 	})
+	if s.saveFailed(w, "file details", err) {
+		return
+	}
 	if fail != "" {
 		writeText(w, http.StatusBadRequest, fail)
 		return
@@ -145,7 +151,10 @@ func (s *Server) takUserJSON(c *Client) map[string]any {
 		connType = "WEBSOCKET"
 	}
 	return map[string]any{
-		"id": strconv.FormatUint(c.ID, 10), "connectionId": strconv.FormatUint(c.ID, 10), "name": firstNonEmpty(user, "anonymous"),
+		"id": strconv.FormatUint(
+			c.ID,
+			10,
+		), "connectionId": strconv.FormatUint(c.ID, 10), "name": firstNonEmpty(user, "anonymous"),
 		"connectionType": connType, "address": remoteIP(c.Remote), "created": isoTime(c.Connected), "authorities": authorities,
 		"uid": c.UID(), "callsign": c.Callsign(), "groups": groups,
 	}
@@ -197,7 +206,11 @@ func (s *Server) martiGroupMembers(w http.ResponseWriter, r *http.Request) {
 	out := map[string][]string{}
 	for _, u := range s.dir.Users() {
 		for _, g := range append(append([]string{}, u.In...), u.Out...) {
-			if len(want) > 0 && !slices.ContainsFunc(want, func(f string) bool { return strings.Contains(strings.ToLower(g), strings.ToLower(f)) }) {
+			if len(want) > 0 &&
+				!slices.ContainsFunc(
+					want,
+					func(f string) bool { return strings.Contains(strings.ToLower(g), strings.ToLower(f)) },
+				) {
 				continue
 			}
 			if !slices.Contains(out[g], u.Name) {
@@ -233,7 +246,9 @@ func (s *Server) martiCotByUIDs(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if s.history != nil {
-			if evs := s.history.Query(historyQuery{UID: uid, Limit: 1, Latest: true, Can: s.historyFilter(id)}); len(evs) > 0 {
+			if evs := s.history.Query(historyQuery{UID: uid, Limit: 1, Latest: true, Can: s.historyFilter(id)}); len(
+				evs,
+			) > 0 {
 				b.Write(evs[len(evs)-1].XML())
 			}
 		}

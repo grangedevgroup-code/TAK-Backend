@@ -23,7 +23,12 @@ import (
 func federateHandshake(t *testing.T, s *Server, cert tls.Certificate) error {
 	t.Helper()
 	cfg := &tls.Config{InsecureSkipVerify: true, Certificates: []tls.Certificate{cert}} // #nosec G402 -- test client; only the server side verification is under test
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", "127.0.0.1:"+strconv.Itoa(s.Config().Ports.Federation), cfg)
+	conn, err := tls.DialWithDialer(
+		&net.Dialer{Timeout: 5 * time.Second},
+		"tcp",
+		"127.0.0.1:"+strconv.Itoa(s.Config().Ports.Federation),
+		cfg,
+	)
 	if err != nil {
 		return err
 	}
@@ -63,12 +68,27 @@ func TestFederationCRLRejectsRevokedFederate(t *testing.T) {
 	if err := federateHandshake(t, s, badTLS); err != nil {
 		t.Fatalf("federate rejected before any revocation list was loaded: %v", err)
 	}
-	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: time.Now().Add(-time.Minute), NextUpdate: time.Now().Add(time.Hour),
-		RevokedCertificateEntries: []x509.RevocationListEntry{{SerialNumber: bad.SerialNumber, RevocationTime: time.Now()}}}, other.Cert, other.Key)
+	der, err := x509.CreateRevocationList(
+		rand.Reader,
+		&x509.RevocationList{
+			Number:     big.NewInt(1),
+			ThisUpdate: time.Now().Add(-time.Minute),
+			NextUpdate: time.Now().Add(time.Hour),
+			RevokedCertificateEntries: []x509.RevocationListEntry{
+				{SerialNumber: bad.SerialNumber, RevocationTime: time.Now()},
+			},
+		},
+		other.Cert,
+		other.Key,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(filepath.Join(s.DataDir, "partner.crl"), pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der}), 0o600)
+	os.WriteFile(
+		filepath.Join(s.DataDir, "partner.crl"),
+		pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der}),
+		0o600,
+	)
 	os.WriteFile(filepath.Join(s.DataDir, "junk.crl"), []byte("not a crl"), 0o600)
 	admin := adminHeaders(t, s)
 	if st, b := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/settings"), strings.NewReader(`{"certificates":{"revocation":{"crlFiles":["junk.crl"]}}}`), admin); st != http.StatusBadRequest {
@@ -99,7 +119,8 @@ func TestFederationCRLRejectsRevokedFederate(t *testing.T) {
 		} `json:"crls"`
 	}
 	json.Unmarshal(b, &info)
-	if len(info.CRLs) != 1 || !info.CRLs[0].Loaded || info.CRLs[0].Revoked != 1 || !strings.Contains(info.CRLs[0].Issuer, "Partner CA") {
+	if len(info.CRLs) != 1 || !info.CRLs[0].Loaded || info.CRLs[0].Revoked != 1 ||
+		!strings.Contains(info.CRLs[0].Issuer, "Partner CA") {
 		t.Fatalf("revocation status %s", b)
 	}
 	certPEM, keyPEM, _, err := s.pki.NewClientPEM("own-user", time.Hour)

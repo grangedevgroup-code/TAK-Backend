@@ -16,8 +16,14 @@ func (s *Server) takAdminRoutes(m, a func(string, http.HandlerFunc)) {
 	m("GET /Marti/api/inputs/storeForwardChat/enabled", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.envelope("java.lang.Boolean", s.Config().Retention.ChatDays > 0))
 	})
-	a("PUT /Marti/api/inputs/storeForwardChat/enable", func(w http.ResponseWriter, r *http.Request) { s.setStoreForward(w, true) })
-	a("PUT /Marti/api/inputs/storeForwardChat/disable", func(w http.ResponseWriter, r *http.Request) { s.setStoreForward(w, false) })
+	a(
+		"PUT /Marti/api/inputs/storeForwardChat/enable",
+		func(w http.ResponseWriter, r *http.Request) { s.setStoreForward(w, true) },
+	)
+	a(
+		"PUT /Marti/api/inputs/storeForwardChat/disable",
+		func(w http.ResponseWriter, r *http.Request) { s.setStoreForward(w, false) },
+	)
 	m("GET /Marti/api/subscription/{uid}", s.martiSubscriptionOne)
 	a("POST /Marti/api/subscriptions/add", s.martiSubscriptionAdd)
 	a("POST /Marti/api/subscriptions/incognito/{uid}", s.martiSubscriptionIncognito)
@@ -102,7 +108,15 @@ func (s *Server) martiSubscriptionFilterPut(w http.ResponseWriter, r *http.Reque
 	}
 	g := &geoFilter{allTAK: strings.EqualFold(gf.Attr("filterTAKClients"), "false")}
 	for _, b := range gf.All("boundingBox") {
-		g.boxes = append(g.boxes, bbox{minLat: parseF(b.Attr("minLatitude")), minLon: parseF(b.Attr("minLongitude")), maxLat: parseF(b.Attr("maxLatitude")), maxLon: parseF(b.Attr("maxLongitude"))})
+		g.boxes = append(
+			g.boxes,
+			bbox{
+				minLat: parseF(b.Attr("minLatitude")),
+				minLon: parseF(b.Attr("minLongitude")),
+				maxLat: parseF(b.Attr("maxLatitude")),
+				maxLon: parseF(b.Attr("maxLongitude")),
+			},
+		)
 	}
 	if len(g.boxes) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the filter has no boundingBox"})
@@ -128,12 +142,15 @@ func (s *Server) martiSubscriptionDelete(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		removed := false
-		s.UpdateConfig(func(c *Config) error {
+		_, err := s.UpdateConfig(func(c *Config) error {
 			n := len(c.Peers)
 			c.Peers = slices.DeleteFunc(c.Peers, func(p PeerConfig) bool { return p.Name == b })
 			removed = len(c.Peers) != n
 			return nil
 		})
+		if s.saveFailed(w, "subscription settings", err) {
+			return
+		}
 		if removed {
 			s.reloadPeers()
 		} else if c := s.clientByUID(b); c != nil {
@@ -166,15 +183,28 @@ func (s *Server) martiSubscriptionAdd(w http.ResponseWriter, r *http.Request) {
 	body.UID = strings.TrimSpace(body.UID)
 	proto := strings.ToLower(strings.TrimSpace(body.Protocol))
 	port, err := strconv.Atoi(strings.TrimSpace(body.Port))
-	if body.UID == "" || body.Address == "" || err != nil || port < 1 || port > 65535 || (proto != "tcp" && proto != "udp" && proto != "stcp" && proto != "tls") {
+	validPort := err == nil && port >= 1 && port <= maxPort
+	validProto := proto == "tcp" || proto == "udp" || proto == "stcp" || proto == "tls"
+	if body.UID == "" || body.Address == "" || !validPort || !validProto {
 		writeJSON(w, http.StatusBadRequest, s.envelope("SubscriptionInfo", nil))
 		return
 	}
 	if strings.TrimSpace(body.XPath) != "" && strings.TrimSpace(body.XPath) != "*" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "xpath subscriptions are not supported; use Message filters or groups instead"})
+		writeJSON(
+			w,
+			http.StatusBadRequest,
+			map[string]string{"error": "xpath subscriptions are not supported; use Message filters or groups instead"},
+		)
 		return
 	}
-	p := PeerConfig{Name: body.UID, URL: proto + "://" + net.JoinHostPort(strings.TrimSpace(body.Address), strconv.Itoa(port)), Enabled: true, Direction: "out", Groups: splitList(body.FilterGroups), NoPresence: true}
+	p := PeerConfig{
+		Name:       body.UID,
+		URL:        proto + "://" + net.JoinHostPort(strings.TrimSpace(body.Address), strconv.Itoa(port)),
+		Enabled:    true,
+		Direction:  "out",
+		Groups:     splitList(body.FilterGroups),
+		NoPresence: true,
+	}
 	_, err = s.UpdateConfig(func(c *Config) error {
 		if slices.ContainsFunc(c.Peers, func(x PeerConfig) bool { return x.Name == p.Name }) {
 			return errors.New("a subscription or link with that uid already exists")
@@ -187,5 +217,18 @@ func (s *Server) martiSubscriptionAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reloadPeers()
-	writeJSON(w, http.StatusCreated, s.envelope("SubscriptionInfo", map[string]any{"uid": p.Name, "clientUid": p.Name, "to": proto + ":" + body.Address + ":" + strconv.Itoa(port), "protocol": proto, "groups": p.Groups}))
+	writeJSON(
+		w,
+		http.StatusCreated,
+		s.envelope(
+			"SubscriptionInfo",
+			map[string]any{
+				"uid":       p.Name,
+				"clientUid": p.Name,
+				"to":        proto + ":" + body.Address + ":" + strconv.Itoa(port),
+				"protocol":  proto,
+				"groups":    p.Groups,
+			},
+		),
+	)
 }

@@ -8,6 +8,9 @@ import (
 	"unicode/utf16"
 )
 
+// The first two OID arcs share one value as first times 40 plus second.
+const oidFirstArcScale = 40
+
 var errDER = errors.New("pki: malformed DER")
 
 func appendLength(b []byte, n int) []byte {
@@ -71,7 +74,7 @@ func oid(ids ...int) []byte {
 		panic("pki: short oid")
 	}
 	var b []byte
-	b = appendBase128(b, ids[0]*40+ids[1])
+	b = appendBase128(b, ids[0]*oidFirstArcScale+ids[1])
 	for _, id := range ids[2:] {
 		b = appendBase128(b, id)
 	}

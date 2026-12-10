@@ -4,6 +4,14 @@ import (
 	"encoding/binary"
 )
 
+const (
+	// Minor version written in the ftyp box of every MP4 file.
+	mp4MinorVersion = 512
+
+	// The hdlr box has 12 reserved zero bytes before the handler name.
+	hdlrReservedBytes = 12
+)
+
 func box(typ string, parts ...[]byte) []byte {
 	n := 8
 	for _, p := range parts {
@@ -35,25 +43,96 @@ func cat(parts ...[]byte) []byte {
 	return out
 }
 
-var unityMatrix = cat(u32(0x00010000), u32(0), u32(0), u32(0), u32(0x00010000), u32(0), u32(0), u32(0), u32(0x40000000))
+var unityMatrix = cat(
+	u32(0x00010000),
+	u32(0),
+	u32(0),
+	u32(0),
+	u32(0x00010000),
+	u32(0),
+	u32(0),
+	u32(0),
+	u32(0x40000000),
+)
 
 func avcC(sps, pps []byte) []byte {
-	return box("avcC", []byte{1, sps[1], sps[2], sps[3], 0xff, 0xe1}, u16(uint16(len(sps))), sps, []byte{1}, u16(uint16(len(pps))), pps)
+	return box(
+		"avcC",
+		[]byte{1, sps[1], sps[2], sps[3], 0xff, 0xe1},
+		u16(uint16(len(sps))),
+		sps,
+		[]byte{1},
+		u16(uint16(len(pps))),
+		pps,
+	)
 }
 
 func InitSegment(sps, pps []byte, info SPSInfo, timescale uint32) []byte {
 	w, h := uint16(info.Width), uint16(info.Height)
-	ftyp := box("ftyp", []byte("iso5"), u32(512), []byte("iso5iso6mp41avc1"))
-	mvhd := fullBox("mvhd", 0, 0, u32(0), u32(0), u32(1000), u32(0), u32(0x00010000), u16(0x0100), make([]byte, 10), unityMatrix, make([]byte, 24), u32(2))
-	tkhd := fullBox("tkhd", 0, 3, u32(0), u32(0), u32(1), u32(0), u32(0), make([]byte, 8), u16(0), u16(0), u16(0), u16(0), unityMatrix, u32(uint32(w)<<16), u32(uint32(h)<<16))
+	ftyp := box("ftyp", []byte("iso5"), u32(mp4MinorVersion), []byte("iso5iso6mp41avc1"))
+	mvhd := fullBox(
+		"mvhd",
+		0,
+		0,
+		u32(0),
+		u32(0),
+		u32(1000),
+		u32(0),
+		u32(0x00010000),
+		u16(0x0100),
+		make([]byte, 10),
+		unityMatrix,
+		make([]byte, 24),
+		u32(2),
+	)
+	tkhd := fullBox(
+		"tkhd",
+		0,
+		3,
+		u32(0),
+		u32(0),
+		u32(1),
+		u32(0),
+		u32(0),
+		make([]byte, 8),
+		u16(0),
+		u16(0),
+		u16(0),
+		u16(0),
+		unityMatrix,
+		u32(uint32(w)<<16),
+		u32(uint32(h)<<16),
+	)
 	mdhd := fullBox("mdhd", 0, 0, u32(0), u32(0), u32(timescale), u32(0), u16(0x55c4), u16(0))
-	hdlr := fullBox("hdlr", 0, 0, u32(0), []byte("vide"), make([]byte, 12), []byte("VideoHandler\x00"))
+	hdlr := fullBox("hdlr", 0, 0, u32(0), []byte("vide"), make([]byte, hdlrReservedBytes), []byte("VideoHandler\x00"))
 	vmhd := fullBox("vmhd", 0, 1, make([]byte, 8))
 	dref := fullBox("dref", 0, 0, u32(1), fullBox("url ", 0, 1))
 	dinf := box("dinf", dref)
-	avc1 := box("avc1", make([]byte, 6), u16(1), make([]byte, 16), u16(w), u16(h), u32(0x00480000), u32(0x00480000), u32(0), u16(1), make([]byte, 32), u16(0x18), u16(0xffff), avcC(sps, pps))
+	avc1 := box(
+		"avc1",
+		make([]byte, 6),
+		u16(1),
+		make([]byte, 16),
+		u16(w),
+		u16(h),
+		u32(0x00480000),
+		u32(0x00480000),
+		u32(0),
+		u16(1),
+		make([]byte, 32),
+		u16(0x18),
+		u16(0xffff),
+		avcC(sps, pps),
+	)
 	stsd := fullBox("stsd", 0, 0, u32(1), avc1)
-	stbl := box("stbl", stsd, fullBox("stts", 0, 0, u32(0)), fullBox("stsc", 0, 0, u32(0)), fullBox("stsz", 0, 0, u32(0), u32(0)), fullBox("stco", 0, 0, u32(0)))
+	stbl := box(
+		"stbl",
+		stsd,
+		fullBox("stts", 0, 0, u32(0)),
+		fullBox("stsc", 0, 0, u32(0)),
+		fullBox("stsz", 0, 0, u32(0), u32(0)),
+		fullBox("stco", 0, 0, u32(0)),
+	)
 	minf := box("minf", vmhd, dinf, stbl)
 	mdia := box("mdia", mdhd, hdlr, minf)
 	trak := box("trak", tkhd, mdia)

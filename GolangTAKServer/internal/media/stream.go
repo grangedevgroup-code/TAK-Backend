@@ -139,7 +139,7 @@ func NewRegistry() *Registry { return &Registry{streams: map[string]*Stream{}} }
 
 func CleanPath(p string) (string, error) {
 	p = strings.Trim(p, "/")
-	if p == "" || len(p) > 200 {
+	if p == "" || len(p) > maxPathChars {
 		return "", ErrBadPath
 	}
 	for _, seg := range strings.Split(p, "/") {
@@ -148,7 +148,7 @@ func CleanPath(p string) (string, error) {
 		}
 	}
 	for _, r := range p {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == '/' || r == '~') {
+		if !strings.ContainsRune(pathChars, r) {
 			return "", ErrBadPath
 		}
 	}
@@ -169,7 +169,15 @@ func (r *Registry) Publish(name string, desc *Description, publisher, source str
 		r.mu.Unlock()
 		return nil, ErrTooMany
 	}
-	s := &Stream{Name: name, Desc: desc, Publisher: publisher, Source: source, Started: time.Now(), subs: map[*Subscriber]struct{}{}, done: make(chan struct{})}
+	s := &Stream{
+		Name:      name,
+		Desc:      desc,
+		Publisher: publisher,
+		Source:    source,
+		Started:   time.Now(),
+		subs:      map[*Subscriber]struct{}{},
+		done:      make(chan struct{}),
+	}
 	if r.OnMetadata != nil && desc != nil {
 		for i, t := range desc.Tracks {
 			if strings.EqualFold(t.Codec, "smpte336m") {
@@ -249,3 +257,8 @@ func (k *klvTrack) push(s *Stream, pkt []byte) {
 		k.emit(s, out)
 	}
 }
+
+// pathChars lists the characters allowed in a stream path.
+const pathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./~"
+
+const maxPathChars = 200

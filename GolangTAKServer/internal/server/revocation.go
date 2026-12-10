@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -66,7 +65,15 @@ func (s *Server) applyRevocation(rc RevocationConfig) {
 		s.log.Warn("certificate revocation list could not be loaded", "err", err)
 	}
 	if rc.OCSP || len(rc.CRLFiles) > 0 {
-		s.log.Info("certificate revocation checking enabled", "crlFiles", len(rc.CRLFiles), "ocsp", rc.OCSP, "strict", rc.Strict)
+		s.log.Info(
+			"certificate revocation checking enabled",
+			"crlFiles",
+			len(rc.CRLFiles),
+			"ocsp",
+			rc.OCSP,
+			"strict",
+			rc.Strict,
+		)
 	}
 }
 
@@ -85,8 +92,7 @@ func (s *Server) revocationErr(chains [][]*x509.Certificate) error {
 
 func (s *Server) validRevocation(rc RevocationConfig) error {
 	if rc.OCSPResponder != "" {
-		u, err := url.Parse(rc.OCSPResponder)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if !isWebURL(rc.OCSPResponder) {
 			return &configError{"the OCSP responder must be an http or https URL"}
 		}
 	}
@@ -115,5 +121,15 @@ func (s *Server) apiRevocationStatus(w http.ResponseWriter, r *http.Request) {
 	if files == nil {
 		files = []string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"crlFiles": files, "ocsp": rc.OCSP, "ocspResponder": rc.OCSPResponder, "strict": rc.Strict, "crls": crls})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{
+			"crlFiles":      files,
+			"ocsp":          rc.OCSP,
+			"ocspResponder": rc.OCSPResponder,
+			"strict":        rc.Strict,
+			"crls":          crls,
+		},
+	)
 }

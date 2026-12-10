@@ -180,7 +180,8 @@ func (s *Server) rolFor(t rolTarget, rol takproto.ROL, groups []string) (takprot
 	if len(groups) > 0 && !s.dir.Mask(groups).Intersects(t.c.OutMask()) {
 		return rol, false
 	}
-	if t.node != "" && slices.ContainsFunc(rol.Provenance, func(p takproto.Provenance) bool { return p.ServerID == t.node }) {
+	if t.node != "" &&
+		slices.ContainsFunc(rol.Provenance, func(p takproto.Provenance) bool { return p.ServerID == t.node }) {
 		return rol, false
 	}
 	cfg := s.Config()
@@ -188,7 +189,10 @@ func (s *Server) rolFor(t rolTarget, rol takproto.ROL, groups []string) (takprot
 		return rol, false
 	}
 	rol.Groups = intersectNames(groups, t.allowed)
-	rol.Provenance = append(slices.Clone(rol.Provenance), takproto.Provenance{ServerID: cfg.NodeID, ServerName: cfg.Name})
+	rol.Provenance = append(
+		slices.Clone(rol.Provenance),
+		takproto.Provenance{ServerID: cfg.NodeID, ServerName: cfg.Name},
+	)
 	if rol.MaxHops == 0 {
 		rol.MaxHops = int64(cfg.Federation.MaxHops)
 		if t.c.fedPol() != nil {
@@ -217,7 +221,19 @@ func (s *Server) broadcastROL(rol takproto.ROL, groups []string, except *Client)
 }
 
 func (s *Server) resourceROL(res Resource, withContent bool) takproto.ROL {
-	rr := rolResource{Filename: res.Name, Keywords: res.Keywords, MIMEType: res.MIMEType, Name: res.Name, SubmissionTime: rolTime(res.Submitted), Submitter: res.Submitter, UID: res.UID, CreatorUID: res.CreatorUID, Hash: res.Hash, Size: res.Size, Tool: res.Tool}
+	rr := rolResource{
+		Filename:       res.Name,
+		Keywords:       res.Keywords,
+		MIMEType:       res.MIMEType,
+		Name:           res.Name,
+		SubmissionTime: rolTime(res.Submitted),
+		Submitter:      res.Submitter,
+		UID:            res.UID,
+		CreatorUID:     res.CreatorUID,
+		Hash:           res.Hash,
+		Size:           res.Size,
+		Tool:           res.Tool,
+	}
 	if rr.Keywords == nil {
 		rr.Keywords = []string{}
 	}
@@ -232,7 +248,9 @@ func (s *Server) resourceROL(res Resource, withContent bool) takproto.ROL {
 		limit := int64(s.Config().Limits.MaxMessageBytes) - 64<<10
 		if res.Size <= limit {
 			if data, err := s.res.Blobs().Read(res.Hash); err == nil {
-				rol.Payload = []takproto.Blob{{Type: takproto.BlobOther, Data: data, Filename: res.Name, Timestamp: res.Submitted.UnixMilli()}}
+				rol.Payload = []takproto.Blob{
+					{Type: takproto.BlobOther, Data: data, Filename: res.Name, Timestamp: res.Submitted.UnixMilli()},
+				}
 			}
 		}
 	}
@@ -240,7 +258,21 @@ func (s *Server) resourceROL(res Resource, withContent bool) takproto.ROL {
 }
 
 func missionMetaOf(m Mission) rolMissionMeta {
-	md := rolMissionMeta{Type: "MissionMetadata", Name: m.Name, CreatorUID: m.CreatorUID, Description: m.Description, ChatRoom: m.ChatRoom, Tool: firstNonEmpty(m.Tool, "public"), BBox: m.BBox, Path: m.Path, Classification: m.Classification, BaseLayer: m.BaseLayer, Expiration: m.Expiration, InviteOnly: m.InviteOnly, GUID: m.GUID}
+	md := rolMissionMeta{
+		Type:           "MissionMetadata",
+		Name:           m.Name,
+		CreatorUID:     m.CreatorUID,
+		Description:    m.Description,
+		ChatRoom:       m.ChatRoom,
+		Tool:           firstNonEmpty(m.Tool, "public"),
+		BBox:           m.BBox,
+		Path:           m.Path,
+		Classification: m.Classification,
+		BaseLayer:      m.BaseLayer,
+		Expiration:     m.Expiration,
+		InviteOnly:     m.InviteOnly,
+		GUID:           m.GUID,
+	}
 	if i := slices.Index(missionRoleOrder, m.DefaultRole); i >= 0 {
 		md.DefaultRoleID = int64(i + 1)
 	}
@@ -250,7 +282,17 @@ func missionMetaOf(m Mission) rolMissionMeta {
 var missionRoleOrder = []string{RoleOwner, RoleSubscriber, RoleReadOnly}
 
 func (s *Server) missionUpdateROL(m Mission, change, creator string, hashes, uids []string) takproto.ROL {
-	mud := rolMissionUpdate{Content: rolContent{Hashes: hashes, UIDs: uids}, CreatorUID: creator, ChangeType: change, MissionName: m.Name, MissionCreatorUID: m.CreatorUID, MissionChatRoom: m.ChatRoom, MissionTool: firstNonEmpty(m.Tool, "public"), MissionDescription: m.Description, Date: time.Now().UnixMilli()}
+	mud := rolMissionUpdate{
+		Content:            rolContent{Hashes: hashes, UIDs: uids},
+		CreatorUID:         creator,
+		ChangeType:         change,
+		MissionName:        m.Name,
+		MissionCreatorUID:  m.CreatorUID,
+		MissionChatRoom:    m.ChatRoom,
+		MissionTool:        firstNonEmpty(m.Tool, "public"),
+		MissionDescription: m.Description,
+		Date:               time.Now().UnixMilli(),
+	}
 	if mud.Content.Hashes == nil {
 		mud.Content.Hashes = []string{}
 	}
@@ -261,14 +303,30 @@ func (s *Server) missionUpdateROL(m Mission, change, creator string, hashes, uid
 }
 
 func logEntryROL(m Mission, l MissionLog, kind string) takproto.ROL {
-	le := rolLogEntry{ID: l.ID, Content: l.Content, CreatorUID: l.CreatorUID, MissionNames: []string{m.Name}, ServerTime: rolTime(l.ServerTime), DTG: rolTime(l.DTG), Created: rolTime(l.Created), ContentHashes: l.ContentHashes, Keywords: l.Keywords}
+	le := rolLogEntry{
+		ID:            l.ID,
+		Content:       l.Content,
+		CreatorUID:    l.CreatorUID,
+		MissionNames:  []string{m.Name},
+		ServerTime:    rolTime(l.ServerTime),
+		DTG:           rolTime(l.DTG),
+		Created:       rolTime(l.Created),
+		ContentHashes: l.ContentHashes,
+		Keywords:      l.Keywords,
+	}
 	if le.ContentHashes == nil {
 		le.ContentHashes = []string{}
 	}
 	if le.Keywords == nil {
 		le.Keywords = []string{}
 	}
-	return takproto.ROL{Program: rolProgram("update", "mission", rolLogUpdate{ID: l.ID, LogEntry: le, Created: l.Created.UnixMilli(), Type: kind})}
+	return takproto.ROL{
+		Program: rolProgram(
+			"update",
+			"mission",
+			rolLogUpdate{ID: l.ID, LogEntry: le, Created: l.Created.UnixMilli(), Type: kind},
+		),
+	}
 }
 
 func (s *Server) rolMissionCreated(m Mission) {
@@ -279,7 +337,12 @@ func (s *Server) rolMissionCreated(m Mission) {
 
 func (s *Server) rolMissionDeleted(m Mission, creator string) {
 	if s.missionFederates(m) {
-		md := rolMissionMeta{Type: "MissionMetadata", Name: m.Name, CreatorUID: creator, Tool: firstNonEmpty(m.Tool, "public")}
+		md := rolMissionMeta{
+			Type:       "MissionMetadata",
+			Name:       m.Name,
+			CreatorUID: creator,
+			Tool:       firstNonEmpty(m.Tool, "public"),
+		}
 		s.broadcastROL(takproto.ROL{Program: rolProgram("delete", "mission", md)}, m.Groups, nil)
 	}
 }
@@ -314,13 +377,33 @@ func (s *Server) rolMissionLog(m Mission, l MissionLog, deleted bool) {
 
 func (s *Server) rolMissionParent(m Mission) {
 	if s.missionFederates(m) {
-		s.broadcastROL(takproto.ROL{Program: rolProgram("assign", "mission", rolHierarchy{MissionName: m.Name, ParentMissionName: m.Parent})}, m.Groups, nil)
+		s.broadcastROL(
+			takproto.ROL{
+				Program: rolProgram(
+					"assign",
+					"mission",
+					rolHierarchy{MissionName: m.Name, ParentMissionName: m.Parent},
+				),
+			},
+			m.Groups,
+			nil,
+		)
 	}
 }
 
 func (s *Server) rolMissionExpiration(m Mission) {
 	if s.missionFederates(m) {
-		s.broadcastROL(takproto.ROL{Program: rolProgram("assign", "mission", rolExpiration{MissionName: m.Name, MissionExpiration: m.Expiration})}, m.Groups, nil)
+		s.broadcastROL(
+			takproto.ROL{
+				Program: rolProgram(
+					"assign",
+					"mission",
+					rolExpiration{MissionName: m.Name, MissionExpiration: m.Expiration},
+				),
+			},
+			m.Groups,
+			nil,
+		)
 	}
 }
 
@@ -402,59 +485,91 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 		}
 		return false
 	}
-	for _, m := range s.missions.All() {
-		if !s.missionFederates(m) || (t.node != "" && m.Origin == t.node) {
+	for _, mission := range s.missions.All() {
+		if !s.missionFederates(mission) || (t.node != "" && mission.Origin == t.node) {
 			continue
 		}
-		if since := s.snapshotSince(t, m); !since.IsZero() && missionLastChange(m).Before(since) {
+		if since := s.snapshotSince(t, mission); !since.IsZero() && missionLastChange(mission).Before(since) {
 			continue
 		}
-		if !push(takproto.ROL{Program: rolProgram("create", "mission", missionMetaOf(m))}, m.Groups) {
+		if !push(takproto.ROL{Program: rolProgram("create", "mission", missionMetaOf(mission))}, mission.Groups) {
 			return
 		}
 		var hashes, uids []string
-		for _, c := range m.Contents {
+		for _, c := range mission.Contents {
 			if res, ok := s.res.Get(c.UID); ok {
-				if !push(s.resourceROL(res, true), m.Groups) {
+				if !push(s.resourceROL(res, true), mission.Groups) {
 					return
 				}
 				hashes = append(hashes, res.Hash)
 			}
 		}
-		for _, it := range m.Items {
+		for _, it := range mission.Items {
 			uids = append(uids, it.UID)
 		}
-		if len(hashes)+len(uids) > 0 && !push(s.missionUpdateROL(m, "ADD_CONTENT", m.CreatorUID, hashes, uids), m.Groups) {
+		if len(hashes)+len(uids) > 0 &&
+			!push(s.missionUpdateROL(mission, "ADD_CONTENT", mission.CreatorUID, hashes, uids), mission.Groups) {
 			return
 		}
-		for _, l := range m.Logs {
-			if !push(logEntryROL(m, l, "ADD_UPDATE_LOG_ENTRY"), m.Groups) {
+		for _, l := range mission.Logs {
+			if !push(logEntryROL(mission, l, "ADD_UPDATE_LOG_ENTRY"), mission.Groups) {
 				return
 			}
 		}
-		for _, l := range m.MapLayers {
-			mu := rolMapLayerUpdate{MissionName: m.Name, CreatorUID: l.CreatorUID, Mission: &rolMissionName{Name: m.Name}, MapLayer: l, Type: "ADD_MAPLAYER_TO_MISSION"}
-			if !push(takproto.ROL{Program: rolProgram("update", "mission", mu)}, m.Groups) {
+		for _, l := range mission.MapLayers {
+			mu := rolMapLayerUpdate{
+				MissionName: mission.Name,
+				CreatorUID:  l.CreatorUID,
+				Mission:     &rolMissionName{Name: mission.Name},
+				MapLayer:    l,
+				Type:        "ADD_MAPLAYER_TO_MISSION",
+			}
+			if !push(takproto.ROL{Program: rolProgram("update", "mission", mu)}, mission.Groups) {
 				return
 			}
 		}
-		for _, mf := range m.Feeds {
+		for _, mf := range mission.Feeds {
 			df, ok := s.dataFeedConfig(mf.DataFeedUID)
 			if !ok {
 				continue
 			}
-			md := rolDataFeed{Type: "DataFeedMetadata", MissionName: m.Name, MissionFeedUID: mf.UID, DataFeedUID: mf.DataFeedUID, FilterPolygon: mf.FilterPolygon, FilterCotTypes: mf.FilterCotTypes, FilterCallsign: mf.FilterCallsign, Archive: df.Archive, Sync: df.Sync, EnableLatestSA: true, FeedName: df.Name, AuthType: df.Auth, SyncCacheRetentionSeconds: df.SyncCacheRetentionSeconds, Tags: df.Tags}
+			md := rolDataFeed{
+				Type:                      "DataFeedMetadata",
+				MissionName:               mission.Name,
+				MissionFeedUID:            mf.UID,
+				DataFeedUID:               mf.DataFeedUID,
+				FilterPolygon:             mf.FilterPolygon,
+				FilterCotTypes:            mf.FilterCotTypes,
+				FilterCallsign:            mf.FilterCallsign,
+				Archive:                   df.Archive,
+				Sync:                      df.Sync,
+				EnableLatestSA:            true,
+				FeedName:                  df.Name,
+				AuthType:                  df.Auth,
+				SyncCacheRetentionSeconds: df.SyncCacheRetentionSeconds,
+				Tags:                      df.Tags,
+			}
 			if md.FilterCotTypes == nil {
 				md.FilterCotTypes = []string{}
 			}
 			if md.Tags == nil {
 				md.Tags = []string{}
 			}
-			if !push(takproto.ROL{Program: rolProgram("create", "data_feed", md)}, m.Groups) {
+			if !push(takproto.ROL{Program: rolProgram("create", "data_feed", md)}, mission.Groups) {
 				return
 			}
 		}
-		if m.Parent != "" && !push(takproto.ROL{Program: rolProgram("assign", "mission", rolHierarchy{MissionName: m.Name, ParentMissionName: m.Parent})}, m.Groups) {
+		if mission.Parent != "" &&
+			!push(
+				takproto.ROL{
+					Program: rolProgram(
+						"assign",
+						"mission",
+						rolHierarchy{MissionName: mission.Name, ParentMissionName: mission.Parent},
+					),
+				},
+				mission.Groups,
+			) {
 			return
 		}
 	}
@@ -634,7 +749,26 @@ func (s *Server) rolCreateMission(md rolMissionMeta, groups []string, origin str
 		if exp == 0 {
 			exp = -1
 		}
-		m = Mission{Name: md.Name, GUID: guid, Description: md.Description, ChatRoom: md.ChatRoom, BaseLayer: md.BaseLayer, BBox: md.BBox, Path: md.Path, Classification: md.Classification, Tool: "public", Keywords: []string{}, CreatorUID: md.CreatorUID, Created: time.Now().UTC(), Groups: groups, DefaultRole: roleFromID(md.DefaultRoleID), InviteOnly: md.InviteOnly, Expiration: exp, PasswordHash: md.PasswordHash, Origin: origin}
+		m = Mission{
+			Name:           md.Name,
+			GUID:           guid,
+			Description:    md.Description,
+			ChatRoom:       md.ChatRoom,
+			BaseLayer:      md.BaseLayer,
+			BBox:           md.BBox,
+			Path:           md.Path,
+			Classification: md.Classification,
+			Tool:           "public",
+			Keywords:       []string{},
+			CreatorUID:     md.CreatorUID,
+			Created:        time.Now().UTC(),
+			Groups:         groups,
+			DefaultRole:    roleFromID(md.DefaultRoleID),
+			InviteOnly:     md.InviteOnly,
+			Expiration:     exp,
+			PasswordHash:   md.PasswordHash,
+			Origin:         origin,
+		}
 		m.addChange(MissionChange{Type: "CREATE_MISSION", CreatorUID: md.CreatorUID})
 		return m, true, nil
 	})
@@ -653,7 +787,17 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 	switch mud.ChangeType {
 	case "ADD_CONTENT":
 		if _, ok := s.missions.Get(mud.MissionName); !ok {
-			s.rolCreateMission(rolMissionMeta{Name: mud.MissionName, CreatorUID: mud.MissionCreatorUID, ChatRoom: mud.MissionChatRoom, Description: mud.MissionDescription, Tool: "public"}, groups, origin)
+			s.rolCreateMission(
+				rolMissionMeta{
+					Name:        mud.MissionName,
+					CreatorUID:  mud.MissionCreatorUID,
+					ChatRoom:    mud.MissionChatRoom,
+					Description: mud.MissionDescription,
+					Tool:        "public",
+				},
+				groups,
+				origin,
+			)
 		}
 		m, ok := s.missions.Get(mud.MissionName)
 		if !ok || !s.groupsOverlap(m.Groups, groups) {
@@ -664,16 +808,22 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 		m, err := s.missions.Update(m.Name, func(x *Mission) error {
 			for _, h := range mud.Content.Hashes {
 				h = strings.ToLower(h)
-				if !store.ValidHash(h) || slices.ContainsFunc(x.Contents, func(c MissionContent) bool { return c.Hash == h }) {
+				if !store.ValidHash(h) ||
+					slices.ContainsFunc(x.Contents, func(c MissionContent) bool { return c.Hash == h }) {
 					continue
 				}
 				res, ok := s.res.Get(h)
 				if !ok {
 					res = Resource{UID: h, Hash: h}
 				}
-				x.Contents = append(x.Contents, MissionContent{UID: res.UID, Hash: h, CreatorUID: mud.CreatorUID, Added: time.Now().UTC()})
+				x.Contents = append(
+					x.Contents,
+					MissionContent{UID: res.UID, Hash: h, CreatorUID: mud.CreatorUID, Added: time.Now().UTC()},
+				)
 				rc := res
-				x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: mud.CreatorUID, ContentUID: res.UID, Resource: &rc})
+				x.addChange(
+					MissionChange{Type: "ADD_CONTENT", CreatorUID: mud.CreatorUID, ContentUID: res.UID, Resource: &rc},
+				)
 				newRes = append(newRes, res)
 			}
 			for _, uid := range mud.Content.UIDs {
@@ -724,7 +874,14 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 				}
 				x.Contents = slices.Delete(x.Contents, idx, idx+1)
 				rc := res
-				x.addChange(MissionChange{Type: "REMOVE_CONTENT", CreatorUID: mud.CreatorUID, ContentUID: res.UID, Resource: &rc})
+				x.addChange(
+					MissionChange{
+						Type:       "REMOVE_CONTENT",
+						CreatorUID: mud.CreatorUID,
+						ContentUID: res.UID,
+						Resource:   &rc,
+					},
+				)
 				removedRes = append(removedRes, res)
 			}
 			for _, uid := range mud.Content.UIDs {
@@ -734,7 +891,9 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 				}
 				cp := *it
 				x.Items = slices.DeleteFunc(x.Items, func(i MissionItem) bool { return i.UID == uid })
-				x.addChange(MissionChange{Type: "REMOVE_CONTENT", CreatorUID: mud.CreatorUID, ContentUID: uid, Item: &cp})
+				x.addChange(
+					MissionChange{Type: "REMOVE_CONTENT", CreatorUID: mud.CreatorUID, ContentUID: uid, Item: &cp},
+				)
 				removedItems = append(removedItems, cp)
 			}
 			return nil
@@ -774,7 +933,16 @@ func (s *Server) rolLog(lu rolLogUpdate, groups []string) bool {
 				}
 				return nil
 			}
-			entry := MissionLog{ID: id, Content: lu.LogEntry.Content, CreatorUID: lu.LogEntry.CreatorUID, ServerTime: time.Now().UTC(), DTG: parseROLTime(lu.LogEntry.DTG), Created: parseROLTime(lu.LogEntry.Created), ContentHashes: lu.LogEntry.ContentHashes, Keywords: lu.LogEntry.Keywords}
+			entry := MissionLog{
+				ID:            id,
+				Content:       lu.LogEntry.Content,
+				CreatorUID:    lu.LogEntry.CreatorUID,
+				ServerTime:    time.Now().UTC(),
+				DTG:           parseROLTime(lu.LogEntry.DTG),
+				Created:       parseROLTime(lu.LogEntry.Created),
+				ContentHashes: lu.LogEntry.ContentHashes,
+				Keywords:      lu.LogEntry.Keywords,
+			}
 			if entry.Created.IsZero() {
 				entry.Created = entry.ServerTime
 			}
@@ -825,7 +993,20 @@ func (s *Server) rolResource(src *Client, op string, params []byte, payload []ta
 		if existing, ok := s.res.Get(got); ok && existing.Hash == got {
 			return false
 		}
-		res := Resource{UID: firstNonEmpty(rr.UID, got), Hash: got, Name: firstNonEmpty(rr.Name, rr.Filename, got), MIMEType: firstNonEmpty(rr.MIMEType, "application/octet-stream"), Size: int64(len(payload[0].Data)), Keywords: rr.Keywords, Tool: rr.Tool, CreatorUID: rr.CreatorUID, Submitter: rr.Submitter, Submitted: parseROLTime(rr.SubmissionTime), Groups: groups, Expiration: -1}
+		res := Resource{
+			UID:        firstNonEmpty(rr.UID, got),
+			Hash:       got,
+			Name:       firstNonEmpty(rr.Name, rr.Filename, got),
+			MIMEType:   firstNonEmpty(rr.MIMEType, "application/octet-stream"),
+			Size:       int64(len(payload[0].Data)),
+			Keywords:   rr.Keywords,
+			Tool:       rr.Tool,
+			CreatorUID: rr.CreatorUID,
+			Submitter:  rr.Submitter,
+			Submitted:  parseROLTime(rr.SubmissionTime),
+			Groups:     groups,
+			Expiration: -1,
+		}
 		if res.Keywords == nil {
 			res.Keywords = []string{}
 		}
@@ -910,7 +1091,22 @@ func (s *Server) rolMissionFeed(m Mission, mf MissionFeed, df dataFeedView, op s
 	if !s.missionFederates(m) {
 		return
 	}
-	md := rolDataFeed{Type: "DataFeedMetadata", MissionName: m.Name, MissionFeedUID: mf.UID, DataFeedUID: mf.DataFeedUID, FilterPolygon: mf.FilterPolygon, FilterCotTypes: mf.FilterCotTypes, FilterCallsign: mf.FilterCallsign, Archive: df.Archive, Sync: df.Sync, EnableLatestSA: true, FeedName: df.Name, AuthType: df.Auth, SyncCacheRetentionSeconds: df.SyncCacheRetentionSeconds, Tags: df.Tags}
+	md := rolDataFeed{
+		Type:                      "DataFeedMetadata",
+		MissionName:               m.Name,
+		MissionFeedUID:            mf.UID,
+		DataFeedUID:               mf.DataFeedUID,
+		FilterPolygon:             mf.FilterPolygon,
+		FilterCotTypes:            mf.FilterCotTypes,
+		FilterCallsign:            mf.FilterCallsign,
+		Archive:                   df.Archive,
+		Sync:                      df.Sync,
+		EnableLatestSA:            true,
+		FeedName:                  df.Name,
+		AuthType:                  df.Auth,
+		SyncCacheRetentionSeconds: df.SyncCacheRetentionSeconds,
+		Tags:                      df.Tags,
+	}
 	if md.FilterCotTypes == nil {
 		md.FilterCotTypes = []string{}
 	}
@@ -924,7 +1120,13 @@ func (s *Server) rolMissionMapLayer(m Mission, l MapLayer, creator, kind string)
 	if !s.missionFederates(m) {
 		return
 	}
-	mu := rolMapLayerUpdate{MissionName: m.Name, CreatorUID: creator, Mission: &rolMissionName{Name: m.Name}, MapLayer: l, Type: kind}
+	mu := rolMapLayerUpdate{
+		MissionName: m.Name,
+		CreatorUID:  creator,
+		Mission:     &rolMissionName{Name: m.Name},
+		MapLayer:    l,
+		Type:        kind,
+	}
 	s.broadcastROL(takproto.ROL{Program: rolProgram("update", "mission", mu)}, m.Groups, nil)
 }
 
@@ -943,7 +1145,19 @@ func (s *Server) rolDataFeed(op string, params []byte, groups []string) bool {
 	if op == "create" || op == "update" {
 		if _, ok := s.dataFeedConfig(md.DataFeedUID); !ok || op == "update" {
 			if existing, ok := s.dataFeedConfig(md.DataFeedUID); !ok || existing.Type == "Federation" {
-				v := dataFeedView{UUID: md.DataFeedUID, Name: firstNonEmpty(md.FeedName, md.DataFeedUID), Type: "Federation", Tags: md.Tags, Auth: firstNonEmpty(md.AuthType, "ANONYMOUS"), Archive: md.Archive, ArchiveOnly: md.ArchiveOnly, Sync: md.Sync, FilterGroups: groups, Federated: true, Enabled: true}
+				v := dataFeedView{
+					UUID:         md.DataFeedUID,
+					Name:         firstNonEmpty(md.FeedName, md.DataFeedUID),
+					Type:         "Federation",
+					Tags:         md.Tags,
+					Auth:         firstNonEmpty(md.AuthType, "ANONYMOUS"),
+					Archive:      md.Archive,
+					ArchiveOnly:  md.ArchiveOnly,
+					Sync:         md.Sync,
+					FilterGroups: groups,
+					Federated:    true,
+					Enabled:      true,
+				}
 				s.fedFeeds.Put(v.UUID, v)
 			}
 		}
@@ -957,7 +1171,13 @@ func (s *Server) rolDataFeed(op string, params []byte, groups []string) bool {
 	}
 	switch op {
 	case "create", "update":
-		mf := MissionFeed{UID: md.MissionFeedUID, DataFeedUID: md.DataFeedUID, FilterPolygon: md.FilterPolygon, FilterCotTypes: md.FilterCotTypes, FilterCallsign: md.FilterCallsign}
+		mf := MissionFeed{
+			UID:            md.MissionFeedUID,
+			DataFeedUID:    md.DataFeedUID,
+			FilterPolygon:  md.FilterPolygon,
+			FilterCotTypes: md.FilterCotTypes,
+			FilterCallsign: md.FilterCallsign,
+		}
 		if op == "update" {
 			s.removeMissionFeed(m.Name, mf.UID, "")
 		}

@@ -20,7 +20,16 @@ func TestRepeatedMessages(t *testing.T) {
 	}
 	auth := map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + secret}
 	api := "http://127.0.0.1:" + strconv.Itoa(s.Config().Ports.API)
-	st, body := doReq(t, http.DefaultClient, "POST", api+"/ManageGeoObject/postGeoObject", strings.NewReader(`{"latitude":38.9,"longitude":-77.0,"attitude":"friendly","geoObject":"Ground","name":"Checkpoint","timeout":120,"repeat":true}`), auth)
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		api+"/ManageGeoObject/postGeoObject",
+		strings.NewReader(
+			`{"latitude":38.9,"longitude":-77.0,"attitude":"friendly","geoObject":"Ground","name":"Checkpoint","timeout":120,"repeat":true}`,
+		),
+		auth,
+	)
 	if st != 200 {
 		t.Fatalf("post: %d %s", st, body)
 	}
@@ -28,7 +37,10 @@ func TestRepeatedMessages(t *testing.T) {
 
 	late := dialTCP(t, s)
 	late.send(saXML("ANDROID-late", "LATE", 1, 1))
-	late.expect(func(e *cot.Event) bool { return e.UID == uid }, "repeated object sent to a device that connected later")
+	late.expect(
+		func(e *cot.Event) bool { return e.UID == uid },
+		"repeated object sent to a device that connected later",
+	)
 
 	st, body = doReq(t, http.DefaultClient, "GET", api+"/ManageGeoObject/GetRepeatedMessages", nil, auth)
 	var got struct {

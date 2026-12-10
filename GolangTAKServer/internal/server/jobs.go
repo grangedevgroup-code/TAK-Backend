@@ -112,15 +112,38 @@ func (s *Server) jobViews() []JobView {
 	out := make([]JobView, 0, len(s.jobs.order))
 	for _, id := range s.jobs.order {
 		j := s.jobs.jobs[id]
-		out = append(out, JobView{ID: j.id, Name: j.name, Every: j.every, LastRun: j.last, Duration: float64(j.dur.Microseconds()) / 1000, Error: j.err, Paused: j.paused, Running: j.running, Runs: j.runs})
+		out = append(
+			out,
+			JobView{
+				ID:       j.id,
+				Name:     j.name,
+				Every:    j.every,
+				LastRun:  j.last,
+				Duration: float64(j.dur.Microseconds()) / 1000,
+				Error:    j.err,
+				Paused:   j.paused,
+				Running:  j.running,
+				Runs:     j.runs,
+			},
+		)
 	}
 	return out
 }
 
 func (s *Server) registerJobs() {
 	s.registerJob("cleanup", "Delete old data", "every hour", func() error { s.housekeeping(); return nil })
-	s.registerJob("missionarchive", "Archive inactive missions", "on the mission archive schedule", s.runMissionArchive)
-	s.registerJob("certificate", "Renew the server certificate", "every hour", func() error { return s.pki.EnsureServer(s.Config()) })
+	s.registerJob(
+		"missionarchive",
+		"Archive inactive missions",
+		"on the mission archive schedule",
+		s.runMissionArchive,
+	)
+	s.registerJob(
+		"certificate",
+		"Renew the server certificate",
+		"every hour",
+		func() error { return s.pki.EnsureServer(s.Config()) },
+	)
 	s.registerJob("emergencies", "Repeat active emergencies", "every repeater interval", func() error {
 		if s.Config().Repeater.Enabled {
 			s.hub.RepeatEmergencies()
@@ -128,7 +151,12 @@ func (s *Server) registerJobs() {
 		return nil
 	})
 	s.registerJob("repeated", "Send repeated objects", "every minute", func() error { s.repeatAll(); return nil })
-	s.registerJob("sync", "Save devices and missions, refresh voice channels", "every minute", func() error { s.minuteTasks(); return nil })
+	s.registerJob(
+		"sync",
+		"Save devices and missions, refresh voice channels",
+		"every minute",
+		func() error { s.minuteTasks(); return nil },
+	)
 	s.registerJob("adsb", "ADS-B aircraft", "every feed interval", nil)
 	s.registerJob("ais", "AIS ships", "every feed interval", nil)
 	s.registerJob("updates", "Check for and install updates", "every hour", s.updateJob)

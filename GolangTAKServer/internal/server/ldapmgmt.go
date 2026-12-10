@@ -13,6 +13,12 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/ldap"
 )
 
+// LDAP result codes the directory tools react to.
+const (
+	ldapAttributeExists      = 20
+	ldapObjectClassViolation = 65
+)
+
 type takLdapUser struct {
 	DN          string   `json:"dn,omitempty"`
 	CommonName  string   `json:"commonName"`
@@ -41,7 +47,16 @@ func (s *Server) ldapGroupBase(c LDAPConfig) string {
 }
 
 func (s *Server) ldapAttrNames(c LDAPConfig) (callsign, color, role string) {
-	return firstNonEmpty(c.CallsignAttribute, "takCallSign"), firstNonEmpty(c.ColorAttribute, "takColor"), firstNonEmpty(c.RoleAttribute, "takRole")
+	return firstNonEmpty(
+			c.CallsignAttribute,
+			"takCallSign",
+		), firstNonEmpty(
+			c.ColorAttribute,
+			"takColor",
+		), firstNonEmpty(
+			c.RoleAttribute,
+			"takRole",
+		)
 }
 
 func (s *Server) ldapAdmin(w http.ResponseWriter) (*ldap.Admin, LDAPConfig, bool) {
@@ -65,9 +80,22 @@ func (s *Server) ldapAdmin(w http.ResponseWriter) (*ldap.Admin, LDAPConfig, bool
 
 func (s *Server) ldapUserFromEntry(c LDAPConfig, e ldap.Entry) takLdapUser {
 	cs, col, role := s.ldapAttrNames(c)
-	u := takLdapUser{DN: e.DN, CommonName: e.First("cn"), GivenName: e.First("givenName"), Surname: e.First("sn"), Email: e.First("mail"),
-		Description: e.First("description"), UID: e.First("uid"), CallSign: e.First(cs), Color: e.First(col), Role: e.First(role),
-		Locked: e.First("pwdAccountLockedTime"), Groups: []string{}}
+	u := takLdapUser{
+		DN:         e.DN,
+		CommonName: e.First("cn"),
+		GivenName:  e.First("givenName"),
+		Surname:    e.First("sn"),
+		Email:      e.First("mail"),
+		Description: e.First(
+			"description",
+		),
+		UID:      e.First("uid"),
+		CallSign: e.First(cs),
+		Color:    e.First(col),
+		Role:     e.First(role),
+		Locked:   e.First("pwdAccountLockedTime"),
+		Groups:   []string{},
+	}
 	for _, g := range e.Get("memberOf") {
 		u.Groups = append(u.Groups, ldap.CommonName(g))
 	}
@@ -76,7 +104,24 @@ func (s *Server) ldapUserFromEntry(c LDAPConfig, e ldap.Entry) takLdapUser {
 
 func (s *Server) ldapFindUser(a *ldap.Admin, c LDAPConfig, uid string) (*ldap.Entry, error) {
 	cs, col, role := s.ldapAttrNames(c)
-	list, err := a.Search(s.ldapUserBase(c), "(uid="+ldap.EscapeFilter(uid)+")", []string{"uid", "cn", "sn", "givenName", "mail", "description", "memberOf", "pwdAccountLockedTime", cs, col, role}, 2)
+	list, err := a.Search(
+		s.ldapUserBase(c),
+		"(uid="+ldap.EscapeFilter(uid)+")",
+		[]string{
+			"uid",
+			"cn",
+			"sn",
+			"givenName",
+			"mail",
+			"description",
+			"memberOf",
+			"pwdAccountLockedTime",
+			cs,
+			col,
+			role,
+		},
+		2,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -93,11 +138,14 @@ func (s *Server) ldapGroupDN(c LDAPConfig, name string) string {
 func (s *Server) ldapAddMember(a *ldap.Admin, c LDAPConfig, group, userDN string) error {
 	dn := s.ldapGroupDN(c, group)
 	if _, err := a.Read(dn, []string{"member"}); err != nil {
-		return a.Add(dn, map[string][]string{"objectClass": {"top", "groupOfNames"}, "cn": {group}, "member": {userDN}})
+		return a.Add(
+			dn,
+			map[string][]string{"objectClass": {"top", "groupOfNames"}, "cn": {group}, "member": {userDN}},
+		)
 	}
 	err := a.Modify(dn, []ldap.Change{{Op: ldap.ModAdd, Attr: "member", Values: []string{userDN}}})
 	var le *ldap.Error
-	if errors.As(err, &le) && le.Code == 20 {
+	if errors.As(err, &le) && le.Code == ldapAttributeExists {
 		return nil
 	}
 	return err
@@ -109,7 +157,10 @@ func (s *Server) ldapRemoveMember(a *ldap.Admin, c LDAPConfig, group, userDN str
 	if err != nil {
 		return nil
 	}
-	left := slices.DeleteFunc(slices.Clone(g.Get("member")), func(m string) bool { return strings.EqualFold(m, userDN) })
+	left := slices.DeleteFunc(
+		slices.Clone(g.Get("member")),
+		func(m string) bool { return strings.EqualFold(m, userDN) },
+	)
 	if len(left) == 0 {
 		s.log.Info("LDAP group is now empty; deleting it", "group", group)
 		return a.Delete(dn)
@@ -126,16 +177,31 @@ func (s *Server) ldapCreateUser(a *ldap.Admin, c LDAPConfig, u takLdapUser) (str
 	}
 	dn := "uid=" + ldap.EscapeDN(u.UID) + "," + s.ldapUserBase(c)
 	cs, col, role := s.ldapAttrNames(c)
-	attrs := map[string][]string{"objectClass": {"top", "person", "organizationalPerson", "inetOrgPerson", "takUser"}, "uid": {u.UID},
-		"cn": {firstNonEmpty(u.CommonName, strings.TrimSpace(u.GivenName+" "+u.Surname), u.UID)}, "sn": {firstNonEmpty(u.Surname, u.UID)}, "userPassword": {u.Password}}
-	for k, v := range map[string]string{"givenName": u.GivenName, "mail": u.Email, "description": u.Description, cs: u.CallSign, col: u.Color, role: u.Role} {
+	attrs := map[string][]string{
+		"objectClass": {"top", "person", "organizationalPerson", "inetOrgPerson", "takUser"},
+		"uid":         {u.UID},
+		"cn": {
+			firstNonEmpty(u.CommonName, strings.TrimSpace(u.GivenName+" "+u.Surname), u.UID),
+		},
+		"sn":           {firstNonEmpty(u.Surname, u.UID)},
+		"userPassword": {u.Password},
+	}
+	values := map[string]string{
+		"givenName":   u.GivenName,
+		"mail":        u.Email,
+		"description": u.Description,
+		cs:            u.CallSign,
+		col:           u.Color,
+		role:          u.Role,
+	}
+	for k, v := range values {
 		if v != "" {
 			attrs[k] = []string{v}
 		}
 	}
 	if err := a.Add(dn, attrs); err != nil {
 		var le *ldap.Error
-		if errors.As(err, &le) && le.Code == 65 {
+		if errors.As(err, &le) && le.Code == ldapObjectClassViolation {
 			attrs["objectClass"] = []string{"top", "person", "organizationalPerson", "inetOrgPerson"}
 			delete(attrs, cs)
 			delete(attrs, col)
@@ -169,7 +235,24 @@ func (s *Server) ldapUsersList(w http.ResponseWriter, r *http.Request) {
 			parts = append(parts, "("+attr+"=*"+ldap.EscapeFilter(v)+"*)")
 		}
 	}
-	list, err := a.Search(s.ldapUserBase(c), "(&"+strings.Join(parts, "")+")", []string{"uid", "cn", "sn", "givenName", "mail", "description", "memberOf", "pwdAccountLockedTime", cs, col, role}, 5000)
+	list, err := a.Search(
+		s.ldapUserBase(c),
+		"(&"+strings.Join(parts, "")+")",
+		[]string{
+			"uid",
+			"cn",
+			"sn",
+			"givenName",
+			"mail",
+			"description",
+			"memberOf",
+			"pwdAccountLockedTime",
+			cs,
+			col,
+			role,
+		},
+		5000,
+	)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -225,7 +308,11 @@ func (s *Server) ldapUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if u.UID != "" && u.UID != r.PathValue("uid") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Changing UID forms an identity mutation and is not permitted after creation."})
+		writeJSON(
+			w,
+			http.StatusBadRequest,
+			map[string]string{"error": "Changing UID forms an identity mutation and is not permitted after creation."},
+		)
 		return
 	}
 	a, c, ok := s.ldapAdmin(w)
@@ -240,7 +327,18 @@ func (s *Server) ldapUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	cs, col, role := s.ldapAttrNames(c)
 	var ch []ldap.Change
-	for attr, v := range map[string]string{"cn": u.CommonName, "givenName": u.GivenName, "sn": u.Surname, "mail": u.Email, "description": u.Description, cs: u.CallSign, col: u.Color, role: u.Role, "userPassword": u.Password} {
+	values := map[string]string{
+		"cn":           u.CommonName,
+		"givenName":    u.GivenName,
+		"sn":           u.Surname,
+		"mail":         u.Email,
+		"description":  u.Description,
+		cs:             u.CallSign,
+		col:            u.Color,
+		role:           u.Role,
+		"userPassword": u.Password,
+	}
+	for attr, v := range values {
 		if v != "" {
 			ch = append(ch, ldap.Change{Op: ldap.ModReplace, Attr: attr, Values: []string{v}})
 		}
@@ -383,14 +481,27 @@ func (s *Server) ldapGroupsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.Close()
-	list, err := a.Search(s.ldapGroupBase(c), "(|(objectClass=groupOfNames)(objectClass=group)(objectClass=groupOfUniqueNames))", []string{"cn", "description", "member"}, 5000)
+	list, err := a.Search(
+		s.ldapGroupBase(c),
+		"(|(objectClass=groupOfNames)(objectClass=group)(objectClass=groupOfUniqueNames))",
+		[]string{"cn", "description", "member"},
+		5000,
+	)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
 	out := []map[string]any{}
 	for _, g := range list {
-		out = append(out, map[string]any{"dn": g.DN, "name": g.First("cn"), "description": g.First("description"), "memberCount": len(g.Get("member"))})
+		out = append(
+			out,
+			map[string]any{
+				"dn":          g.DN,
+				"name":        g.First("cn"),
+				"description": g.First("description"),
+				"memberCount": len(g.Get("member")),
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -483,9 +594,22 @@ func parseLDAPUserCSV(r io.Reader) ([]takLdapUser, []string) {
 	var users []takLdapUser
 	var problems []string
 	for n, row := range rows[1:] {
-		u := takLdapUser{UID: col(row, "uid", "username"), GivenName: col(row, "givenName", "firstName"), Surname: col(row, "surname", "sn", "lastName"),
-			Email: col(row, "email", "mail"), Password: col(row, "password"), CallSign: col(row, "callsign", "callSign"), Color: col(row, "color"), Role: col(row, "role"),
-			CommonName: col(row, "commonName", "cn"), Description: col(row, "description")}
+		u := takLdapUser{
+			UID:       col(row, "uid", "username"),
+			GivenName: col(row, "givenName", "firstName"),
+			Surname:   col(row, "surname", "sn", "lastName"),
+			Email: col(
+				row,
+				"email",
+				"mail",
+			),
+			Password:    col(row, "password"),
+			CallSign:    col(row, "callsign", "callSign"),
+			Color:       col(row, "color"),
+			Role:        col(row, "role"),
+			CommonName:  col(row, "commonName", "cn"),
+			Description: col(row, "description"),
+		}
 		for _, g := range strings.FieldsFunc(col(row, "groups"), func(r rune) bool { return r == ';' || r == '|' }) {
 			u.Groups = append(u.Groups, strings.TrimSpace(g))
 		}
@@ -559,9 +683,16 @@ func (s *Server) ldapMgmtRoutes(a func(string, http.HandlerFunc)) {
 	a("GET "+p+"/groups/{groupName}/users", s.ldapGroupUsers)
 	a("POST "+p+"/groups/{groupName}/users/add", s.ldapGroupMembers("add"))
 	a("POST "+p+"/groups/{groupName}/users/remove", s.ldapGroupMembers("remove"))
-	a("GET "+p+"/isBulkImportEnabled", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Config().LDAP.BulkImport) })
+	a(
+		"GET "+p+"/isBulkImportEnabled",
+		func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Config().LDAP.BulkImport) },
+	)
 	a("GET "+p+"/isLdapTakComplient", func(w http.ResponseWriter, r *http.Request) {
 		c := s.Config().LDAP
-		writeJSON(w, http.StatusOK, c.Enabled && c.URL != "" && s.ldapUserBase(c) != "" && s.ldapCheckService(c) == nil)
+		writeJSON(
+			w,
+			http.StatusOK,
+			c.Enabled && c.URL != "" && s.ldapUserBase(c) != "" && s.ldapCheckService(c) == nil,
+		)
 	})
 }

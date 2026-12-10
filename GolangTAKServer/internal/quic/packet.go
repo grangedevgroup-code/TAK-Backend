@@ -10,6 +10,12 @@ const (
 	cidLen      = 8
 	minInitial  = 1200
 	maxDatagram = 1200
+	maxCIDLen   = 20
+
+	// Header protection samples 16 bytes starting 4 bytes after the packet number offset.
+	pnMaxBytes  = 4
+	sampleBytes = 16
+	sampleEnd   = pnMaxBytes + sampleBytes
 )
 
 type packetType int
@@ -96,14 +102,14 @@ func parseHeader(b []byte, shortCIDLen int) (header, error) {
 	p := 5
 	dl := int(b[p])
 	p++
-	if len(b) < p+dl+1 || dl > 20 {
+	if len(b) < p+dl+1 || dl > maxCIDLen {
 		return h, errShort
 	}
 	h.dcid = b[p : p+dl]
 	p += dl
 	sl := int(b[p])
 	p++
-	if len(b) < p+sl || sl > 20 {
+	if len(b) < p+sl || sl > maxCIDLen {
 		return h, errShort
 	}
 	h.scid = b[p : p+sl]
@@ -155,10 +161,10 @@ func decodePN(largest int64, truncated uint64, pnLen int) uint64 {
 }
 
 func unprotect(k *keys, pkt []byte, h header, largest int64) (pn uint64, payload []byte, keyPhase bool, err error) {
-	if h.pnOffset+20 > h.end {
+	if h.pnOffset+sampleEnd > h.end {
 		return 0, nil, false, errShort
 	}
-	m := k.mask(pkt[h.pnOffset+4 : h.pnOffset+20])
+	m := k.mask(pkt[h.pnOffset+pnMaxBytes : h.pnOffset+sampleEnd])
 	if h.typ == ptShort {
 		pkt[0] ^= m[0] & 0x1f
 		keyPhase = pkt[0]&0x04 != 0
@@ -212,7 +218,7 @@ func shortHeader(dcid []byte, pn uint64, keyPhase bool) []byte {
 func seal(k *keys, hdr []byte, pn uint64, payload []byte, short bool) []byte {
 	pnOffset := len(hdr) - 4
 	out := k.aead.Seal(append([]byte(nil), hdr...), k.nonce(pn), payload, hdr)
-	m := k.mask(out[pnOffset+4 : pnOffset+20])
+	m := k.mask(out[pnOffset+pnMaxBytes : pnOffset+sampleEnd])
 	if short {
 		out[0] ^= m[0] & 0x1f
 	} else {

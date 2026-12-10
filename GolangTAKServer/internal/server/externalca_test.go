@@ -79,13 +79,27 @@ func TestExternalCAWithCertsrv(t *testing.T) {
 	}
 	cs := fakeCertsrv(t, corp)
 	s := newTestServer(t, func(c *Config) {
-		c.Certificates.External = ExternalCAConfig{Mode: "certsrv", URL: cs.URL, Template: "TAKUser", Username: "CORP\\takserver", Password: "ca-password", Insecure: true}
+		c.Certificates.External = ExternalCAConfig{
+			Mode:     "certsrv",
+			URL:      cs.URL,
+			Template: "TAKUser",
+			Username: "CORP\\takserver",
+			Password: "ca-password",
+			Insecure: true,
+		}
 	})
 	s.dir.AddUser("corp-user", "corp-user-pw", false, []string{"Blue"})
 	c := httpsClient(s, nil)
 	enroll := "https://127.0.0.1:" + fmt.Sprint(s.Config().Ports.Enroll)
 	key, csr := newCSR(t, "corp-user")
-	st, body := doReq(t, c, "POST", enroll+"/Marti/api/tls/signClient/v2?clientUid=ANDROID-corp", strings.NewReader(csr), map[string]string{"basic": "corp-user:corp-user-pw", "Accept": "application/json"})
+	st, body := doReq(
+		t,
+		c,
+		"POST",
+		enroll+"/Marti/api/tls/signClient/v2?clientUid=ANDROID-corp",
+		strings.NewReader(csr),
+		map[string]string{"basic": "corp-user:corp-user-pw", "Accept": "application/json"},
+	)
 	if st != 200 {
 		t.Fatalf("enroll: %d %s", st, body)
 	}
@@ -124,7 +138,8 @@ func TestExternalCAWithCertsrv(t *testing.T) {
 		c.Certificates.External.Template = "Wrong"
 		return nil
 	})
-	if _, _, _, err := s.pki.NewClientPEM("corp-user", time.Hour); err == nil || !strings.Contains(err.Error(), "denied") {
+	if _, _, _, err := s.pki.NewClientPEM("corp-user", time.Hour); err == nil ||
+		!strings.Contains(err.Error(), "denied") {
 		t.Fatalf("denied request: %v", err)
 	}
 }
@@ -168,7 +183,11 @@ func TestExternalCAWithCommand(t *testing.T) {
 	t.Setenv("GOLANGTAKSERVER_TEST_SIGNER", dir)
 	exe, _ := os.Executable()
 	s := newTestServer(t, func(c *Config) {
-		c.Certificates.External = ExternalCAConfig{Mode: "command", Command: exe, Args: []string{"-test.run=^TestExternalSignerHelper$"}}
+		c.Certificates.External = ExternalCAConfig{
+			Mode:    "command",
+			Command: exe,
+			Args:    []string{"-test.run=^TestExternalSignerHelper$"},
+		}
 	})
 	_, _, cert, err := s.pki.NewClientPEM("cmd-user", time.Hour)
 	if err != nil {

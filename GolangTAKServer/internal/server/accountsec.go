@@ -21,8 +21,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
+)
+
+// Time-based one-time passwords use a 20-byte secret, 30-second steps and six digits.
+const (
+	totpSecretBytes = 20
+	totpStepSeconds = 30
+	totpModulus     = 1000000
 )
 
 type EmailConfig struct {
@@ -89,7 +97,8 @@ func registrationGroups(ec EmailConfig, addr, token string) ([]string, bool) {
 		if g := strings.TrimSpace(w.Group); g != "" {
 			groups = append([]string{g}, groups...)
 		} else if w.PrivateGroup && strings.TrimSpace(w.Domain) != "" {
-			groups = append([]string{strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(w.Domain)), "@"), ".")}, groups...)
+			domain := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(w.Domain)), "@"), ".")
+			groups = append([]string{domain}, groups...)
 		}
 		if len(groups) == 0 {
 			groups = ec.RegistrationGroups
@@ -134,7 +143,12 @@ func openAccountSecurity(dataDir string) (*accountSecurity, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &accountSecurity{tokens: db, challenges: map[string]*loginChallenge{}, lastStep: map[string]int64{}, pending: map[string]string{}}, nil
+	return &accountSecurity{
+		tokens:     db,
+		challenges: map[string]*loginChallenge{},
+		lastStep:   map[string]int64{},
+		pending:    map[string]string{},
+	}, nil
 }
 
 func (a *accountSecurity) Close() { a.tokens.Close() }
@@ -162,13 +176,14 @@ func (a *accountSecurity) redeem(kind, t string) (string, bool) {
 }
 
 func newTOTPSecret() string {
-	b := make([]byte, 20)
+	b := make([]byte, totpSecretBytes)
 	rand.Read(b)
 	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b)
 }
 
 func totpAt(secret string, step int64) (string, error) {
-	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(strings.ReplaceAll(secret, " ", "")))
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).
+		DecodeString(strings.ToUpper(strings.ReplaceAll(secret, " ", "")))
 	if err != nil {
 		return "", err
 	}
@@ -179,7 +194,7 @@ func totpAt(secret string, step int64) (string, error) {
 	sum := m.Sum(nil)
 	off := sum[len(sum)-1] & 0x0f
 	v := binary.BigEndian.Uint32(sum[off:]) & 0x7fffffff
-	return fmt.Sprintf("%06d", v%1000000), nil
+	return fmt.Sprintf("%06d", v%totpModulus), nil
 }
 
 func (a *accountSecurity) checkTOTP(user, secret, code string) bool {
@@ -187,7 +202,7 @@ func (a *accountSecurity) checkTOTP(user, secret, code string) bool {
 	if len(code) != 6 {
 		return false
 	}
-	now := time.Now().Unix() / 30
+	now := time.Now().Unix() / totpStepSeconds
 	for d := int64(-1); d <= 1; d++ {
 		want, err := totpAt(secret, now+d)
 		if err != nil {
@@ -209,39 +224,39 @@ func (a *accountSecurity) checkTOTP(user, secret, code string) bool {
 func sixDigits() string {
 	var b [4]byte
 	rand.Read(b[:])
-	return fmt.Sprintf("%06d", binary.BigEndian.Uint32(b[:])%1000000)
+	return fmt.Sprintf("%06d", binary.BigEndian.Uint32(b[:])%totpModulus)
 }
 
 func (s *Server) sendMail(to, subject, body string) error {
-	ec := s.Config().Email
-	if !ec.Enabled || ec.Host == "" || ec.From == "" {
+	email := s.Config().Email
+	if !email.Enabled || email.Host == "" || email.From == "" {
 		return errEmailOff
 	}
 	rcpt, err := mail.ParseAddress(to)
 	if err != nil {
 		return fmt.Errorf("bad email address: %w", err)
 	}
-	from, err := mail.ParseAddress(ec.From)
+	from, err := mail.ParseAddress(email.From)
 	if err != nil {
 		return fmt.Errorf("bad sender address: %w", err)
 	}
-	port := ec.Port
+	port := email.Port
 	if port == 0 {
 		port = 587
-		if ec.Security == "tls" {
+		if email.Security == "tls" {
 			port = 465
 		}
 	}
-	addr := net.JoinHostPort(ec.Host, strconv.Itoa(port))
-	tcfg := &tls.Config{ServerName: ec.Host, MinVersion: tls.VersionTLS12}
+	addr := net.JoinHostPort(email.Host, strconv.Itoa(port))
+	tcfg := &tls.Config{ServerName: email.Host, MinVersion: tls.VersionTLS12}
 	var c *smtp.Client
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
-	if ec.Security == "tls" {
+	if email.Security == "tls" {
 		conn, err := tls.DialWithDialer(dialer, "tcp", addr, tcfg)
 		if err != nil {
 			return err
 		}
-		if c, err = smtp.NewClient(conn, ec.Host); err != nil {
+		if c, err = smtp.NewClient(conn, email.Host); err != nil {
 			conn.Close()
 			return err
 		}
@@ -251,11 +266,11 @@ func (s *Server) sendMail(to, subject, body string) error {
 			return err
 		}
 		conn.SetDeadline(time.Now().Add(time.Minute))
-		if c, err = smtp.NewClient(conn, ec.Host); err != nil {
+		if c, err = smtp.NewClient(conn, email.Host); err != nil {
 			conn.Close()
 			return err
 		}
-		if ec.Security != "none" {
+		if email.Security != "none" {
 			if ok, _ := c.Extension("STARTTLS"); !ok {
 				c.Close()
 				return errors.New("the mail server does not offer STARTTLS; set security to tls or none")
@@ -267,8 +282,8 @@ func (s *Server) sendMail(to, subject, body string) error {
 		}
 	}
 	defer c.Close()
-	if ec.Username != "" {
-		if err := c.Auth(smtp.PlainAuth("", ec.Username, ec.Password, ec.Host)); err != nil {
+	if email.Username != "" {
+		if err := c.Auth(smtp.PlainAuth("", email.Username, email.Password, email.Host)); err != nil {
 			return err
 		}
 	}
@@ -283,9 +298,24 @@ func (s *Server) sendMail(to, subject, body string) error {
 		return err
 	}
 	clean := func(v string) string { return strings.NewReplacer("\r", " ", "\n", " ").Replace(v) }
-	msg := "From: " + clean(from.String()) + "\r\nTo: " + clean(to) + "\r\nSubject: " + mimeHeader(clean(subject)) + "\r\nDate: " + time.Now().Format(time.RFC1123Z) +
-		"\r\nMessage-ID: <" + NewSecret(12) + "@" + clean(ec.Host) + ">\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n" +
-		strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n") + "\r\n"
+	msg := "From: " + clean(
+		from.String(),
+	) + "\r\nTo: " + clean(
+		to,
+	) + "\r\nSubject: " + mimeHeader(
+		clean(subject),
+	) + "\r\nDate: " + time.Now().
+		Format(time.RFC1123Z) +
+		"\r\nMessage-ID: <" + NewSecret(
+		12,
+	) + "@" + clean(
+		email.Host,
+	) + ">\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n" +
+		strings.ReplaceAll(
+			strings.ReplaceAll(body, "\r\n", "\n"),
+			"\n",
+			"\r\n",
+		) + "\r\n"
 	if _, err := w.Write([]byte(msg)); err != nil {
 		return err
 	}
@@ -297,7 +327,7 @@ func (s *Server) sendMail(to, subject, body string) error {
 
 func mimeHeader(s string) string {
 	for _, r := range s {
-		if r > 127 {
+		if r > unicode.MaxASCII {
 			return "=?utf-8?q?" + strings.NewReplacer("=", "=3D", "?", "=3F", "_", "=5F", " ", "_").Replace(s) + "?="
 		}
 	}
@@ -343,7 +373,11 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, u User) bool
 		ch.code = sixDigits()
 		if err := s.sendMail(u.Email, "Your "+s.Config().Name+" sign-in code", "Your sign-in code is "+ch.code+".\n\nIt expires in 5 minutes. If you did not try to sign in, change your password."); err != nil {
 			s.log.Error("sign-in code could not be emailed", "user", u.Name, "err", err)
-			apiError(w, http.StatusServiceUnavailable, errors.New("the sign-in code could not be emailed; ask an administrator"))
+			apiError(
+				w,
+				http.StatusServiceUnavailable,
+				errors.New("the sign-in code could not be emailed; ask an administrator"),
+			)
 			return true
 		}
 	}
@@ -470,7 +504,7 @@ func (s *Server) apiLoginVerify(w http.ResponseWriter, r *http.Request) {
 func (s *Server) useRecoveryCode(user, code string) bool {
 	h := tokenHash(strings.ToLower(code))
 	used := false
-	s.dir.UpdateUser(user, func(u *User) error {
+	_, err := s.dir.UpdateUser(user, func(u *User) error {
 		for i, c := range u.Recovery {
 			if subtle.ConstantTimeCompare([]byte(c), []byte(h)) == 1 {
 				u.Recovery = append(u.Recovery[:i], u.Recovery[i+1:]...)
@@ -480,6 +514,11 @@ func (s *Server) useRecoveryCode(user, code string) bool {
 		}
 		return nil
 	})
+	if err != nil {
+		// A code whose use cannot be saved would work again after a restart, so the sign-in is refused.
+		s.log.Error("could not save the used recovery code, so the sign-in was refused", "user", user, "err", err)
+		return false
+	}
 	if used {
 		s.log.Warn("recovery code used for sign-in", "user", user)
 	}
@@ -504,7 +543,17 @@ func (s *Server) apiAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ec := s.Config().Email
-	writeJSON(w, http.StatusOK, map[string]any{"name": u.Name, "email": u.Email, "twoFactor": u.TwoFactor, "recoveryCodes": len(u.Recovery), "emailEnabled": ec.Enabled && ec.Host != ""})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{
+			"name":          u.Name,
+			"email":         u.Email,
+			"twoFactor":     u.TwoFactor,
+			"recoveryCodes": len(u.Recovery),
+			"emailEnabled":  ec.Enabled && ec.Host != "",
+		},
+	)
 }
 
 func (s *Server) apiAccountEmail(w http.ResponseWriter, r *http.Request) {
@@ -528,13 +577,16 @@ func (s *Server) apiAccountEmail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.dir.UpdateUser(id.Name, func(u *User) error {
+	_, err := s.dir.UpdateUser(id.Name, func(u *User) error {
 		u.Email = addr
 		if addr == "" && u.TwoFactor == "email" {
 			u.TwoFactor = ""
 		}
 		return nil
 	})
+	if s.saveFailed(w, "account", err) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -544,7 +596,11 @@ func (s *Server) apiTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	s.acct.mu.Lock()
 	s.acct.pending[id.Name] = secret
 	s.acct.mu.Unlock()
-	uri := "otpauth://totp/" + url.PathEscape(s.Config().Name+":"+id.Name) + "?secret=" + secret + "&issuer=" + url.QueryEscape(s.Config().Name) + "&algorithm=SHA1&digits=6&period=30"
+	uri := "otpauth://totp/" + url.PathEscape(
+		s.Config().Name+":"+id.Name,
+	) + "?secret=" + secret + "&issuer=" + url.QueryEscape(
+		s.Config().Name,
+	) + "&algorithm=SHA1&digits=6&period=30"
 	writeJSON(w, http.StatusOK, map[string]string{"secret": secret, "uri": uri, "qr": qrSVG(uri)})
 }
 
@@ -604,12 +660,15 @@ func (s *Server) apiTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 		codes[i] = raw[:5] + "-" + raw[5:10]
 		hashes[i] = tokenHash(codes[i])
 	}
-	s.dir.UpdateUser(id.Name, func(u *User) error {
+	_, err := s.dir.UpdateUser(id.Name, func(u *User) error {
 		u.TwoFactor = body.Method
 		u.TOTP = secret
 		u.Recovery = hashes
 		return nil
 	})
+	if s.saveFailed(w, "two-factor settings", err) {
+		return
+	}
 	s.acct.mu.Lock()
 	delete(s.acct.pending, id.Name)
 	delete(s.acct.pending, "email:"+id.Name)
@@ -623,21 +682,27 @@ func (s *Server) apiTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Password string `json:"password"`
 	}
-	decodeBody(r, &body)
+	if err := decodeBody(r, &body); err != nil {
+		apiError(w, http.StatusBadRequest, err)
+		return
+	}
 	if _, err := s.dir.CheckPassword(requestIP(r), id.Name, body.Password); err != nil {
 		apiError(w, http.StatusForbidden, errors.New("the password is not correct"))
 		return
 	}
-	s.clearTwoFactor(id.Name)
+	if s.saveFailed(w, "two-factor settings", s.clearTwoFactor(id.Name)) {
+		return
+	}
 	s.log.Info("two-factor sign-in turned off", "user", id.Name)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) clearTwoFactor(name string) {
-	s.dir.UpdateUser(name, func(u *User) error {
+func (s *Server) clearTwoFactor(name string) error {
+	_, err := s.dir.UpdateUser(name, func(u *User) error {
 		u.TwoFactor, u.TOTP, u.Recovery = "", "", nil
 		return nil
 	})
+	return err
 }
 
 func (s *Server) apiUserReset2FA(w http.ResponseWriter, r *http.Request) {
@@ -646,7 +711,9 @@ func (s *Server) apiUserReset2FA(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, ErrNoUser)
 		return
 	}
-	s.clearTwoFactor(name)
+	if s.saveFailed(w, "two-factor settings", s.clearTwoFactor(name)) {
+		return
+	}
 	s.log.Info("two-factor sign-in reset by an administrator", "user", name, "by", identityOf(r).Name)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -668,7 +735,8 @@ func (s *Server) apiPasswordForgot(w http.ResponseWriter, r *http.Request) {
 	login := strings.TrimSpace(body.Login)
 	var target *User
 	for _, u := range s.dir.Users() {
-		if !u.External && !u.Disabled && u.Email != "" && (strings.EqualFold(u.Name, login) || strings.EqualFold(u.Email, login)) {
+		if !u.External && !u.Disabled && u.Email != "" &&
+			(strings.EqualFold(u.Name, login) || strings.EqualFold(u.Email, login)) {
 			cp := u
 			target = &cp
 			break
@@ -684,7 +752,11 @@ func (s *Server) apiPasswordForgot(w http.ResponseWriter, r *http.Request) {
 		}(*target)
 		s.log.Info("password reset requested", "user", target.Name, "remote", ip)
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"message": "If an account with that name or email exists, a reset link is on its way."})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]string{"message": "If an account with that name or email exists, a reset link is on its way."},
+	)
 }
 
 func (s *Server) apiPasswordReset(w http.ResponseWriter, r *http.Request) {
@@ -748,10 +820,17 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, g := range groups {
-		s.dir.EnsureGroup(g, "Registration", false)
+		_, err := s.dir.EnsureGroup(g, "Registration", false)
+		if s.saveFailed(w, "group", err) {
+			return
+		}
 	}
 	if strings.ContainsAny(body.Password, "@:") {
-		apiError(w, http.StatusBadRequest, errors.New("passwords cannot contain @ or : because they break video and server links"))
+		apiError(
+			w,
+			http.StatusBadRequest,
+			errors.New("passwords cannot contain @ or : because they break video and server links"),
+		)
 		return
 	}
 	for _, u := range s.dir.Users() {
@@ -765,16 +844,24 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(body.Username)
-	s.dir.UpdateUser(name, func(u *User) error {
+	_, err := s.dir.UpdateUser(name, func(u *User) error {
 		u.Email, u.Disabled, u.Pending = addr, true, "verify"
 		return nil
 	})
+	if s.saveFailed(w, "account", err) {
+		return
+	}
 	tok := s.acct.issue("verify", name, 24*time.Hour)
 	link := s.publicBase(r) + "/#/verify/" + tok
 	if err := s.sendMail(addr, "Confirm your "+s.Config().Name+" account", "Open this link within a day to confirm your email address:\n"+link); err != nil {
-		s.dir.DeleteUser(name)
+		// Removing the unconfirmed account is best effort; the store logs it if the delete fails.
+		_, _ = s.dir.DeleteUser(name)
 		s.log.Error("registration email failed", "err", err)
-		apiError(w, http.StatusServiceUnavailable, errors.New("the confirmation email could not be sent; try again later"))
+		apiError(
+			w,
+			http.StatusServiceUnavailable,
+			errors.New("the confirmation email could not be sent; try again later"),
+		)
 		return
 	}
 	s.log.Info("account registered, waiting for email confirmation", "user", name, "remote", ip)
@@ -795,7 +882,7 @@ func (s *Server) apiRegisterVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	approve := s.Config().Email.ApproveRegistrations
-	s.dir.UpdateUser(user, func(u *User) error {
+	_, err := s.dir.UpdateUser(user, func(u *User) error {
 		if approve {
 			u.Pending = "approval"
 		} else {
@@ -803,13 +890,24 @@ func (s *Server) apiRegisterVerify(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if s.saveFailed(w, "account", err) {
+		return
+	}
 	if approve {
 		for _, a := range s.dir.Users() {
 			if a.Admin && a.Email != "" {
-				go s.sendMail(a.Email, "New account waiting for approval", user+" registered on "+s.Config().Name+". Approve it in the dashboard under Users.")
+				go s.sendMail(
+					a.Email,
+					"New account waiting for approval",
+					user+" registered on "+s.Config().Name+". Approve it in the dashboard under Users.",
+				)
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"message": "Your email is confirmed. An administrator will approve the account."})
+		writeJSON(
+			w,
+			http.StatusOK,
+			map[string]string{"message": "Your email is confirmed. An administrator will approve the account."},
+		)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"message": "Your account is ready. Sign in."})
@@ -822,10 +920,13 @@ func (s *Server) apiUserApprove(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, errors.New("no account waiting for approval with that name"))
 		return
 	}
-	s.dir.UpdateUser(name, func(u *User) error {
+	_, err := s.dir.UpdateUser(name, func(u *User) error {
 		u.Pending, u.Disabled = "", false
 		return nil
 	})
+	if s.saveFailed(w, "account", err) {
+		return
+	}
 	if u.Email != "" {
 		go s.sendMail(u.Email, "Your "+s.Config().Name+" account is approved", "You can now sign in as "+u.Name+".")
 	}

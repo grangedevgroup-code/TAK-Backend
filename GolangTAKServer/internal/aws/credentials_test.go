@@ -22,7 +22,8 @@ func clearAWSEnv(t *testing.T) {
 
 func TestStaticAndEnvironmentCredentials(t *testing.T) {
 	clearAWSEnv(t)
-	if c, err := NewProvider(Credentials{AccessKeyID: "S", SecretAccessKey: "T"}).Get(context.Background()); err != nil || c.AccessKeyID != "S" {
+	if c, err := NewProvider(Credentials{AccessKeyID: "S", SecretAccessKey: "T"}).Get(context.Background()); err != nil ||
+		c.AccessKeyID != "S" {
 		t.Fatalf("static %+v %v", c, err)
 	}
 	if _, err := NewProvider(Credentials{}).Get(context.Background()); err == nil {
@@ -40,13 +41,20 @@ func TestStaticAndEnvironmentCredentials(t *testing.T) {
 func TestSharedCredentialsFileProfiles(t *testing.T) {
 	clearAWSEnv(t)
 	f := filepath.Join(t.TempDir(), "credentials")
-	os.WriteFile(f, []byte("[default]\naws_access_key_id = DEF\naws_secret_access_key = DEFSECRET\n\n# comment\n[profile tak]\naws_access_key_id=TAKKEY\naws_secret_access_key=TAKSECRET\naws_session_token = TAKTOKEN\n"), 0o600)
+	os.WriteFile(
+		f,
+		[]byte(
+			"[default]\naws_access_key_id = DEF\naws_secret_access_key = DEFSECRET\n\n# comment\n[profile tak]\naws_access_key_id=TAKKEY\naws_secret_access_key=TAKSECRET\naws_session_token = TAKTOKEN\n",
+		),
+		0o600,
+	)
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", f)
 	if c, err := NewProvider(Credentials{}).Get(context.Background()); err != nil || c.AccessKeyID != "DEF" {
 		t.Fatalf("default profile %+v %v", c, err)
 	}
 	t.Setenv("AWS_PROFILE", "tak")
-	if c, err := NewProvider(Credentials{}).Get(context.Background()); err != nil || c.AccessKeyID != "TAKKEY" || c.SessionToken != "TAKTOKEN" {
+	if c, err := NewProvider(Credentials{}).Get(context.Background()); err != nil || c.AccessKeyID != "TAKKEY" ||
+		c.SessionToken != "TAKTOKEN" {
 		t.Fatalf("named profile %+v %v", c, err)
 	}
 	if _, err := ParseSharedCredentials(strings.NewReader("[other]\naws_access_key_id=x\n"), "default"); err == nil {
@@ -61,7 +69,15 @@ func TestContainerCredentials(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(`{"AccessKeyId":"ECSKEY","SecretAccessKey":"ECSSECRET","Token":"ECSTOKEN","Expiration":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`))
+		w.Write(
+			[]byte(
+				`{"AccessKeyId":"ECSKEY","SecretAccessKey":"ECSSECRET","Token":"ECSTOKEN","Expiration":"` + time.Now().
+					Add(time.Hour).
+					UTC().
+					Format(time.RFC3339) +
+					`"}`,
+			),
+		)
 	}))
 	defer srv.Close()
 	old := ECSEndpoint
@@ -94,7 +110,8 @@ func TestInstanceRoleCredentialsAndRegion(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "")
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut && r.URL.Path == "/latest/api/token" && r.Header.Get("X-aws-ec2-metadata-token-ttl-seconds") != "" {
+		if r.Method == http.MethodPut && r.URL.Path == "/latest/api/token" &&
+			r.Header.Get("X-aws-ec2-metadata-token-ttl-seconds") != "" {
 			w.Write([]byte("IMDSTOKEN"))
 			return
 		}
@@ -107,7 +124,15 @@ func TestInstanceRoleCredentialsAndRegion(t *testing.T) {
 			w.Write([]byte("tak-server-role\n"))
 		case "/latest/meta-data/iam/security-credentials/tak-server-role":
 			calls++
-			w.Write([]byte(`{"Code":"Success","AccessKeyId":"ROLEKEY","SecretAccessKey":"ROLESECRET","Token":"ROLETOKEN","Expiration":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`))
+			w.Write(
+				[]byte(
+					`{"Code":"Success","AccessKeyId":"ROLEKEY","SecretAccessKey":"ROLESECRET","Token":"ROLETOKEN","Expiration":"` + time.Now().
+						Add(time.Hour).
+						UTC().
+						Format(time.RFC3339) +
+						`"}`,
+				),
+			)
 		case "/latest/meta-data/placement/region":
 			w.Write([]byte("us-gov-west-1"))
 		default:

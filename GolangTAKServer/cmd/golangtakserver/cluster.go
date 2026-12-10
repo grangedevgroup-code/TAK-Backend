@@ -60,7 +60,10 @@ func cmdCluster(a *args) error {
 			if err := c.call("POST", "/api/cluster/invite", map[string]any{}, &res); err != nil {
 				return err
 			}
-			fmt.Printf("Cluster code:\n\n%s\n\nOn the new server run:\n  golangtakserver cluster join CODE\nThe code contains this cluster's certificate authority. Send it privately, and use it on a fresh server: the new node takes the cluster's users, devices, missions and files.\n", res.Code)
+			fmt.Printf(
+				"Cluster code:\n\n%s\n\nOn the new server run:\n  golangtakserver cluster join CODE\nThe code contains this cluster's certificate authority. Send it privately, and use it on a fresh server: the new node takes the cluster's users, devices, missions and files.\n",
+				res.Code,
+			)
 			return nil
 		})
 	case "join":
@@ -72,7 +75,9 @@ func cmdCluster(a *args) error {
 			if err := c.call("POST", "/api/cluster/join", map[string]any{"code": code}, nil); err != nil {
 				return err
 			}
-			fmt.Println("Joined. The server restarts with the cluster's certificate authority and copies the cluster's data. Check it with: golangtakserver cluster status")
+			fmt.Println(
+				"Joined. The server restarts with the cluster's certificate authority and copies the cluster's data. Check it with: golangtakserver cluster status",
+			)
 			return nil
 		})
 	case "leave":

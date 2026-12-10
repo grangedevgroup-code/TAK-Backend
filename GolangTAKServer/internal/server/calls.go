@@ -19,6 +19,12 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
+const (
+	turnCredentialLifetime = 12 * time.Hour
+	maxSignalBytes         = 60000
+	callWriteTimeout       = 15 * time.Second
+)
+
 type CallsConfig struct {
 	Disabled     bool   `json:"disabled,omitempty"`
 	TURNPort     int    `json:"turnPort,omitempty"`
@@ -35,7 +41,7 @@ func (c CallsConfig) turnPort() int {
 	case c.TURNPort < 0:
 		return 0
 	case c.TURNPort == 0:
-		return 3478
+		return turn.DefaultPort
 	}
 	return c.TURNPort
 }
@@ -46,8 +52,8 @@ func (c CallsConfig) relayRange() (int, int) {
 	lo, hi, ok := strings.Cut(strings.TrimSpace(c.RelayPorts), "-")
 	a, err1 := strconv.Atoi(strings.TrimSpace(lo))
 	b, err2 := strconv.Atoi(strings.TrimSpace(hi))
-	if !ok || err1 != nil || err2 != nil || a < 1024 || b > 65535 || b < a {
-		return 49160, 49200
+	if !ok || err1 != nil || err2 != nil || a < minUnprivilegedPort || b > maxPort || b < a {
+		return turn.DefaultRelayPortMin, turn.DefaultRelayPortMax
 	}
 	return a, b
 }
@@ -112,7 +118,15 @@ func (s *Server) startCalls() {
 		return
 	}
 	s.calls.turn = ts
-	s.log.Info("call relay (STUN/TURN) listening", "port", cc.turnPort(), "relay", relayIP.String(), "relayPorts", strconv.Itoa(lo)+"-"+strconv.Itoa(hi))
+	s.log.Info(
+		"call relay (STUN/TURN) listening",
+		"port",
+		cc.turnPort(),
+		"relay",
+		relayIP.String(),
+		"relayPorts",
+		strconv.Itoa(lo)+"-"+strconv.Itoa(hi),
+	)
 	s.stoppers = append(s.stoppers, ts.Close)
 }
 
@@ -148,7 +162,7 @@ func (s *Server) iceServers(r *http.Request, user string) []map[string]any {
 	if len(hosts) == 0 {
 		return []map[string]any{}
 	}
-	name, pass := turn.Credentials(s.calls.secret, user, 12*time.Hour)
+	name, pass := turn.Credentials(s.calls.secret, user, turnCredentialLifetime)
 	return []map[string]any{
 		{"urls": stun},
 		{"urls": relay, "username": name, "credential": pass},
@@ -157,7 +171,15 @@ func (s *Server) iceServers(r *http.Request, user string) []map[string]any {
 
 func (s *Server) apiCallsInfo(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": !s.Config().Calls.Disabled, "ice": s.iceServers(r, id.Name), "relay": s.calls.turn != nil})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{
+			"enabled": !s.Config().Calls.Disabled,
+			"ice":     s.iceServers(r, id.Name),
+			"relay":   s.calls.turn != nil,
+		},
+	)
 }
 
 func (s *Server) canCall(a, b *callConn) bool {
@@ -236,7 +258,11 @@ func (s *Server) callMessage(c *callConn, raw []byte) {
 		json.Unmarshal(msg.To, &to)
 		room := h.rooms[msg.Room]
 		if room == nil {
-			room = &callRoom{members: map[*callConn]bool{}, invited: map[string]bool{c.user: true}, created: time.Now()}
+			room = &callRoom{
+				members: map[*callConn]bool{},
+				invited: map[string]bool{c.user: true},
+				created: time.Now(),
+			}
 			h.rooms[msg.Room] = room
 		} else if !room.members[c] && !room.invited[c.user] {
 			return
@@ -252,7 +278,10 @@ func (s *Server) callMessage(c *callConn, raw []byte) {
 	case "join":
 		room := h.rooms[msg.Room]
 		if room == nil || !room.invited[c.user] {
-			h.sendLocked(c, map[string]any{"t": "error", "room": msg.Room, "error": "the call has ended or you were not invited"})
+			h.sendLocked(
+				c,
+				map[string]any{"t": "error", "room": msg.Room, "error": "the call has ended or you were not invited"},
+			)
 			return
 		}
 		if len(room.members) >= maxRoomSize {
@@ -274,7 +303,7 @@ func (s *Server) callMessage(c *callConn, raw []byte) {
 		var to string
 		json.Unmarshal(msg.To, &to)
 		room := h.rooms[c.room]
-		if room == nil || len(msg.Data) > 60000 {
+		if room == nil || len(msg.Data) > maxSignalBytes {
 			return
 		}
 		for o := range room.members {
@@ -305,7 +334,13 @@ func (s *Server) apiCallsSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	conn.MaxMessage = 64 << 10
-	c := &callConn{id: NewSecret(9), user: id.Name, admin: id.Admin, groups: s.identityGroups(id), out: make(chan []byte, 64)}
+	c := &callConn{
+		id:     NewSecret(9),
+		user:   id.Name,
+		admin:  id.Admin,
+		groups: s.identityGroups(id),
+		out:    make(chan []byte, 64),
+	}
 	h := s.calls
 	h.mu.Lock()
 	h.conns[c] = true
@@ -331,7 +366,7 @@ func (s *Server) apiCallsSocket(w http.ResponseWriter, r *http.Request) {
 			s.callMessage(c, data)
 		}
 	}()
-	ping := time.NewTicker(25 * time.Second)
+	ping := time.NewTicker(wsPingInterval)
 	defer ping.Stop()
 	for {
 		select {
@@ -345,7 +380,7 @@ func (s *Server) apiCallsSocket(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case b := <-c.out:
-			conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			conn.SetWriteDeadline(time.Now().Add(callWriteTimeout))
 			if conn.WriteText(string(b)) != nil {
 				return
 			}

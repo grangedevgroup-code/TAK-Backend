@@ -220,19 +220,37 @@ func (s *Server) allDataFeeds() []dataFeedView {
 		st.mu.Unlock()
 		out = append(out, v)
 	}
-	for _, f := range cfg.DataFeeds {
+	for _, feed := range cfg.DataFeeds {
 		auth := "ANONYMOUS"
-		if strings.EqualFold(f.Protocol, "tls") {
+		if strings.EqualFold(feed.Protocol, "tls") {
 			auth = "X_509"
 		}
-		port := f.Port
+		port := feed.Port
 		if port == 0 {
-			port = inputFeedDefaults[strings.ToLower(f.Protocol)]
+			port = inputFeedDefaults[strings.ToLower(feed.Protocol)]
 		}
-		if p := strings.ToLower(f.Protocol); p == "dump1090" || p == "traccar" {
+		if p := strings.ToLower(feed.Protocol); p == "dump1090" || p == "traccar" {
 			port = 0
 		}
-		add(dataFeedView{UUID: f.UUID, Name: f.Name, Type: "Streaming", Tags: f.Tags, Auth: auth, AuthRequired: auth == "X_509", Port: port, Protocol: strings.ToLower(f.Protocol), Group: f.Address, Iface: f.Interface, Archive: f.Archive, Anongroup: len(f.Groups) == 0, Sync: f.Sync, FilterGroups: f.Groups, Enabled: f.Enabled})
+		add(
+			dataFeedView{
+				UUID:         feed.UUID,
+				Name:         feed.Name,
+				Type:         "Streaming",
+				Tags:         feed.Tags,
+				Auth:         auth,
+				AuthRequired: auth == "X_509",
+				Port:         port,
+				Protocol:     strings.ToLower(feed.Protocol),
+				Group:        feed.Address,
+				Iface:        feed.Interface,
+				Archive:      feed.Archive,
+				Anongroup:    len(feed.Groups) == 0,
+				Sync:         feed.Sync,
+				FilterGroups: feed.Groups,
+				Enabled:      feed.Enabled,
+			},
+		)
 	}
 	group := func(g string) []string {
 		if g == "" {
@@ -240,9 +258,49 @@ func (s *Server) allDataFeeds() []dataFeedView {
 		}
 		return []string{g}
 	}
-	add(dataFeedView{UUID: FeedADSB, Name: "ADS-B aircraft", Type: "API", Tags: []string{"adsb", "aircraft"}, Auth: "ANONYMOUS", Anongroup: cfg.Feeds.ADSB.Group == "", Sync: true, FilterGroups: group(cfg.Feeds.ADSB.Group), Enabled: cfg.Feeds.ADSB.Enabled, BuiltIn: true})
-	add(dataFeedView{UUID: FeedAIS, Name: "AIS ships", Type: "API", Tags: []string{"ais", "maritime"}, Auth: "ANONYMOUS", Anongroup: cfg.Feeds.AIS.Group == "", Sync: true, FilterGroups: group(cfg.Feeds.AIS.Group), Enabled: cfg.Feeds.AIS.Enabled, BuiltIn: true})
-	add(dataFeedView{UUID: FeedMeshtastic, Name: "Meshtastic", Type: "Plugin", Tags: []string{"meshtastic", "lora"}, Auth: "ANONYMOUS", Anongroup: cfg.Meshtastic.Group == "", Archive: true, Sync: true, FilterGroups: group(cfg.Meshtastic.Group), Enabled: cfg.Meshtastic.Enabled, BuiltIn: true})
+	add(
+		dataFeedView{
+			UUID:         FeedADSB,
+			Name:         "ADS-B aircraft",
+			Type:         "API",
+			Tags:         []string{"adsb", "aircraft"},
+			Auth:         "ANONYMOUS",
+			Anongroup:    cfg.Feeds.ADSB.Group == "",
+			Sync:         true,
+			FilterGroups: group(cfg.Feeds.ADSB.Group),
+			Enabled:      cfg.Feeds.ADSB.Enabled,
+			BuiltIn:      true,
+		},
+	)
+	add(
+		dataFeedView{
+			UUID:         FeedAIS,
+			Name:         "AIS ships",
+			Type:         "API",
+			Tags:         []string{"ais", "maritime"},
+			Auth:         "ANONYMOUS",
+			Anongroup:    cfg.Feeds.AIS.Group == "",
+			Sync:         true,
+			FilterGroups: group(cfg.Feeds.AIS.Group),
+			Enabled:      cfg.Feeds.AIS.Enabled,
+			BuiltIn:      true,
+		},
+	)
+	add(
+		dataFeedView{
+			UUID:         FeedMeshtastic,
+			Name:         "Meshtastic",
+			Type:         "Plugin",
+			Tags:         []string{"meshtastic", "lora"},
+			Auth:         "ANONYMOUS",
+			Anongroup:    cfg.Meshtastic.Group == "",
+			Archive:      true,
+			Sync:         true,
+			FilterGroups: group(cfg.Meshtastic.Group),
+			Enabled:      cfg.Meshtastic.Enabled,
+			BuiltIn:      true,
+		},
+	)
 	for _, f := range s.federatedFeeds() {
 		add(f)
 	}
@@ -320,11 +378,11 @@ func (s *Server) syncDataFeeds() {
 		f := want[uuid]
 		ctx, cancel := context.WithCancel(s.ctx)
 		var err error
-		for i := 0; i < 20; i++ {
+		for i := 0; i < portRetryAttempts; i++ {
 			if err = s.startDataFeed(ctx, f); err == nil || !stopped || !strings.Contains(err.Error(), "in use") {
 				break
 			}
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(portRetryPause)
 		}
 		if err != nil {
 			cancel()
@@ -352,7 +410,7 @@ func (s *Server) startDataFeed(fctx context.Context, f DataFeedConfig) error {
 	if ok, err := s.startInputFeed(fctx, f); ok {
 		return err
 	}
-	if f.Port <= 0 || f.Port > 65535 {
+	if f.Port <= 0 || f.Port > maxPort {
 		return fmt.Errorf("port %d is not valid", f.Port)
 	}
 	addr := s.addr(f.Port)
@@ -378,7 +436,7 @@ func (s *Server) startDataFeed(fctx context.Context, f DataFeedConfig) error {
 					if errors.Is(err, net.ErrClosed) || fctx.Err() != nil {
 						return
 					}
-					time.Sleep(100 * time.Millisecond)
+					time.Sleep(portRetryPause)
 					continue
 				}
 				go func() {
@@ -420,7 +478,7 @@ func (s *Server) startDataFeed(fctx context.Context, f DataFeedConfig) error {
 		go func() {
 			defer s.wg.Done()
 			defer s.hub.Remove(c)
-			buf := make([]byte, 65536)
+			buf := make([]byte, maxUDPBytes)
 			for {
 				n, from, err := pc.ReadFrom(buf)
 				if err != nil {
@@ -436,7 +494,10 @@ func (s *Server) startDataFeed(fctx context.Context, f DataFeedConfig) error {
 			}
 		}()
 	default:
-		return fmt.Errorf("protocol %q is not supported; use tcp, tls, udp, mcast, sbs, dump1090, ais, osmand or traccar", f.Protocol)
+		return fmt.Errorf(
+			"protocol %q is not supported; use tcp, tls, udp, mcast, sbs, dump1090, ais, osmand or traccar",
+			f.Protocol,
+		)
 	}
 	return nil
 }
@@ -447,7 +508,7 @@ func (s *Server) serveFeedConn(f DataFeedConfig, c *Client, conn net.Conn, secur
 	remote := conn.RemoteAddr().String()
 	if secure {
 		tc := conn.(*tls.Conn)
-		tc.SetDeadline(time.Now().Add(20 * time.Second))
+		tc.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
 		if err := tc.Handshake(); err != nil {
 			return
 		}
@@ -546,7 +607,11 @@ func pointInPolygon(lat, lon float64, poly [][2]float64) bool {
 }
 
 func (r missionFeedRef) matches(e *cot.Event) bool {
-	if len(r.feed.FilterCotTypes) > 0 && !slices.ContainsFunc(r.feed.FilterCotTypes, func(t string) bool { return e.Type == t || strings.HasPrefix(e.Type, t) }) {
+	if len(r.feed.FilterCotTypes) > 0 &&
+		!slices.ContainsFunc(
+			r.feed.FilterCotTypes,
+			func(t string) bool { return e.Type == t || strings.HasPrefix(e.Type, t) },
+		) {
 		return false
 	}
 	if r.feed.FilterCallsign != "" && !strings.EqualFold(e.Callsign(), r.feed.FilterCallsign) {
@@ -562,7 +627,10 @@ func (s *Server) rebuildFeedIndex() {
 	idx := map[string][]missionFeedRef{}
 	for _, m := range s.missions.All() {
 		for _, f := range m.Feeds {
-			idx[f.DataFeedUID] = append(idx[f.DataFeedUID], missionFeedRef{mission: m.Name, feed: f, poly: parseFilterPolygon(f.FilterPolygon)})
+			idx[f.DataFeedUID] = append(
+				idx[f.DataFeedUID],
+				missionFeedRef{mission: m.Name, feed: f, poly: parseFilterPolygon(f.FilterPolygon)},
+			)
 		}
 	}
 	s.dfeeds.mu.Lock()
@@ -593,7 +661,12 @@ func (s *Server) missionFeedJSON(f MissionFeed) map[string]any {
 	if f.FilterCotTypes == nil {
 		types = []byte("[]")
 	}
-	out := map[string]any{"uid": f.UID, "dataFeedUid": f.DataFeedUID, "filterCotTypesSerialized": string(types), "filterCotTypes": f.FilterCotTypes}
+	out := map[string]any{
+		"uid":                      f.UID,
+		"dataFeedUid":              f.DataFeedUID,
+		"filterCotTypesSerialized": string(types),
+		"filterCotTypes":           f.FilterCotTypes,
+	}
 	if out["filterCotTypes"] == nil {
 		out["filterCotTypes"] = []string{}
 	}
@@ -668,7 +741,11 @@ func (s *Server) missionFeedAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "you cannot use that data feed"})
 		return
 	}
-	mf := MissionFeed{UID: firstNonEmpty(q.Get("uid"), cot.NewUID()), DataFeedUID: feedUID, FilterCallsign: strings.TrimSpace(q.Get("filterCallsign"))}
+	mf := MissionFeed{
+		UID:            firstNonEmpty(q.Get("uid"), cot.NewUID()),
+		DataFeedUID:    feedUID,
+		FilterCallsign: strings.TrimSpace(q.Get("filterCallsign")),
+	}
 	if raw := q.Get("filterCotTypes"); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &mf.FilterCotTypes); err != nil {
 			mf.FilterCotTypes = splitList(raw)
@@ -796,7 +873,16 @@ func (s *Server) feedStatsJSON(uuid string) map[string]any {
 		types = append(types, t)
 	}
 	sort.Strings(types)
-	out := map[string]any{"dataFeedUUID": uuid, "dataFeedCotTypes": types, "dataFeedMinLat": st.minLat, "dataFeedMinLon": st.minLon, "dataFeedMaxLat": st.maxLat, "dataFeedMaxLon": st.maxLon, "dataFeedNumMessages": st.count, "dataFeedTotalByteSize": st.bytes}
+	out := map[string]any{
+		"dataFeedUUID":          uuid,
+		"dataFeedCotTypes":      types,
+		"dataFeedMinLat":        st.minLat,
+		"dataFeedMinLon":        st.minLon,
+		"dataFeedMaxLat":        st.maxLat,
+		"dataFeedMaxLon":        st.maxLon,
+		"dataFeedNumMessages":   st.count,
+		"dataFeedTotalByteSize": st.bytes,
+	}
 	if !st.last.IsZero() {
 		out["dataFeedMsgMillis"] = st.last.UnixMilli()
 		out["dataFeedFirstMsgMillis"] = st.first.UnixMilli()

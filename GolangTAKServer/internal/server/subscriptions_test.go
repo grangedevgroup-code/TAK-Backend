@@ -61,7 +61,9 @@ func TestSubscriptionAdminAPI(t *testing.T) {
 	}
 	defer pc.Close()
 	port := pc.LocalAddr().(*net.UDPAddr).Port
-	add := `{"uid":"static-1","protocol":"udp","subaddr":"127.0.0.1","subport":"` + strconv.Itoa(port) + `","xpath":"","filterGroups":""}`
+	add := `{"uid":"static-1","protocol":"udp","subaddr":"127.0.0.1","subport":"` + strconv.Itoa(
+		port,
+	) + `","xpath":"","filterGroups":""}`
 	if st, b := doReq(t, http.DefaultClient, "POST", base+"/subscriptions/add", strings.NewReader(add), admin); st != 201 {
 		t.Fatalf("add static: %d %s", st, b)
 	}
@@ -86,7 +88,8 @@ func TestSubscriptionAdminAPI(t *testing.T) {
 			t.Fatal("static subscription still configured")
 		}
 	}
-	if st, _ := doReq(t, http.DefaultClient, "POST", base+"/subscriptions/add", strings.NewReader(add), map[string]string{"Content-Type": "application/json"}); st != 401 && st != 403 {
+	if st, _ := doReq(t, http.DefaultClient, "POST", base+"/subscriptions/add", strings.NewReader(add), map[string]string{"Content-Type": "application/json"}); st != 401 &&
+		st != 403 {
 		t.Fatalf("anonymous add: %d", st)
 	}
 }

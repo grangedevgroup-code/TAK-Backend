@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -79,11 +78,10 @@ func readMapLayer(r *http.Request) (MapLayer, error) {
 func validMapLayer(l *MapLayer) string {
 	l.Name = strings.TrimSpace(l.Name)
 	l.URL = strings.TrimSpace(l.URL)
-	if l.Name == "" || len(l.Name) > 255 {
+	if l.Name == "" || len(l.Name) > maxNameChars {
 		return "a map layer needs a name"
 	}
-	u, err := url.Parse(l.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if !isWebURL(l.URL) {
 		return "a map layer needs an http or https url"
 	}
 	if l.Type == "" {
@@ -150,7 +148,10 @@ func (s *Server) martiMapLayerSave(w http.ResponseWriter, r *http.Request) {
 		for _, other := range s.mapLayers.db.All() {
 			if other.UID != l.UID && other.DefaultLayer {
 				other.DefaultLayer = false
-				s.mapLayers.db.Put(other.UID, other)
+				err := s.mapLayers.db.Put(other.UID, other)
+				if s.saveFailed(w, "map layer", err) {
+					return
+				}
 			}
 		}
 	}
@@ -172,7 +173,10 @@ func (s *Server) martiMapLayerDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no map layer with that uid"})
 		return
 	}
-	s.mapLayers.db.Delete(uid)
+	err := s.mapLayers.db.Delete(uid)
+	if s.saveFailed(w, "map layer", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 

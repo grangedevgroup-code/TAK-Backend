@@ -1,6 +1,75 @@
 "use strict";
 
 (function () {
+  const SECONDS_PER_HOUR = 3600;
+  const SECONDS_PER_DAY = 86400;
+  // Dates before 1971 are treated as never set, since an unset time reads as the start of 1970.
+  const FIRST_REAL_YEAR = 1971;
+  const KM_DECIMAL_FROM_METERS = 10000;
+  const SQUARE_METERS_PER_HECTARE = 10000;
+  const UNKNOWN_ALTITUDE_METERS = 9999999;
+
+  // Ports the server uses when the matching setting is empty.
+  const DEFAULT_PORT = { federationV1: 9000, federationV2: 9001, callRelay: 3478 };
+
+  // Notices stay up longer for errors.
+  const TOAST_MS = { error: 8000, normal: 3500 };
+  const RECONNECT_MAX_MS = 30000;
+  const LIVE_REFRESH_MS = 3000;
+  const PAGE_REFRESH_MS = 5000;
+  const PERFORMANCE_REFRESH_MS = 4000;
+  const COUNT_REFRESH_MS = 10000;
+  // Short pauses that let a burst of changes settle before redrawing or reloading.
+  const EVENT_BATCH_MS = 400;
+  const DOCK_REDRAW_MS = 300;
+  const PLUGIN_RELOAD_MS = 800;
+  const CERTIFICATE_RELOAD_MS = 4000;
+  const JOB_RELOAD_MS = { started: 1500, other: 100, quick: 250 };
+  const SHOW_CODES_DELAY_MS = 50;
+  // Waiting for a restarted server, checked every RESTART_POLL_MS for up to RESTART_WAIT_MS.
+  const RESTART_POLL_MS = 1500;
+  const RESTART_WAIT_MS = 60000;
+  const LOG_RECONNECT_MS = 2000;
+  const MAX_LOG_LINES = 3000;
+
+  // Calls ring for this long and beep on this beat.
+  const CALL_RING_MS = 45000;
+  const CALL_BEEP_EVERY_MS = 1500;
+  const CALL_BEEP_SECONDS = 0.4;
+  const CALL_ID_BYTES = 12;
+
+  // Sizes in pixels.
+  const ICON_SIZE_PX = { default: 28, toolbar: 18 };
+  const MARK_SIZE_PX = { sidebar: 30, header: 22, signIn: 40 };
+  const MIN_MENU_HEIGHT_PX = 120;
+  const MENU_MARGIN_PX = 8;
+  const CHART_WIDTH_PX = { min: 240, fallback: 600 };
+  const TIP_OFFSET_PX = 12;
+  const SCROLL_SLACK_PX = 30;
+  // The dock opens beside the map on screens at least this wide.
+  const WIDE_SCREEN_PX = 1100;
+  const STREET_ZOOM = 14;
+  const MAX_FIT_ZOOM = 15;
+  const LOW_BATTERY_PERCENT = 20;
+  // Usage in percent that turns a meter amber or red.
+  const METER_WARN_PERCENT = 75;
+  const METER_BAD_PERCENT = 90;
+  const CHART_HEADROOM = 1.15;
+  // Times read as minutes and seconds ago up to this many seconds.
+  const SHOW_SECONDS_UNTIL = 120;
+  // The time of day starts at this character in an ISO timestamp.
+  const TIME_OF_DAY_INDEX = 11;
+  const LAST_HOUR = 23;
+
+  // Live video keeps a short buffer, jumps ahead when it falls too far behind, and trims what it has played.
+  const VIDEO_MAX_LAG_SECONDS = 3;
+  const VIDEO_CATCH_UP_SECONDS = 0.5;
+  const VIDEO_KEEP_SECONDS = 20;
+
+  // Set once a blocked save has been reported, so the warning shows only once.
+  let storageWarned = false;
+
+  // Copies settings saved under the old name prefix.
   try {
     for (const k of ["lang", "theme", "map-style", "map-symbols"]) {
       const old = localStorage.getItem("golangtak-" + k);
@@ -9,7 +78,9 @@
         localStorage.removeItem("golangtak-" + k);
       }
     }
-  } catch (e) {}
+  } catch (e) {
+    // Nothing to copy when the browser blocks storage.
+  }
   const S = {
     me: null,
     csrf: "",
@@ -27,7 +98,14 @@
 
   const root = document.getElementById("app");
 
-  const LANGS = [["en", "English"], ["es", "Español"], ["fr", "Français"], ["de", "Deutsch"], ["pt", "Português"], ["uk", "Українська"]];
+  const LANGS = [
+    ["en", "English"],
+    ["es", "Español"],
+    ["fr", "Français"],
+    ["de", "Deutsch"],
+    ["pt", "Português"],
+    ["uk", "Українська"],
+  ];
   let DICT = null;
   let PATTERNS = [];
   let LANG = "en";
@@ -54,10 +132,7 @@
   }
 
   function pickLang() {
-    let want = "";
-    try {
-      want = localStorage.getItem("golangtakserver-lang") || "";
-    } catch (e) {}
+    let want = stored("lang", "");
     if (!want) {
       for (const l of navigator.languages || [navigator.language || "en"]) {
         const code = String(l).toLowerCase().split("-")[0];
@@ -82,17 +157,32 @@
       PATTERNS = Object.keys(DICT || {})
         .filter((k) => /\{[nx]\}/.test(k))
         .sort((a, b) => b.length - a.length)
-        .map((k) => [new RegExp("^" + k.split(/(\{[nx]\})/).map((p) => (p === "{n}" ? "(-?\\d[\\d.,]*)" : p === "{x}" ? "(.+?)" : esc(p))).join("") + "$"), DICT[k]]); // nosemgrep -- keys come from the bundled translation files and are escaped
-    } catch (e) {}
+        .map((k) => [
+          // nosemgrep -- keys come from the bundled translation files and are escaped
+          new RegExp(
+            "^" +
+              k
+                .split(/(\{[nx]\})/)
+                .map((p) => {
+                  if (p === "{n}") return "(-?\\d[\\d.,]*)";
+                  if (p === "{x}") return "(.+?)";
+                  return esc(p);
+                })
+                .join("") +
+              "$",
+          ),
+          DICT[k],
+        ]);
+    } catch (e) {
+      console.warn("skipped the translation patterns", e);
+    }
   }
 
   function langSelect(id) {
     const sel = select(id, LANGS, LANG);
     sel.setAttribute("aria-label", "Language");
     sel.addEventListener("change", () => {
-      try {
-        localStorage.setItem("golangtakserver-lang", sel.value);
-      } catch (e) {}
+      store("lang", sel.value);
       location.reload();
     });
     return sel;
@@ -109,13 +199,23 @@
         if (k === "class") el.className = v;
         else if (k === "value") value = v;
         else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
-        else if (k === "checked" || k === "selected" || k === "disabled" || k === "multiple" || k === "required" || k === "readOnly") el[k] = !!v;
+        else if (
+          k === "checked" ||
+          k === "selected" ||
+          k === "disabled" ||
+          k === "multiple" ||
+          k === "required" ||
+          k === "readOnly"
+        )
+          el[k] = !!v;
         else el.setAttribute(k, v === true ? "" : String(v));
       }
     }
     for (const kid of kids.flat(Infinity)) {
       if (kid === undefined || kid === null || kid === false) continue;
-      el.append(kid instanceof Node ? kid : typeof kid === "string" && !literal ? TR(kid) : String(kid));
+      if (kid instanceof Node) el.append(kid);
+      else if (typeof kid === "string" && !literal) el.append(TR(kid));
+      else el.append(String(kid));
     }
     if (value !== undefined) el.value = value;
     return el;
@@ -155,7 +255,8 @@
       throw new Error("Please sign in again.");
     }
     if (!res.ok) {
-      const msg = (data && data.error) || (typeof data === "string" && data.trim()) || res.statusText || "Request failed";
+      const msg =
+        (data && data.error) || (typeof data === "string" && data.trim()) || res.statusText || "Request failed";
       throw new Error(msg);
     }
     return data;
@@ -169,7 +270,7 @@
     }
     const t = h("div", { class: err ? "err" : "" }, msg);
     box.append(t);
-    setTimeout(() => t.remove(), err ? 8000 : 3500);
+    setTimeout(() => t.remove(), err ? TOAST_MS.error : TOAST_MS.normal);
   }
 
   function fail(e) {
@@ -183,8 +284,20 @@
   function fmtTime(v) {
     if (!v) return "-";
     const d = new Date(v);
-    if (isNaN(d) || d.getFullYear() < 1971) return "-";
-    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    if (isNaN(d) || d.getFullYear() < FIRST_REAL_YEAR) return "-";
+    return (
+      d.getFullYear() +
+      "-" +
+      pad(d.getMonth() + 1) +
+      "-" +
+      pad(d.getDate()) +
+      " " +
+      pad(d.getHours()) +
+      ":" +
+      pad(d.getMinutes()) +
+      ":" +
+      pad(d.getSeconds())
+    );
   }
 
   function fmtDate(v) {
@@ -195,18 +308,20 @@
   function fmtAgo(v) {
     if (!v) return "-";
     const d = new Date(v);
-    if (isNaN(d) || d.getFullYear() < 1971) return "never";
+    if (isNaN(d) || d.getFullYear() < FIRST_REAL_YEAR) return "never";
     const s = Math.round((Date.now() - d.getTime()) / 1000);
     if (s < 5) return "now";
     if (s < 60) return s + "s ago";
     if (s < 3600) return Math.floor(s / 60) + "m ago";
-    if (s < 86400) return Math.floor(s / 3600) + "h ago";
-    return Math.floor(s / 86400) + "d ago";
+    if (s < SECONDS_PER_DAY) return Math.floor(s / SECONDS_PER_HOUR) + "h ago";
+    return Math.floor(s / SECONDS_PER_DAY) + "d ago";
   }
 
   function fmtDuration(sec) {
     sec = Math.max(0, Math.floor(sec));
-    const d = Math.floor(sec / 86400), hh = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+    const d = Math.floor(sec / SECONDS_PER_DAY),
+      hh = Math.floor((sec % SECONDS_PER_DAY) / SECONDS_PER_HOUR),
+      m = Math.floor((sec % 3600) / 60);
     if (d) return d + "d " + hh + "h";
     if (hh) return hh + "h " + m + "m";
     return m + "m " + (sec % 60) + "s";
@@ -228,6 +343,22 @@
     return lat.toFixed(5) + ", " + lon.toFixed(5);
   }
 
+  const WGS84_RADIUS = 6378137;
+  const WGS84_FLATTENING = 1 / 298.257223563;
+  const UTM_SCALE = 0.9996;
+
+  /* eslint-disable no-magic-numbers -- UTM and MGRS use the standard grid formulas, offsets and zone exceptions. */
+  // Distance in meters along the meridian from the equator to latitude phi.
+  function meridianArc(phi, e2) {
+    const e4 = e2 * e2;
+    const e6 = e4 * e2;
+    const c0 = 1 - e2 / 4 - (3 * e4) / 64 - (5 * e6) / 256;
+    const c2 = (3 * e2) / 8 + (3 * e4) / 32 + (45 * e6) / 1024;
+    const c4 = (15 * e4) / 256 + (45 * e6) / 1024;
+    const c6 = (35 * e6) / 3072;
+    return WGS84_RADIUS * (c0 * phi - c2 * Math.sin(2 * phi) + c4 * Math.sin(4 * phi) - c6 * Math.sin(6 * phi));
+  }
+
   function toMGRS(lat, lon) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -80 || lat > 84) return "";
     lon = ((((lon + 180) % 360) + 360) % 360) - 180;
@@ -239,22 +370,24 @@
       else if (lon >= 21 && lon < 33) zone = 35;
       else if (lon >= 33 && lon < 42) zone = 37;
     }
-    const a = 6378137;
-    const fl = 1 / 298.257223563;
-    const k0 = 0.9996;
-    const e2 = fl * (2 - fl);
+    const e2 = WGS84_FLATTENING * (2 - WGS84_FLATTENING);
     const ep2 = e2 / (1 - e2);
     const phi = (lat * Math.PI) / 180;
-    const dl = ((lon - ((zone - 1) * 6 - 177)) * Math.PI) / 180;
-    const s = Math.sin(phi);
-    const c = Math.cos(phi);
-    const n = a / Math.sqrt(1 - e2 * s * s);
+    const centralMeridian = (zone - 1) * 6 - 177;
+    const dl = ((lon - centralMeridian) * Math.PI) / 180;
+    const sinPhi = Math.sin(phi);
+    const cosPhi = Math.cos(phi);
+    const n = WGS84_RADIUS / Math.sqrt(1 - e2 * sinPhi * sinPhi);
     const t = Math.tan(phi) ** 2;
-    const cc = ep2 * c * c;
-    const A = c * dl;
-    const m = a * ((1 - e2 / 4 - (3 * e2 ** 2) / 64 - (5 * e2 ** 3) / 256) * phi - ((3 * e2) / 8 + (3 * e2 ** 2) / 32 + (45 * e2 ** 3) / 1024) * Math.sin(2 * phi) + ((15 * e2 ** 2) / 256 + (45 * e2 ** 3) / 1024) * Math.sin(4 * phi) - ((35 * e2 ** 3) / 3072) * Math.sin(6 * phi));
-    const east = k0 * n * (A + ((1 - t + cc) * A ** 3) / 6 + ((5 - 18 * t + t * t + 72 * cc - 58 * ep2) * A ** 5) / 120) + 500000;
-    let north = k0 * (m + n * Math.tan(phi) * ((A * A) / 2 + ((5 - t + 9 * cc + 4 * cc * cc) * A ** 4) / 24 + ((61 - 58 * t + t * t + 600 * cc - 330 * ep2) * A ** 6) / 720));
+    const c = ep2 * cosPhi * cosPhi;
+    const A = cosPhi * dl;
+    const eastSeries = A + ((1 - t + c) * A ** 3) / 6 + ((5 - 18 * t + t * t + 72 * c - 58 * ep2) * A ** 5) / 120;
+    const northSeries =
+      (A * A) / 2 +
+      ((5 - t + 9 * c + 4 * c * c) * A ** 4) / 24 +
+      ((61 - 58 * t + t * t + 600 * c - 330 * ep2) * A ** 6) / 720;
+    const east = UTM_SCALE * n * eastSeries + 500000;
+    let north = UTM_SCALE * (meridianArc(phi, e2) + n * Math.tan(phi) * northSeries);
     if (lat < 0) north += 10000000;
     const band = "CDEFGHJKLMNPQRSTUVWXX"[Math.floor((lat + 80) / 8)];
     const set = (zone - 1) % 6;
@@ -263,6 +396,7 @@
     const five = (v) => String(Math.floor(v % 100000)).padStart(5, "0");
     return zone + band + " " + col + row + " " + five(east) + " " + five(north);
   }
+  /* eslint-enable no-magic-numbers */
 
   function joined(v) {
     return (v || []).join(", ") || "-";
@@ -291,22 +425,38 @@
       h(
         "table",
         null,
-        h("thead", null, h("tr", null, cols.map((c) => h("th", { class: c.cls }, c.title)))),
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            cols.map((c) => h("th", { class: c.cls }, c.title)),
+          ),
+        ),
         h(
           "tbody",
           null,
           rows.map((r) =>
             h(
               "tr",
-              { class: onRow ? "click" : "", onclick: onRow ? (ev) => { if (ev.target.closest("button,a,input,select")) return; onRow(r); } : null },
+              {
+                class: onRow ? "click" : "",
+                onclick: onRow
+                  ? (ev) => {
+                      if (ev.target.closest("button,a,input,select")) return;
+                      onRow(r);
+                    }
+                  : null,
+              },
               cols.map((c) => {
                 const v = c.render ? c.render(r) : r[c.key];
                 return h("td", { class: c.cls }, v === undefined || v === null || v === "" ? "-" : v);
-              })
-            )
-          )
-        )
-      )
+              }),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -314,12 +464,19 @@
     return h(
       "dl",
       { class: "kv" },
-      pairs.filter(Boolean).map(([k, v]) => [h("dt", null, k), h("dd", null, v === undefined || v === null || v === "" ? "-" : v)])
+      pairs
+        .filter(Boolean)
+        .map(([k, v]) => [h("dt", null, k), h("dd", null, v === undefined || v === null || v === "" ? "-" : v)]),
     );
   }
 
   function btn(label, onclick, cls, ic) {
-    return h("button", { type: "button", class: cls || "", onclick: onclick }, ic ? icon(ic, 16) : null, ic ? h("span", { class: "bl" }, label) : label);
+    return h(
+      "button",
+      { type: "button", class: cls || "", onclick: onclick },
+      ic ? icon(ic, 16) : null,
+      ic ? h("span", { class: "bl" }, label) : label,
+    );
   }
 
   function linkBtn(label, href, cls, ic) {
@@ -356,8 +513,8 @@
               fail(e);
             }
           },
-          [a.primary ? "primary" : "", a.left ? "left" : ""].join(" ").trim()
-        )
+          [a.primary ? "primary" : "", a.left ? "left" : ""].join(" ").trim(),
+        ),
       );
     }
     back.append(box);
@@ -373,7 +530,14 @@
 
   function pageHead(main, title, lead, ...actions) {
     const acts = actions.flat().filter(Boolean);
-    main.append(h("div", { class: "page-head" }, h("div", { class: "text" }, h("h1", null, title), lead ? h("p", { class: "lead" }, lead) : null), acts.length ? h("div", { class: "page-actions" }, acts) : null));
+    main.append(
+      h(
+        "div",
+        { class: "page-head" },
+        h("div", { class: "text" }, h("h1", null, title), lead ? h("p", { class: "lead" }, lead) : null),
+        acts.length ? h("div", { class: "page-actions" }, acts) : null,
+      ),
+    );
   }
 
   function go(hash) {
@@ -383,10 +547,16 @@
   }
 
   function searchBox(box, placeholder) {
-    const q = h("input", { type: "search", placeholder: placeholder || "Filter", "aria-label": placeholder || "Filter", autocomplete: "off" });
+    const q = h("input", {
+      type: "search",
+      placeholder: placeholder || "Filter",
+      "aria-label": placeholder || "Filter",
+      autocomplete: "off",
+    });
     const apply = () => {
       const f = q.value.trim().toLowerCase();
-      for (const tr of box.querySelectorAll("tbody tr")) tr.style.display = !f || tr.textContent.toLowerCase().includes(f) ? "" : "none";
+      for (const tr of box.querySelectorAll("tbody tr"))
+        tr.style.display = !f || tr.textContent.toLowerCase().includes(f) ? "" : "none";
     };
     q.addEventListener("input", apply);
     return { el: q, apply: apply };
@@ -394,15 +564,26 @@
 
   function field(label, input, hint) {
     const target = input.id ? input : input.querySelector && input.querySelector("input,select,textarea");
-    return [h("label", { for: target && target.id ? target.id : undefined }, label), h("div", null, input, hint ? h("div", { class: "hint" }, hint) : null)];
+    return [
+      h("label", { for: target && target.id ? target.id : undefined }, label),
+      h("div", null, input, hint ? h("div", { class: "hint" }, hint) : null),
+    ];
   }
 
   function input(id, value, attrs) {
-    return h("input", Object.assign({ id: id, value: value === undefined || value === null ? "" : value }, attrs || {}));
+    return h(
+      "input",
+      Object.assign({ id: id, value: value === undefined || value === null ? "" : value }, attrs || {}),
+    );
   }
 
   function checkbox(id, checked, label) {
-    return h("label", { class: "check" }, h("input", { type: "checkbox", id: id, checked: !!checked }), h("span", null, label || ""));
+    return h(
+      "label",
+      { class: "check" },
+      h("input", { type: "checkbox", id: id, checked: !!checked }),
+      h("span", null, label || ""),
+    );
   }
 
   function select(id, options, value) {
@@ -412,7 +593,7 @@
       options.map((o) => {
         const [v, t] = Array.isArray(o) ? o : [o, o];
         return h("option", { value: v, selected: String(v) === String(value) }, t);
-      })
+      }),
     );
   }
 
@@ -434,7 +615,10 @@
 
   function copy(text) {
     if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).then(() => toast("Copied"), () => toast("Copy failed", true));
+      navigator.clipboard.writeText(text).then(
+        () => toast("Copied"),
+        () => toast("Copy failed", true),
+      );
       return;
     }
     const t = h("textarea", { style: "position:fixed;opacity:0" });
@@ -451,24 +635,25 @@
   }
 
   function theme() {
-    let t = "auto";
-    try {
-      t = localStorage.getItem("golangtakserver-theme") || "auto";
-    } catch (e) {}
+    const t = stored("theme", "auto");
     if (t === "auto") document.documentElement.removeAttribute("data-theme");
     else document.documentElement.setAttribute("data-theme", t);
     return t;
   }
 
   function setTheme(t) {
-    try {
-      localStorage.setItem("golangtakserver-theme", t);
-    } catch (e) {}
+    store("theme", t);
     theme();
   }
 
   function alertName(type) {
-    const names = { "b-a-o-tbl": "911 alert", "b-a-o-pan": "Ring the bell", "b-a-o-opn": "Troops in contact", "b-a-o-c": "Custom alert", "b-a-g": "Geofence breach" };
+    const names = {
+      "b-a-o-tbl": "911 alert",
+      "b-a-o-pan": "Ring the bell",
+      "b-a-o-opn": "Troops in contact",
+      "b-a-o-c": "Custom alert",
+      "b-a-g": "Geofence breach",
+    };
     return names[type] || type;
   }
 
@@ -477,58 +662,133 @@
   }
 
   function geoDist(a, b) {
-    const r = 6371008.8, rad = Math.PI / 180;
-    const dLat = (b[0] - a[0]) * rad, dLon = (b[1] - a[1]) * rad;
+    const r = 6371008.8,
+      rad = Math.PI / 180;
+    const dLat = (b[0] - a[0]) * rad,
+      dLon = (b[1] - a[1]) * rad;
     const x = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLon / 2) ** 2;
     return 2 * r * Math.asin(Math.sqrt(x));
   }
 
   function fmtDist(m) {
-    return m >= 1000 ? (m / 1000).toFixed(m >= 10000 ? 1 : 2) + " km" : Math.round(m) + " m";
+    if (m < 1000) return Math.round(m) + " m";
+    return (m / 1000).toFixed(m >= KM_DECIMAL_FROM_METERS ? 1 : 2) + " km";
+  }
+
+  // The call relay port the settings form shows, where a stored 0 means 3478 and below 0 means off.
+  function turnPortForForm(stored) {
+    if (stored < 0) return 0;
+    return stored || DEFAULT_PORT.callRelay;
+  }
+
+  // The call relay port to store from the form, where 0 turns the relay off and 3478 is saved as the default.
+  function turnPortFromForm(port) {
+    if (port === 0) return -1;
+    if (port === DEFAULT_PORT.callRelay) return 0;
+    return port;
   }
 
   function geoArea(pts) {
-    const r = 6371008.8, rad = Math.PI / 180;
+    const r = 6371008.8,
+      rad = Math.PI / 180;
     let sum = 0;
     for (let i = 0; i < pts.length; i++) {
-      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const a = pts[i],
+        b = pts[(i + 1) % pts.length];
       sum += (b[1] - a[1]) * rad * (2 + Math.sin(a[0] * rad) + Math.sin(b[0] * rad));
     }
     return Math.abs((sum * r * r) / 2);
   }
 
+  const SQUARE_METERS_PER_ACRE = 4046.8564224;
+
   function fmtArea(m2) {
-    const acres = m2 / 4046.8564224, ha = m2 / 10000;
+    const acres = m2 / SQUARE_METERS_PER_ACRE,
+      ha = m2 / SQUARE_METERS_PER_HECTARE;
     if (ha < 1) return Math.round(m2).toLocaleString() + " m² (" + acres.toFixed(2) + " acres)";
-    return (ha < 100 ? ha.toFixed(2) : Math.round(ha).toLocaleString()) + " ha (" + (acres < 100 ? acres.toFixed(1) : Math.round(acres).toLocaleString()) + " acres)";
+    return (
+      (ha < 100 ? ha.toFixed(2) : Math.round(ha).toLocaleString()) +
+      " ha (" +
+      (acres < 100 ? acres.toFixed(1) : Math.round(acres).toLocaleString()) +
+      " acres)"
+    );
   }
 
   function shapeRows(v) {
     const sh = v.shape;
     if (!sh) return [];
-    if (sh.radius) return [["Shape", sh.minor && sh.minor !== sh.radius ? "Ellipse" : "Circle"], ["Radius", fmtDist(sh.radius)], ["Area", fmtArea(Math.PI * sh.radius * (sh.minor || sh.radius))]];
+    if (sh.radius)
+      return [
+        ["Shape", sh.minor && sh.minor !== sh.radius ? "Ellipse" : "Circle"],
+        ["Radius", fmtDist(sh.radius)],
+        ["Area", fmtArea(Math.PI * sh.radius * (sh.minor || sh.radius))],
+      ];
     const pts = sh.points || [];
     let len = 0;
     for (let i = 1; i < pts.length; i++) len += geoDist(pts[i - 1], pts[i]);
     if (sh.closed && pts.length > 2) len += geoDist(pts[pts.length - 1], pts[0]);
-    const kind = sh.route ? "Route" : (v.type || "").startsWith("u-rb-a") ? "Range and bearing" : sh.closed ? "Area" : "Line";
-    const rows = [["Shape", kind], [sh.route ? "Waypoints" : "Points", String(pts.length)], [sh.closed ? "Perimeter" : "Length", fmtDist(len)]];
+    const kind = sh.route
+      ? "Route"
+      : (v.type || "").startsWith("u-rb-a")
+        ? "Range and bearing"
+        : sh.closed
+          ? "Area"
+          : "Line";
+    const rows = [
+      ["Shape", kind],
+      [sh.route ? "Waypoints" : "Points", String(pts.length)],
+      [sh.closed ? "Perimeter" : "Length", fmtDist(len)],
+    ];
     if (sh.closed && pts.length > 2) rows.push(["Area", fmtArea(geoArea(pts))]);
     return rows;
   }
 
   const MEDEVAC_FIELDS = [
-    ["title", "Title"], ["freq", "Line 1, frequency"], ["urgent", "Line 3, urgent"], ["urgent_surgical", "Line 3, urgent surgical"], ["priority", "Line 3, priority"], ["routine", "Line 3, routine"], ["convenience", "Line 3, convenience"],
-    ["equipment_none", "Line 4, no equipment"], ["hoist", "Line 4, hoist"], ["extraction_equipment", "Line 4, extraction"], ["ventilator", "Line 4, ventilator"], ["equipment_other", "Line 4, other"], ["equipment_detail", "Line 4, detail"],
-    ["litter", "Line 5, litter"], ["ambulatory", "Line 5, ambulatory"], ["security", "Line 6, security"], ["hlz_marking", "Line 7, marking"], ["hlz_remarks", "Line 7, marking remarks"],
-    ["us_military", "Line 8, US military"], ["us_civilian", "Line 8, US civilian"], ["nonus_military", "Line 8, non-US military"], ["nonus_civilian", "Line 8, non-US civilian"], ["epw", "Line 8, EPW"], ["child", "Line 8, child"],
-    ["terrain_none", "Line 9, no obstacles"], ["terrain_slope", "Line 9, slope"], ["terrain_rough", "Line 9, rough"], ["terrain_loose", "Line 9, loose"], ["terrain_other", "Line 9, other"], ["terrain_other_detail", "Line 9, detail"],
-    ["obstacles", "Obstacles"], ["winds_are_from", "Winds from"], ["friendlies", "Friendlies"], ["enemy", "Enemy"], ["medline_remarks", "Remarks"],
+    ["title", "Title"],
+    ["freq", "Line 1, frequency"],
+    ["urgent", "Line 3, urgent"],
+    ["urgent_surgical", "Line 3, urgent surgical"],
+    ["priority", "Line 3, priority"],
+    ["routine", "Line 3, routine"],
+    ["convenience", "Line 3, convenience"],
+    ["equipment_none", "Line 4, no equipment"],
+    ["hoist", "Line 4, hoist"],
+    ["extraction_equipment", "Line 4, extraction"],
+    ["ventilator", "Line 4, ventilator"],
+    ["equipment_other", "Line 4, other"],
+    ["equipment_detail", "Line 4, detail"],
+    ["litter", "Line 5, litter"],
+    ["ambulatory", "Line 5, ambulatory"],
+    ["security", "Line 6, security"],
+    ["hlz_marking", "Line 7, marking"],
+    ["hlz_remarks", "Line 7, marking remarks"],
+    ["us_military", "Line 8, US military"],
+    ["us_civilian", "Line 8, US civilian"],
+    ["nonus_military", "Line 8, non-US military"],
+    ["nonus_civilian", "Line 8, non-US civilian"],
+    ["epw", "Line 8, EPW"],
+    ["child", "Line 8, child"],
+    ["terrain_none", "Line 9, no obstacles"],
+    ["terrain_slope", "Line 9, slope"],
+    ["terrain_rough", "Line 9, rough"],
+    ["terrain_loose", "Line 9, loose"],
+    ["terrain_other", "Line 9, other"],
+    ["terrain_other_detail", "Line 9, detail"],
+    ["obstacles", "Obstacles"],
+    ["winds_are_from", "Winds from"],
+    ["friendlies", "Friendlies"],
+    ["enemy", "Enemy"],
+    ["medline_remarks", "Remarks"],
   ];
 
   function medevacRows(md) {
     if (!md) return [];
-    const security = { 0: "No enemy troops", 1: "Possible enemy troops", 2: "Enemy troops in area", 3: "Enemy troops, armed escort required" };
+    const security = {
+      0: "No enemy troops",
+      1: "Possible enemy troops",
+      2: "Enemy troops in area",
+      3: "Enemy troops, armed escort required",
+    };
     const marking = { 0: "Panels", 1: "Pyrotechnic", 2: "Smoke", 3: "None", 4: "Other" };
     const rows = [];
     for (const [k, label] of MEDEVAC_FIELDS) {
@@ -539,9 +799,12 @@
       if (val === "true") val = "Yes";
       rows.push([label, val]);
     }
-    for (const [k, val] of Object.entries(md)) if (k.startsWith("zmist")) rows.push(["ZMIST " + k.slice(5).replace("_", " "), val]);
+    for (const [k, val] of Object.entries(md))
+      if (k.startsWith("zmist")) rows.push(["ZMIST " + k.slice(5).replace("_", " "), val]);
     const known = new Set(MEDEVAC_FIELDS.map((f) => f[0]).concat(["casevac"]));
-    for (const [k, val] of Object.entries(md)) if (!known.has(k) && !k.startsWith("zmist") && val !== "0" && val !== "false") rows.push([k.replace(/_/g, " "), val === "true" ? "Yes" : val]);
+    for (const [k, val] of Object.entries(md))
+      if (!known.has(k) && !k.startsWith("zmist") && val !== "0" && val !== "false")
+        rows.push([k.replace(/_/g, " "), val === "true" ? "Yes" : val]);
     return rows.length ? [["Report", "CasEvac 9-line"], ...rows] : [];
   }
 
@@ -551,18 +814,31 @@
       const list = await api("GET", "/api/repeated");
       S.repeated = new Set(list.map((r) => r.uid));
       clear(box).append(
-        h("p", { class: "muted small" }, "Objects sent to every device when it connects and again every minute, like FreeTAKServer repeated messages. Choose an object on the map and select Repeat to add one."),
+        h(
+          "p",
+          { class: "muted small" },
+          "Objects sent to every device when it connects and again every minute, like FreeTAKServer repeated messages. Choose an object on the map and select Repeat to add one.",
+        ),
         table(
           [
             { title: "Name", render: (r) => h("b", null, r.callsign || r.uid) },
             { title: "Type", render: (r) => h("span", { class: "mono small" }, r.type) },
             { title: "Added by", render: (r) => r.creator || "-" },
             { title: "Since", cls: "nowrap", render: (r) => fmtAgo(r.created) },
-            { title: "", cls: "actions", render: (r) => btn("Stop repeating", () => api("DELETE", "/api/repeated/" + enc(r.uid)).then(load).catch(fail)) },
+            {
+              title: "",
+              cls: "actions",
+              render: (r) =>
+                btn("Stop repeating", () =>
+                  api("DELETE", "/api/repeated/" + enc(r.uid))
+                    .then(load)
+                    .catch(fail),
+                ),
+            },
           ],
           list,
-          "Nothing is being repeated."
-        )
+          "Nothing is being repeated.",
+        ),
       );
     };
     load().catch(fail);
@@ -598,14 +874,18 @@
       S.events.clear();
       for (const v of list) S.events.set(v.uid, v);
       notify({ refresh: true });
-    } catch (e) {}
+    } catch (e) {
+      console.warn("could not load the latest positions", e);
+    }
   }
 
   function notify(v) {
     for (const fn of [...S.keep, ...S.listeners]) {
       try {
         fn(v);
-      } catch (e) {}
+      } catch (e) {
+        console.error("a page listener failed", e);
+      }
     }
     updateAlert();
   }
@@ -617,7 +897,7 @@
     if (v.type === "t-x-c-t" || v.type === "t-x-c-t-r") return;
     if (v.type === "t-x-d-d" || v.type === "b-a-o-can") {
       clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(refreshEvents, 400);
+      refreshTimer = setTimeout(refreshEvents, EVENT_BATCH_MS);
     }
     if (v.type.startsWith("b-t-f")) {
       S.chats.push(v);
@@ -646,14 +926,16 @@
     ws.onmessage = (ev) => {
       try {
         onStream(JSON.parse(ev.data));
-      } catch (e) {}
+      } catch (e) {
+        console.warn("ignored a stream message that was not JSON", e);
+      }
     };
     ws.onclose = () => {
       S.ws = null;
       setLive(false);
       if (!S.me) return;
       setTimeout(connectStream, S.wsDelay);
-      S.wsDelay = Math.min(S.wsDelay * 2, 30000);
+      S.wsDelay = Math.min(S.wsDelay * 2, RECONNECT_MAX_MS);
     };
   }
 
@@ -666,7 +948,22 @@
     }
   }
 
-  const CALL = { ws: null, id: "", ice: [], online: [], room: "", peers: new Map(), local: null, video: true, ringing: null, overlay: null, delay: 1000, camOff: false, micOff: false, screen: null };
+  const CALL = {
+    ws: null,
+    id: "",
+    ice: [],
+    online: [],
+    room: "",
+    peers: new Map(),
+    local: null,
+    video: true,
+    ringing: null,
+    overlay: null,
+    delay: 1000,
+    camOff: false,
+    micOff: false,
+    screen: null,
+  };
 
   function callSend(msg) {
     if (CALL.ws && CALL.ws.readyState === 1) CALL.ws.send(JSON.stringify(msg));
@@ -696,7 +993,7 @@
       CALL.ws = null;
       if (!S.me) return;
       setTimeout(connectCalls, CALL.delay);
-      CALL.delay = Math.min(CALL.delay * 2, 30000);
+      CALL.delay = Math.min(CALL.delay * 2, RECONNECT_MAX_MS);
     };
   }
 
@@ -715,7 +1012,9 @@
       clearInterval(CALL.tone.timer);
       try {
         CALL.tone.ctx.close();
-      } catch (e) {}
+      } catch (e) {
+        // The ring tone may already be closed.
+      }
       CALL.tone = null;
     }
     if (!on) return;
@@ -728,11 +1027,13 @@
         g.gain.value = 0.08;
         o.connect(g).connect(ctx.destination);
         o.start();
-        o.stop(ctx.currentTime + 0.4);
+        o.stop(ctx.currentTime + CALL_BEEP_SECONDS);
       };
       beep();
-      CALL.tone = { ctx, timer: setInterval(beep, 1500) };
-    } catch (e) {}
+      CALL.tone = { ctx, timer: setInterval(beep, CALL_BEEP_EVERY_MS) };
+    } catch (e) {
+      // The ring tone is optional, so the call still shows when audio is unavailable.
+    }
   }
 
   function onCallMessage(m) {
@@ -787,7 +1088,7 @@
     const timer = setTimeout(() => {
       callSend({ t: "decline", room: m.room });
       close();
-    }, 45000);
+    }, CALL_RING_MS);
     back.append(
       h(
         "div",
@@ -797,16 +1098,26 @@
         h(
           "div",
           { class: "buttons" },
-          btn("Decline", () => {
-            callSend({ t: "decline", room: m.room });
-            close();
-          }, "", "close"),
-          btn("Answer", () => {
-            close();
-            joinCall(m.room, !!m.video);
-          }, "primary", "phone")
-        )
-      )
+          btn(
+            "Decline",
+            () => {
+              callSend({ t: "decline", room: m.room });
+              close();
+            },
+            "",
+            "close",
+          ),
+          btn(
+            "Answer",
+            () => {
+              close();
+              joinCall(m.room, !!m.video);
+            },
+            "primary",
+            "phone",
+          ),
+        ),
+      ),
     );
     document.body.append(back);
     CALL.ringing = { close };
@@ -814,7 +1125,10 @@
 
   async function getMedia(video) {
     try {
-      return await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false });
+      return await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: video ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+      });
     } catch (e) {
       if (video) {
         toast("Camera unavailable; joining with the microphone only.");
@@ -830,7 +1144,7 @@
       toast("Calls need the HTTPS dashboard (port 8446) so the browser allows the camera and microphone.");
       return;
     }
-    const b = new Uint8Array(12);
+    const b = new Uint8Array(CALL_ID_BYTES);
     crypto.getRandomValues(b);
     const room = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
     callSend({ t: "ring", room, to: users, video });
@@ -899,6 +1213,7 @@
         await pc.setLocalDescription();
         callSend({ t: "signal", to: id, data: { description: pc.localDescription } });
       } catch (e) {
+        console.warn("could not renegotiate the call", e);
       } finally {
         peer.making = false;
       }
@@ -929,7 +1244,9 @@
           if (!peer.ignore) throw e;
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      console.warn("could not apply a call signal", e);
+    }
   }
 
   function dropPeer(id) {
@@ -953,7 +1270,10 @@
   function layoutTiles() {
     if (!CALL.grid) return;
     const n = CALL.grid.children.length;
-    CALL.grid.style.gridTemplateColumns = "repeat(" + (n <= 1 ? 1 : n <= 4 ? 2 : 3) + ", minmax(0, 1fr))";
+    let columns = 3;
+    if (n <= 1) columns = 1;
+    else if (n <= 4) columns = 2;
+    CALL.grid.style.gridTemplateColumns = "repeat(" + columns + ", minmax(0, 1fr))";
   }
 
   function showCallOverlay() {
@@ -961,35 +1281,50 @@
     CALL.grid = h("div", { class: "call-grid" });
     const me = callTile("You", true);
     me.video.srcObject = CALL.local;
-    const mic = btn("Mute", () => {
-      CALL.micOff = !CALL.micOff;
-      for (const t of CALL.local.getAudioTracks()) t.enabled = !CALL.micOff;
-      mic.classList.toggle("on", CALL.micOff);
-      mic.querySelector(".bl").textContent = CALL.micOff ? "Unmute" : "Mute";
-    }, "", "mic");
-    const cam = btn("Camera off", () => {
-      CALL.camOff = !CALL.camOff;
-      for (const t of CALL.local.getVideoTracks()) t.enabled = !CALL.camOff;
-      cam.classList.toggle("on", CALL.camOff);
-      cam.querySelector(".bl").textContent = CALL.camOff ? "Camera on" : "Camera off";
-    }, "", "video");
-    const share = btn("Share screen", async () => {
-      if (CALL.screen) return stopShare();
-      try {
-        CALL.screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      } catch (e) {
-        return;
-      }
-      const track = CALL.screen.getVideoTracks()[0];
-      track.onended = stopShare;
-      for (const p of CALL.peers.values()) {
-        const sender = p.pc.getSenders().find((s) => s.track && s.track.kind === "video");
-        if (sender) sender.replaceTrack(track);
-        else p.pc.addTrack(track, CALL.screen);
-      }
-      me.video.srcObject = CALL.screen;
-      share.classList.add("on");
-    }, "", "screen");
+    const mic = btn(
+      "Mute",
+      () => {
+        CALL.micOff = !CALL.micOff;
+        for (const t of CALL.local.getAudioTracks()) t.enabled = !CALL.micOff;
+        mic.classList.toggle("on", CALL.micOff);
+        mic.querySelector(".bl").textContent = CALL.micOff ? "Unmute" : "Mute";
+      },
+      "",
+      "mic",
+    );
+    const cam = btn(
+      "Camera off",
+      () => {
+        CALL.camOff = !CALL.camOff;
+        for (const t of CALL.local.getVideoTracks()) t.enabled = !CALL.camOff;
+        cam.classList.toggle("on", CALL.camOff);
+        cam.querySelector(".bl").textContent = CALL.camOff ? "Camera on" : "Camera off";
+      },
+      "",
+      "video",
+    );
+    const share = btn(
+      "Share screen",
+      async () => {
+        if (CALL.screen) return stopShare();
+        try {
+          CALL.screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        } catch (e) {
+          return;
+        }
+        const track = CALL.screen.getVideoTracks()[0];
+        track.onended = stopShare;
+        for (const p of CALL.peers.values()) {
+          const sender = p.pc.getSenders().find((s) => s.track && s.track.kind === "video");
+          if (sender) sender.replaceTrack(track);
+          else p.pc.addTrack(track, CALL.screen);
+        }
+        me.video.srcObject = CALL.screen;
+        share.classList.add("on");
+      },
+      "",
+      "screen",
+    );
     const stopShare = () => {
       if (!CALL.screen) return;
       for (const t of CALL.screen.getTracks()) t.stop();
@@ -1002,26 +1337,37 @@
       me.video.srcObject = CALL.local;
       share.classList.remove("on");
     };
-    const add = btn("Add people", () => {
-      const pick = h("div", { class: "pick" });
-      const others = CALL.online.filter((u) => ![...CALL.peers.values()].some((p) => p.user === u));
-      if (!others.length) pick.append(h("p", { class: "muted" }, "No one else is online."));
-      for (const u of others) pick.append(h("label", { class: "check" }, h("input", { type: "checkbox", value: u }), " ", u));
-      modal("Add people", pick, [
-        { label: "Cancel" },
-        {
-          label: "Ring",
-          primary: true,
-          run: () => {
-            const to = [...pick.querySelectorAll("input:checked")].map((x) => x.value);
-            if (to.length) callSend({ t: "ring", room: CALL.room, to, video: CALL.video });
+    const add = btn(
+      "Add people",
+      () => {
+        const pick = h("div", { class: "pick" });
+        const others = CALL.online.filter((u) => ![...CALL.peers.values()].some((p) => p.user === u));
+        if (!others.length) pick.append(h("p", { class: "muted" }, "No one else is online."));
+        for (const u of others)
+          pick.append(h("label", { class: "check" }, h("input", { type: "checkbox", value: u }), " ", u));
+        modal("Add people", pick, [
+          { label: "Cancel" },
+          {
+            label: "Ring",
+            primary: true,
+            run: () => {
+              const to = [...pick.querySelectorAll("input:checked")].map((x) => x.value);
+              if (to.length) callSend({ t: "ring", room: CALL.room, to, video: CALL.video });
+            },
           },
-        },
-      ]);
-    }, "", "plus");
+        ]);
+      },
+      "",
+      "plus",
+    );
     const hang = btn("Hang up", endCall, "danger", "hangup");
     if (!CALL.local.getVideoTracks().length) cam.disabled = true;
-    CALL.overlay = h("div", { class: "call-overlay", role: "dialog", "aria-label": "Call" }, CALL.grid, h("div", { class: "call-bar" }, mic, cam, share, add, hang));
+    CALL.overlay = h(
+      "div",
+      { class: "call-overlay", role: "dialog", "aria-label": "Call" },
+      CALL.grid,
+      h("div", { class: "call-bar" }, mic, cam, share, add, hang),
+    );
     document.body.append(CALL.overlay);
     layoutTiles();
   }
@@ -1031,7 +1377,13 @@
     if (!box) return;
     clear(box);
     if (!CALL.online.length) {
-      box.append(h("p", { class: "muted" }, "No one you can call is signed in to the dashboard right now. People appear here while they have the dashboard open."));
+      box.append(
+        h(
+          "p",
+          { class: "muted" },
+          "No one you can call is signed in to the dashboard right now. People appear here while they have the dashboard open.",
+        ),
+      );
       return;
     }
     const rows = CALL.online.map((u) =>
@@ -1041,8 +1393,8 @@
         h("label", { class: "check" }, h("input", { type: "checkbox", value: u }), " ", h("b", null, u)),
         h("span", { class: "spacer" }),
         btn("Voice", () => startCall([u], false), "small", "phone"),
-        btn("Video", () => startCall([u], true), "small primary", "video")
-      )
+        btn("Video", () => startCall([u], true), "small primary", "video"),
+      ),
     );
     box.append(...rows);
   }
@@ -1052,13 +1404,25 @@
       main,
       "Calls",
       "Encrypted voice and video calls with anyone signed in to this dashboard, on computers and phones. Calls go directly between devices, or through this server when networks block that.",
-      btn("Group call", () => {
-        const to = [...document.querySelectorAll("#call_list input:checked")].map((x) => x.value);
-        if (!to.length) return toast("Tick the people to call first.");
-        startCall(to, true);
-      }, "primary", "video")
+      btn(
+        "Group call",
+        () => {
+          const to = [...document.querySelectorAll("#call_list input:checked")].map((x) => x.value);
+          if (!to.length) return toast("Tick the people to call first.");
+          startCall(to, true);
+        },
+        "primary",
+        "video",
+      ),
     );
-    if (!window.isSecureContext) main.append(h("p", { class: "bad" }, "Open the dashboard over HTTPS (port 8446) to make calls. Browsers only allow the camera and microphone on secure pages."));
+    if (!window.isSecureContext)
+      main.append(
+        h(
+          "p",
+          { class: "bad" },
+          "Open the dashboard over HTTPS (port 8446) to make calls. Browsers only allow the camera and microphone on secure pages.",
+        ),
+      );
     main.append(panel("Online now", null, h("div", { id: "call_list", class: "call-list" })));
     connectCalls();
     renderCallList();
@@ -1069,27 +1433,93 @@
     { id: "map", title: "Map", icon: "map", render: pageMap, keys: "markers positions tracks contacts home" },
     { id: "overview", title: "Overview", icon: "overview", render: pageOverview, keys: "home status dashboard" },
     { id: "chat", title: "Chat", icon: "chat", render: pageChat, keys: "messages" },
-    { id: "calls", title: "Calls", icon: "phone", render: pageCalls, keys: "video call voice phone conference meeting webrtc" },
+    {
+      id: "calls",
+      title: "Calls",
+      icon: "phone",
+      render: pageCalls,
+      keys: "video call voice phone conference meeting webrtc",
+    },
     { group: "Devices" },
-    { id: "connect", title: "Connect a device", icon: "connect", render: pageConnect, keys: "qr code enroll package atak itak wintak" },
-    { id: "clients", title: "Online now", icon: "online", render: pageClients, count: true, keys: "connected clients disconnect" },
+    {
+      id: "connect",
+      title: "Connect a device",
+      icon: "connect",
+      render: pageConnect,
+      keys: "qr code enroll package atak itak wintak",
+    },
+    {
+      id: "clients",
+      title: "Online now",
+      icon: "online",
+      render: pageClients,
+      count: true,
+      keys: "connected clients disconnect",
+    },
     { id: "devices", title: "All devices", icon: "devices", render: pageDevices, keys: "history forget" },
     { group: "Shared data" },
     { id: "files", title: "Files", icon: "files", render: pageFiles, keys: "data packages upload" },
     { id: "missions", title: "Missions", icon: "missions", render: pageMissions, keys: "data sync" },
-    { id: "video", title: "Video", icon: "video", render: pageVideo, keys: "rtsp camera live streams hls drone uas feeds" },
-    { id: "feeds", title: "Feeds and layers", icon: "layers", admin: true, render: pageFeeds, keys: "data feeds sensors inputs map layers tiles wms" },
+    {
+      id: "video",
+      title: "Video",
+      icon: "video",
+      render: pageVideo,
+      keys: "rtsp camera live streams hls drone uas feeds",
+    },
+    {
+      id: "feeds",
+      title: "Feeds and layers",
+      icon: "layers",
+      admin: true,
+      render: pageFeeds,
+      keys: "data feeds sensors inputs map layers tiles wms",
+    },
     { group: "Administration", admin: true },
-    { id: "performance", title: "Performance", icon: "pulse", admin: true, render: pagePerformance, keys: "cpu memory ram disk load health resources" },
-    { id: "users", title: "Users", icon: "users", admin: true, render: pageUsers, keys: "accounts passwords certificates" },
+    {
+      id: "performance",
+      title: "Performance",
+      icon: "pulse",
+      admin: true,
+      render: pagePerformance,
+      keys: "cpu memory ram disk load health resources",
+    },
+    {
+      id: "users",
+      title: "Users",
+      icon: "users",
+      admin: true,
+      render: pageUsers,
+      keys: "accounts passwords certificates",
+    },
     { id: "groups", title: "Groups", icon: "groups", admin: true, render: pageGroups, keys: "channels teams" },
-    { id: "links", title: "Server links", icon: "links", admin: true, render: pageLinks, keys: "federation peers tak server opentakserver freetakserver" },
-    { id: "plugins", title: "Plugins and profiles", icon: "plugins", admin: true, render: pagePlugins, keys: "apk update server preferences" },
+    {
+      id: "links",
+      title: "Server links",
+      icon: "links",
+      admin: true,
+      render: pageLinks,
+      keys: "federation peers tak server opentakserver freetakserver",
+    },
+    {
+      id: "plugins",
+      title: "Plugins and profiles",
+      icon: "plugins",
+      admin: true,
+      render: pagePlugins,
+      keys: "apk update server preferences",
+    },
     { id: "settings", title: "Settings", icon: "settings", admin: true, render: pageSettings, keys: "configuration" },
     { id: "logs", title: "Logs", icon: "logs", admin: true, render: pageLogs, keys: "errors" },
     { group: "Account" },
     { id: "tokens", title: "API tokens", icon: "tokens", render: pageTokens, keys: "bearer scripts" },
-    { id: "account", title: "My account", icon: "account", render: pageAccount, keys: "password theme dark light sign out" },
+    {
+      id: "account",
+      title: "My account",
+      icon: "account",
+      render: pageAccount,
+      keys: "password theme dark light sign out",
+    },
     { id: "plugin", title: "Plugin", icon: "plugins", hidden: true, render: pagePluginView },
   ];
 
@@ -1099,10 +1529,31 @@
   let liveEl = null;
   let OPS = null;
 
-  const TEAM_COLORS = { white: "#f2f2f2", yellow: "#f2d64b", orange: "#f08a24", magenta: "#e04fd9", red: "#e5484d", maroon: "#9b2c2c", purple: "#8e4ec6", "dark blue": "#3e63dd", blue: "#2f7ff0", cyan: "#3ac4d6", teal: "#12a594", green: "#46a758", "dark green": "#2f7a3e", brown: "#a0714f" };
+  const TEAM_COLORS = {
+    white: "#f2f2f2",
+    yellow: "#f2d64b",
+    orange: "#f08a24",
+    magenta: "#e04fd9",
+    red: "#e5484d",
+    maroon: "#9b2c2c",
+    purple: "#8e4ec6",
+    "dark blue": "#3e63dd",
+    blue: "#2f7ff0",
+    cyan: "#3ac4d6",
+    teal: "#12a594",
+    green: "#46a758",
+    "dark green": "#2f7a3e",
+    brown: "#a0714f",
+  };
 
   function teamColor(team) {
-    return TEAM_COLORS[String(team || "").trim().toLowerCase()] || "var(--text-3)";
+    return (
+      TEAM_COLORS[
+        String(team || "")
+          .trim()
+          .toLowerCase()
+      ] || "var(--text-3)"
+    );
   }
 
   function stored(key, fallback) {
@@ -1114,10 +1565,15 @@
     }
   }
 
+  // Saves a setting; when the browser blocks storage the choice lasts only until the page reloads.
   function store(key, value) {
     try {
       localStorage.setItem("golangtakserver-" + key, value);
-    } catch (e) {}
+    } catch (e) {
+      if (!storageWarned)
+        console.warn("This browser blocks saved settings, so choices last until the page reloads.", e);
+      storageWarned = true;
+    }
   }
 
   function popover(trigger, build, align) {
@@ -1141,7 +1597,7 @@
         box.style.left = box.offsetLeft + dx + "px";
         box.style.right = "auto";
       }
-      box.style.maxHeight = Math.max(120, window.innerHeight - r.top - 8) + "px";
+      box.style.maxHeight = Math.max(MIN_MENU_HEIGHT_PX, window.innerHeight - r.top - MENU_MARGIN_PX) + "px";
     };
     const outside = (ev) => {
       if (box && !box.contains(ev.target) && !trigger.contains(ev.target)) close();
@@ -1157,7 +1613,11 @@
     trigger.setAttribute("aria-expanded", "false");
     trigger.addEventListener("click", () => {
       if (box) return close();
-      box = h("div", { class: "pop " + (align || "left"), onclick: (ev) => ev.target.closest("a,[data-close]") && close() }, build(close));
+      box = h(
+        "div",
+        { class: "pop " + (align || "left"), onclick: (ev) => ev.target.closest("a,[data-close]") && close() },
+        build(close),
+      );
       trigger.parentNode.append(box);
       place();
       trigger.setAttribute("aria-expanded", "true");
@@ -1174,7 +1634,7 @@
   function mark(size) {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
-    const s = String(size || 28);
+    const s = String(size || ICON_SIZE_PX.default);
     svg.setAttribute("width", s);
     svg.setAttribute("height", s);
     svg.setAttribute("viewBox", "0 0 32 32");
@@ -1197,7 +1657,10 @@
     if (!liveEl) return;
     liveEl.classList.toggle("off", !on);
     liveEl.title = on ? "Receiving live updates from the server" : "Live updates paused. Reconnecting to the server.";
-    clear(liveEl).append(h("span", { class: "dot", "aria-hidden": "true" }), h("span", { class: "lt" }, on ? "Live" : "Reconnecting"));
+    clear(liveEl).append(
+      h("span", { class: "dot", "aria-hidden": "true" }),
+      h("span", { class: "lt" }, on ? "Live" : "Reconnecting"),
+    );
   }
 
   function updateAlert() {
@@ -1210,7 +1673,10 @@
       if (OPS) setTimeout(() => OPS.focusAlert(first), 0);
     };
     const sender = S.events.get(alertSender(first));
-    const text = list.length === 1 ? ["Emergency: ", (sender && sender.callsign) || first.callsign || first.uid, ", ", alertName(first.type)] : [list.length + " active emergencies"];
+    const text =
+      list.length === 1
+        ? ["Emergency: ", (sender && sender.callsign) || first.callsign || first.uid, ", ", alertName(first.type)]
+        : [list.length + " active emergencies"];
     clear(alertEl).append(icon("alert", 18), h("span", null, ...text), h("span", { class: "go" }, "View on map"));
   }
 
@@ -1223,7 +1689,9 @@
     try {
       const list = await api("GET", "/api/clients");
       countEl.textContent = String(list.filter(isDevice).length);
-    } catch (e) {}
+    } catch (e) {
+      // The count keeps its last value when the server cannot be reached.
+    }
   }
 
   function openPalette() {
@@ -1233,16 +1701,36 @@
       if (!p.id || p.hidden || (p.admin && !S.me.admin)) continue;
       items.push({ title: p.title, where: "Page", icon: p.icon, hash: "#/" + p.id, keys: p.keys || "" });
     }
-    if (S.me.admin) for (const s of SETTINGS_SECTIONS) items.push({ title: s.title, where: "Settings", icon: "settings", hash: "#/settings/" + s.id, keys: s.keys || "" });
-    const q = h("input", { type: "text", placeholder: "Go to a page or setting", "aria-label": "Go to a page or setting", autocomplete: "off", spellcheck: "false" });
+    if (S.me.admin)
+      for (const s of SETTINGS_SECTIONS)
+        items.push({
+          title: s.title,
+          where: "Settings",
+          icon: "settings",
+          hash: "#/settings/" + s.id,
+          keys: s.keys || "",
+        });
+    const searchInput = h("input", {
+      type: "text",
+      placeholder: "Go to a page or setting",
+      "aria-label": "Go to a page or setting",
+      autocomplete: "off",
+      spellcheck: "false",
+    });
     const list = h("ul", { role: "listbox" });
     const back = h("div", { class: "modal-back" });
     const box = h(
       "div",
       { class: "modal palette", role: "dialog", "aria-modal": "true", "aria-label": "Go to" },
-      h("div", { class: "q" }, icon("search", 18), q),
+      h("div", { class: "q" }, icon("search", 18), searchInput),
       list,
-      h("div", { class: "foot" }, h("span", null, h("kbd", null, "↑"), " ", h("kbd", null, "↓"), " to move"), h("span", null, h("kbd", null, "Enter"), " to open"), h("span", null, h("kbd", null, "Esc"), " to close"))
+      h(
+        "div",
+        { class: "foot" },
+        h("span", null, h("kbd", null, "↑"), " ", h("kbd", null, "↓"), " to move"),
+        h("span", null, h("kbd", null, "Enter"), " to open"),
+        h("span", null, h("kbd", null, "Esc"), " to close"),
+      ),
     );
     let shown = [];
     let at = 0;
@@ -1257,14 +1745,33 @@
       if (it) location.hash = it.hash;
     };
     const draw = () => {
-      const f = q.value.trim().toLowerCase();
+      const f = searchInput.value.trim().toLowerCase();
       shown = items.filter((it) => !f || (it.title + " " + it.where + " " + it.keys).toLowerCase().includes(f));
       shown.sort((a, b) => Number(!a.title.toLowerCase().startsWith(f)) - Number(!b.title.toLowerCase().startsWith(f)));
       at = Math.min(at, Math.max(0, shown.length - 1));
       clear(list);
-      if (!shown.length) list.append(h("li", { class: "none" }, "Nothing matches \"" + q.value.trim() + "\"."));
+      if (!shown.length) list.append(h("li", { class: "none" }, 'Nothing matches "' + searchInput.value.trim() + '".'));
       shown.forEach((it, i) =>
-        list.append(h("li", { class: i === at ? "on" : "", role: "option", "aria-selected": String(i === at), onmousemove: () => { if (at !== i) { at = i; draw(); } }, onmousedown: (ev) => (ev.preventDefault(), pick(it)) }, icon(it.icon, 16), h("span", { class: "t" }, it.title), h("span", { class: "where" }, it.where)))
+        list.append(
+          h(
+            "li",
+            {
+              class: i === at ? "on" : "",
+              role: "option",
+              "aria-selected": String(i === at),
+              onmousemove: () => {
+                if (at !== i) {
+                  at = i;
+                  draw();
+                }
+              },
+              onmousedown: (ev) => (ev.preventDefault(), pick(it)),
+            },
+            icon(it.icon, 16),
+            h("span", { class: "t" }, it.title),
+            h("span", { class: "where" }, it.where),
+          ),
+        ),
       );
       const on = list.querySelector(".on");
       if (on) on.scrollIntoView({ block: "nearest" });
@@ -1282,7 +1789,7 @@
         pick(shown[at]);
       }
     };
-    q.addEventListener("input", () => {
+    searchInput.addEventListener("input", () => {
       at = 0;
       draw();
     });
@@ -1293,13 +1800,16 @@
     back.append(box);
     document.body.append(back);
     draw();
-    q.focus();
+    searchInput.focus();
   }
 
   document.addEventListener("keydown", (ev) => {
     if (!S.me || !document.getElementById("main")) return;
     const typing = ev.target.closest && ev.target.closest("input,textarea,select,[contenteditable]");
-    if ((ev.key === "k" && (ev.ctrlKey || ev.metaKey)) || (ev.key === "/" && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey)) {
+    if (
+      (ev.key === "k" && (ev.ctrlKey || ev.metaKey)) ||
+      (ev.key === "/" && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey)
+    ) {
       ev.preventDefault();
       openPalette();
     }
@@ -1354,7 +1864,19 @@
         if (a) a.focus();
       } else menuBtn.focus();
     };
-    const menuBtn = h("button", { type: "button", class: "icon-only ghost menu", "aria-label": "Menu", title: "Menu", "aria-controls": "side", "aria-expanded": "false", onclick: () => setOpen(!side.classList.contains("open")) }, icon("menu", 18));
+    const menuBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "icon-only ghost menu",
+        "aria-label": "Menu",
+        title: "Menu",
+        "aria-controls": "side",
+        "aria-expanded": "false",
+        onclick: () => setOpen(!side.classList.contains("open")),
+      },
+      icon("menu", 18),
+    );
     scrim.addEventListener("click", () => setOpen(false));
     S.closeSide = () => setOpen(false);
     side.addEventListener("keydown", (ev) => {
@@ -1367,9 +1889,32 @@
     const nav = h("nav", { "aria-label": "Sections" });
     const tabs = h("nav", { class: "tabs-top", "aria-label": "Sections" });
     const addTab = (title, items) => {
-      const b = h("button", { type: "button", class: "tab", "data-tab": title }, h("span", null, title), icon("chevron", 14));
+      const b = h(
+        "button",
+        { type: "button", class: "tab", "data-tab": title },
+        h("span", null, title),
+        icon("chevron", 14),
+      );
       tabs.append(h("div", { class: "tabwrap" }, b));
-      popover(b, () => h("div", { class: "menu-list", role: "menu" }, items.map((it) => h("a", { href: it.href, role: "menuitem", "data-page": it.page || "", "aria-current": location.hash === it.href || location.hash.startsWith(it.href + "/") ? "page" : null }, icon(it.icon, 16), h("span", { class: "t" }, it.title)))));
+      popover(b, () =>
+        h(
+          "div",
+          { class: "menu-list", role: "menu" },
+          items.map((it) =>
+            h(
+              "a",
+              {
+                href: it.href,
+                role: "menuitem",
+                "data-page": it.page || "",
+                "aria-current": location.hash === it.href || location.hash.startsWith(it.href + "/") ? "page" : null,
+              },
+              icon(it.icon, 16),
+              h("span", { class: "t" }, it.title),
+            ),
+          ),
+        ),
+      );
     };
     tabs.append(h("a", { class: "tab", href: "#/map", "data-tab": "map" }, icon("map", 16), h("span", null, "Map")));
     countEl = null;
@@ -1378,10 +1923,20 @@
       for (const p of g.pages) {
         const count = p.count ? h("span", { class: "count", title: "Connected now" }) : null;
         if (count) countEl = count;
-        nav.append(h("a", { href: "#/" + p.id, "data-page": p.id, onclick: () => setOpen(false) }, icon(p.icon), h("span", { class: "t" }, p.title), count));
+        nav.append(
+          h(
+            "a",
+            { href: "#/" + p.id, "data-page": p.id, onclick: () => setOpen(false) },
+            icon(p.icon),
+            h("span", { class: "t" }, p.title),
+            count,
+          ),
+        );
       }
       if (g.title === "Account") continue;
-      const items = g.pages.filter((p) => p.id !== "map").map((p) => ({ href: "#/" + p.id, icon: p.icon, title: p.title, page: p.id }));
+      const items = g.pages
+        .filter((p) => p.id !== "map")
+        .map((p) => ({ href: "#/" + p.id, icon: p.icon, title: p.title, page: p.id }));
       if (items.length) addTab(g.title, items);
     }
     const ribbon = h("div", { class: "ribbon" });
@@ -1398,8 +1953,25 @@
         S.pluginPages = list;
         if (!list.length) return;
         nav.append(h("div", { class: "group" }, "Plugins"));
-        for (const p of list) nav.append(h("a", { href: "#/plugin/" + enc(p.name), "data-page": "plugin", "data-plugin": p.name, title: p.description || p.page, onclick: () => setOpen(false) }, icon("plugins"), h("span", { class: "t" }, p.page)));
-        addTab("Plugins", list.map((p) => ({ href: "#/plugin/" + enc(p.name), icon: "plugins", title: p.page, page: "plugin" })));
+        for (const p of list)
+          nav.append(
+            h(
+              "a",
+              {
+                href: "#/plugin/" + enc(p.name),
+                "data-page": "plugin",
+                "data-plugin": p.name,
+                title: p.description || p.page,
+                onclick: () => setOpen(false),
+              },
+              icon("plugins"),
+              h("span", { class: "t" }, p.page),
+            ),
+          );
+        addTab(
+          "Plugins",
+          list.map((p) => ({ href: "#/plugin/" + enc(p.name), icon: "plugins", title: p.page, page: "plugin" })),
+        );
         markPluginNav();
         markTabs();
         fit();
@@ -1409,50 +1981,143 @@
       h(
         "div",
         { class: "side-head" },
-        h("a", { class: "brand", href: "#/map", onclick: () => setOpen(false) }, mark(30), h("span", null, h("span", { class: "name" }, "GolangTAKServer"), h("span", { class: "srv", title: serverName }, serverName))),
-        h("button", { type: "button", class: "icon-only ghost", title: "Close", "aria-label": "Close", onclick: () => setOpen(false) }, icon("close", 18))
+        h(
+          "a",
+          { class: "brand", href: "#/map", onclick: () => setOpen(false) },
+          mark(MARK_SIZE_PX.sidebar),
+          h(
+            "span",
+            null,
+            h("span", { class: "name" }, "GolangTAKServer"),
+            h("span", { class: "srv", title: serverName }, serverName),
+          ),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "icon-only ghost",
+            title: "Close",
+            "aria-label": "Close",
+            onclick: () => setOpen(false),
+          },
+          icon("close", 18),
+        ),
       ),
       nav,
       h(
         "div",
         { class: "me" },
-        h("a", { class: "who", href: "#/account", title: "My account", onclick: () => setOpen(false) }, icon("account", 18), h("span", { style: "min-width:0" }, h("b", null, S.me.user), h("small", null, S.me.admin ? "Administrator" : "User"))),
-        h("button", { type: "button", class: "icon-only ghost", title: "Sign out", "aria-label": "Sign out", onclick: signOut }, icon("signout", 18))
-      )
+        h(
+          "a",
+          { class: "who", href: "#/account", title: "My account", onclick: () => setOpen(false) },
+          icon("account", 18),
+          h(
+            "span",
+            { style: "min-width:0" },
+            h("b", null, S.me.user),
+            h("small", null, S.me.admin ? "Administrator" : "User"),
+          ),
+        ),
+        h(
+          "button",
+          { type: "button", class: "icon-only ghost", title: "Sign out", "aria-label": "Sign out", onclick: signOut },
+          icon("signout", 18),
+        ),
+      ),
     );
-    const findBtn = h("button", { type: "button", class: "icon-only ghost", onclick: openPalette, title: TR("Go to a page or setting") + (mac ? " (⌘K)" : " (Ctrl+K)"), "aria-label": "Go to a page or setting", "aria-keyshortcuts": mac ? "Meta+K" : "Control+K" }, icon("search", 18));
-    const themeBtn = h("button", { type: "button", class: "icon-only ghost", title: "Switch between light and dark", "aria-label": "Switch between light and dark" });
-    const paintTheme = () => clear(themeBtn).append(icon(isDarkNow() ? "sun" : "moon", 18));
+    const findBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "icon-only ghost",
+        onclick: openPalette,
+        title: TR("Go to a page or setting") + (mac ? " (⌘K)" : " (Ctrl+K)"),
+        "aria-label": "Go to a page or setting",
+        "aria-keyshortcuts": mac ? "Meta+K" : "Control+K",
+      },
+      icon("search", 18),
+    );
+    const themeBtn = h("button", {
+      type: "button",
+      class: "icon-only ghost",
+      title: "Switch between light and dark",
+      "aria-label": "Switch between light and dark",
+    });
+    const paintTheme = () => clear(themeBtn).append(icon(isDarkNow() ? "sun" : "moon", ICON_SIZE_PX.toolbar));
     themeBtn.addEventListener("click", () => setTheme(isDarkNow() ? "light" : "dark"));
-    const userBtn = h("button", { type: "button", class: "user ghost", "aria-label": "Account menu", title: S.me.user }, icon("account", 18), h("span", { class: "un" }, S.me.user), icon("chevron", 14));
+    const userBtn = h(
+      "button",
+      { type: "button", class: "user ghost", "aria-label": "Account menu", title: S.me.user },
+      icon("account", 18),
+      h("span", { class: "un" }, S.me.user),
+      icon("chevron", 14),
+    );
     popover(
       userBtn,
       () =>
         h(
           "div",
           { class: "menu-list", role: "menu" },
-          h("div", { class: "menu-head" }, h("b", null, S.me.user), h("small", null, S.me.admin ? "Administrator" : "User"), h("small", { title: serverName }, serverName)),
+          h(
+            "div",
+            { class: "menu-head" },
+            h("b", null, S.me.user),
+            h("small", null, S.me.admin ? "Administrator" : "User"),
+            h("small", { title: serverName }, serverName),
+          ),
           h("a", { href: "#/account", role: "menuitem" }, icon("account", 16), h("span", { class: "t" }, "My account")),
           h("a", { href: "#/tokens", role: "menuitem" }, icon("tokens", 16), h("span", { class: "t" }, "API tokens")),
-          h("button", { type: "button", role: "menuitem", "data-close": "1", onclick: signOut }, icon("signout", 16), h("span", { class: "t" }, "Sign out"))
+          h(
+            "button",
+            { type: "button", role: "menuitem", "data-close": "1", onclick: signOut },
+            icon("signout", 16),
+            h("span", { class: "t" }, "Sign out"),
+          ),
         ),
-      "right"
+      "right",
     );
-    const dockBtn = h("button", { type: "button", class: "ghost dock-btn", "aria-controls": "dock", title: "Contacts" }, icon("contacts", 18), h("span", { class: "lbl" }, "Contacts"));
+    const dockBtn = h(
+      "button",
+      { type: "button", class: "ghost dock-btn", "aria-controls": "dock", title: "Contacts" },
+      icon("contacts", 18),
+      h("span", { class: "lbl" }, "Contacts"),
+    );
     ribbon.append(
-      h("a", { class: "skip", href: "#main", onclick: (ev) => (ev.preventDefault(), document.getElementById("main").focus()) }, "Skip to content"),
+      h(
+        "a",
+        {
+          class: "skip",
+          href: "#main",
+          onclick: (ev) => (ev.preventDefault(), document.getElementById("main").focus()),
+        },
+        "Skip to content",
+      ),
       menuBtn,
-      h("a", { class: "brand", href: "#/map", title: serverName }, mark(22), h("span", { class: "name" }, "GolangTAKServer")),
+      h(
+        "a",
+        { class: "brand", href: "#/map", title: serverName },
+        mark(MARK_SIZE_PX.header),
+        h("span", { class: "name" }, "GolangTAKServer"),
+      ),
       tabs,
       h("span", { class: "spacer" }),
       liveEl,
       dockBtn,
       findBtn,
       themeBtn,
-      h("div", { class: "tabwrap" }, userBtn)
+      h("div", { class: "tabwrap" }, userBtn),
     );
     const marking = (S.me.classification || "").trim();
-    const level = /TOP SECRET/i.test(marking) ? "ts" : /SECRET/i.test(marking) ? "s" : /CONFIDENTIAL/i.test(marking) ? "c" : /CUI|CONTROLLED/i.test(marking) ? "cui" : "u";
+    const level = /TOP SECRET/i.test(marking)
+      ? "ts"
+      : /SECRET/i.test(marking)
+        ? "s"
+        : /CONFIDENTIAL/i.test(marking)
+          ? "c"
+          : /CUI|CONTROLLED/i.test(marking)
+            ? "cui"
+            : "u";
     const markEl = marking ? h("div", { class: "marking " + level, role: "note" }, marking) : null;
     head = h("header", { class: "masthead" }, markEl, ribbon, alertEl);
     const main = h("main", { id: "main", tabindex: "-1" });
@@ -1479,11 +2144,14 @@
       paintTheme();
       if (OPS) OPS.restyle();
     };
-    new MutationObserver(onTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    new MutationObserver(onTheme).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
     if (window.matchMedia) window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", onTheme);
     updateAlert();
     clearInterval(countTimer);
-    countTimer = setInterval(updateCount, 10000);
+    countTimer = setInterval(updateCount, COUNT_REFRESH_MS);
     updateCount();
   }
 
@@ -1507,7 +2175,12 @@
     const cursorEl = h("div", { class: "hud-cursor", title: "Map centre, or the pointer when it is over the map" });
     const countLine = h("div", { class: "hud-count" });
     const attr = h("div", { class: "map-attr" });
-    const hint = h("div", { class: "map-hint", hidden: true }, h("span", null, "Click the map to place the marker"), h("button", { type: "button", class: "small", onclick: () => setAdd(false) }, "Cancel"));
+    const hint = h(
+      "div",
+      { class: "map-hint", hidden: true },
+      h("span", null, "Click the map to place the marker"),
+      h("button", { type: "button", class: "small", onclick: () => setAdd(false) }, "Cancel"),
+    );
     let style = stored("map-style", "auto");
     let symbology = stored("map-symbols", "2525");
     let showTracks = false;
@@ -1516,7 +2189,8 @@
     let fitted = false;
     const mapLook = () => {
       if (style.startsWith("layer:")) return ["none", isDarkNow()];
-      const s = style === "auto" ? (isDarkNow() ? "dark" : "light") : style;
+      let s = style;
+      if (style === "auto") s = isDarkNow() ? "dark" : "light";
       if (s === "dark") return ["grayscale(1) invert(1) brightness(0.86) contrast(0.92)", true];
       if (s === "light") return ["grayscale(1) contrast(1.02)", false];
       return ["none", isDarkNow()];
@@ -1533,7 +2207,9 @@
     applyBase();
     api("GET", "/Marti/api/maplayers/all")
       .then((r) => {
-        tileLayers = ((r && r.data) || []).filter((l) => l.enabled !== false && /\{z\}/.test(l.url || "") && l.type !== "WMS");
+        tileLayers = ((r && r.data) || []).filter(
+          (l) => l.enabled !== false && /\{z\}/.test(l.url || "") && l.type !== "WMS",
+        );
         if (style.startsWith("layer:") && tileLayers.some((l) => "layer:" + l.uid === style)) {
           applyBase();
           map.setStyle(...mapLook());
@@ -1541,7 +2217,12 @@
       })
       .catch(() => {});
 
-    const railBtn = (label, ic, fn) => h("button", { type: "button", class: "icon-only", title: label, "aria-label": label, onclick: fn }, icon(ic, 18));
+    const railBtn = (label, ic, fn) =>
+      h(
+        "button",
+        { type: "button", class: "icon-only", title: label, "aria-label": label, onclick: fn },
+        icon(ic, ICON_SIZE_PX.toolbar),
+      );
     const addBtn = railBtn("Add marker", "pin", () => setAdd(!addMode));
     const tracksBtn = railBtn("Tracks (last hour)", "route", () => {
       showTracks = !showTracks;
@@ -1556,43 +2237,94 @@
       hint.hidden = !on;
       canvas.classList.toggle("placing", on);
     };
-    const rail = h("div", { class: "rail", role: "toolbar", "aria-label": "Map tools", "aria-orientation": "vertical" }, railBtn("Zoom in", "plus", () => map.zoomAt(1)), railBtn("Zoom out", "minus", () => map.zoomAt(-1)), railBtn("Show all", "fit", () => fitAll(true)), h("span", { class: "sep" }), addBtn, tracksBtn);
+    const rail = h(
+      "div",
+      { class: "rail", role: "toolbar", "aria-label": "Map tools", "aria-orientation": "vertical" },
+      railBtn("Zoom in", "plus", () => map.zoomAt(1)),
+      railBtn("Zoom out", "minus", () => map.zoomAt(-1)),
+      railBtn("Show all", "fit", () => fitAll(true)),
+      h("span", { class: "sep" }),
+      addBtn,
+      tracksBtn,
+    );
 
     const layersBtn = railBtn("Layers", "layers", () => {});
-    popover(layersBtn, () => {
-      const sel = select("mapstyle", [["auto", "Match theme"], ["dark", "Dark"], ["light", "Light"], ["color", "Color"]], style);
-      if (tileLayers.length) sel.append(h("optgroup", { label: "Map layers" }, tileLayers.map((l) => h("option", { value: "layer:" + l.uid }, l.name))));
-      sel.value = style;
-      sel.addEventListener("change", () => {
-        style = sel.value;
-        store("map-style", style);
-        applyBase();
-        map.setStyle(...mapLook());
-      });
-      const sym = checkbox("milsym", symbology !== "simple", "MIL-STD-2525 symbols");
-      sym.querySelector("input").addEventListener("change", (ev) => {
-        symbology = ev.target.checked ? "2525" : "simple";
-        map.symbology = symbology;
-        store("map-symbols", symbology);
-        map.draw();
-      });
-      return h(
-        "div",
-        { class: "layers-pop" },
-        h("div", { class: "pop-title" }, "Layers"),
-        h("label", { for: "mapstyle", class: "pop-label" }, "Base map"),
-        sel,
-        sym,
-        h("div", { class: "pop-label" }, "Affiliation"),
-        h("div", { class: "legend" }, [["#80e0ff", "Friendly"], ["#ff8080", "Hostile"], ["#aaffaa", "Neutral"], ["#ffff80", "Unknown"], ["#ff4d4f", "Emergency"]].map(([c, t]) => h("span", null, h("i", { style: "background:" + c }), t)))
-      );
-    }, "beside");
+    popover(
+      layersBtn,
+      () => {
+        const sel = select(
+          "mapstyle",
+          [
+            ["auto", "Match theme"],
+            ["dark", "Dark"],
+            ["light", "Light"],
+            ["color", "Color"],
+          ],
+          style,
+        );
+        if (tileLayers.length)
+          sel.append(
+            h(
+              "optgroup",
+              { label: "Map layers" },
+              tileLayers.map((l) => h("option", { value: "layer:" + l.uid }, l.name)),
+            ),
+          );
+        sel.value = style;
+        sel.addEventListener("change", () => {
+          style = sel.value;
+          store("map-style", style);
+          applyBase();
+          map.setStyle(...mapLook());
+        });
+        const sym = checkbox("milsym", symbology !== "simple", "MIL-STD-2525 symbols");
+        sym.querySelector("input").addEventListener("change", (ev) => {
+          symbology = ev.target.checked ? "2525" : "simple";
+          map.symbology = symbology;
+          store("map-symbols", symbology);
+          map.draw();
+        });
+        return h(
+          "div",
+          { class: "layers-pop" },
+          h("div", { class: "pop-title" }, "Layers"),
+          h("label", { for: "mapstyle", class: "pop-label" }, "Base map"),
+          sel,
+          sym,
+          h("div", { class: "pop-label" }, "Affiliation"),
+          h(
+            "div",
+            { class: "legend" },
+            [
+              ["#80e0ff", "Friendly"],
+              ["#ff8080", "Hostile"],
+              ["#aaffaa", "Neutral"],
+              ["#ffff80", "Unknown"],
+              ["#ff4d4f", "Emergency"],
+            ].map(([c, t]) => h("span", null, h("i", { style: "background:" + c }), t)),
+          ),
+        );
+      },
+      "beside",
+    );
     rail.append(h("span", { class: "sep" }), h("div", { class: "tabwrap" }, layersBtn));
 
-    const stage = h("div", { class: "stage" }, canvas, rail, infoBox, hint, h("div", { class: "hud" }, cursorEl, countLine), attr);
+    const stage = h(
+      "div",
+      { class: "stage" },
+      canvas,
+      rail,
+      infoBox,
+      hint,
+      h("div", { class: "hud" }, cursorEl, countLine),
+      attr,
+    );
 
     const showPos = (lat, lon) => {
-      clear(cursorEl).append(h("b", null, toMGRS(lat, lon) || "-"), h("span", null, lat.toFixed(5) + ", " + lon.toFixed(5)));
+      clear(cursorEl).append(
+        h("b", null, toMGRS(lat, lon) || "-"),
+        h("span", null, lat.toFixed(5) + ", " + lon.toFixed(5)),
+      );
     };
     map.onmove = showPos;
     canvas.addEventListener("pointerleave", () => showPos(map.lat, map.lon));
@@ -1605,7 +2337,18 @@
         if (v.lat === 0 && v.lon === 0 && !(pts && pts.length)) continue;
         if (!v.type || v.type.startsWith("t-") || v.type.startsWith("b-t-f") || v.type.startsWith("b-f-t")) continue;
         const [lat, lon] = v.lat === 0 && v.lon === 0 ? pts[0] : [v.lat, v.lon];
-        out.push({ uid: v.uid, lat: lat, lon: lon, label: v.callsign || "", kind: v.shape ? "shape" : SlippyMap.affiliation(v.type), shape: v.shape, type: v.type, course: v.course, speed: v.speed, v: v });
+        out.push({
+          uid: v.uid,
+          lat: lat,
+          lon: lon,
+          label: v.callsign || "",
+          kind: v.shape ? "shape" : SlippyMap.affiliation(v.type),
+          shape: v.shape,
+          type: v.type,
+          course: v.course,
+          speed: v.speed,
+          v: v,
+        });
       }
       return out;
     };
@@ -1615,7 +2358,7 @@
       countLine.textContent = TR(m.length + " on map");
     };
     const fitAll = (force) => {
-      if (map.fit(markers(), 15) || force) fitted = true;
+      if (map.fit(markers(), MAX_FIT_ZOOM) || force) fitted = true;
     };
     const loadTracks = async () => {
       if (!showTracks) {
@@ -1645,13 +2388,32 @@
         renderDock();
       };
       infoBox.append(
-        h("div", { class: "info-head" }, h("b", null, v.callsign || v.uid), h("button", { type: "button", class: "icon-only ghost small", title: "Close", "aria-label": "Close", onclick: closeInfo }, icon("close", 16))),
+        h(
+          "div",
+          { class: "info-head" },
+          h("b", null, v.callsign || v.uid),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "icon-only ghost small",
+              title: "Close",
+              "aria-label": "Close",
+              onclick: closeInfo,
+            },
+            icon("close", 16),
+          ),
+        ),
         kv([
           ["MGRS", h("span", { class: "mono" }, toMGRS(v.lat, v.lon) || "-")],
           ["Position", h("span", { class: "mono" }, fmtCoord(v.lat, v.lon))],
-          ["Altitude", v.hae && v.hae < 9999999 ? Math.round(v.hae) + " m" : "-"],
+          ["Altitude", v.hae && v.hae < UNKNOWN_ALTITUDE_METERS ? Math.round(v.hae) + " m" : "-"],
           ["Type", h("span", { class: "mono" }, v.type)],
-          ["Team", v.team && h("span", { class: "team" }, h("i", { class: "sw", style: "background:" + teamColor(v.team) }), v.team)],
+          [
+            "Team",
+            v.team &&
+              h("span", { class: "team" }, h("i", { class: "sw", style: "background:" + teamColor(v.team) }), v.team),
+          ],
           ["Updated", fmtAgo(v.time)],
           ["Stale", fmtTime(v.stale)],
           ["Remarks", v.remarks],
@@ -1659,37 +2421,64 @@
           ...medevacRows(v.medevac),
           ["UID", h("span", { class: "mono small break" }, v.uid)],
         ]),
-        ...(v.image ? [h("a", { href: "/api/cot/" + enc(v.uid) + "/image", target: "_blank", rel: "noopener", class: "cot-image" }, h("img", { src: "/api/cot/" + enc(v.uid) + "/image", alt: "Image attached to " + (v.callsign || v.uid), loading: "lazy" }))] : []),
+        ...(v.image
+          ? [
+              h(
+                "a",
+                { href: "/api/cot/" + enc(v.uid) + "/image", target: "_blank", rel: "noopener", class: "cot-image" },
+                h("img", {
+                  src: "/api/cot/" + enc(v.uid) + "/image",
+                  alt: "Image attached to " + (v.callsign || v.uid),
+                  loading: "lazy",
+                }),
+              ),
+            ]
+          : []),
         h(
           "div",
           { class: "toolbar" },
-          (v.type || "").startsWith("a-") ? h("a", { class: "button small", href: "#/chat/" + enc(v.callsign || v.uid) }, icon("chat", 16), "Message") : null,
-          S.me.admin && !v.uid.startsWith("ANDROID") && !(v.type || "").startsWith("b-a")
-            ? btn(S.repeated && S.repeated.has(v.uid) ? "Stop repeating" : "Repeat", async () => {
-                try {
-                  if (S.repeated && S.repeated.has(v.uid)) {
-                    await api("DELETE", "/api/repeated/" + enc(v.uid));
-                    S.repeated.delete(v.uid);
-                    toast("No longer repeated");
-                  } else {
-                    await api("POST", "/api/repeated/" + enc(v.uid));
-                    (S.repeated = S.repeated || new Set()).add(v.uid);
-                    toast("Sent to every device that connects, and again every minute");
-                  }
-                  showInfo(m);
-                } catch (e) {
-                  fail(e);
-                }
-              }, "small")
+          (v.type || "").startsWith("a-")
+            ? h("a", { class: "button small", href: "#/chat/" + enc(v.callsign || v.uid) }, icon("chat", 16), "Message")
             : null,
-          btn("Delete", () =>
-            confirmAction("Delete " + (v.callsign || v.uid), "Remove this item from the map on all connected devices?", "Delete", async () => {
-              await api("DELETE", "/api/cot/" + enc(v.uid));
-              S.events.delete(v.uid);
-              closeInfo();
-              redraw();
-            }), "small danger")
-        )
+          S.me.admin && !v.uid.startsWith("ANDROID") && !(v.type || "").startsWith("b-a")
+            ? btn(
+                S.repeated && S.repeated.has(v.uid) ? "Stop repeating" : "Repeat",
+                async () => {
+                  try {
+                    if (S.repeated && S.repeated.has(v.uid)) {
+                      await api("DELETE", "/api/repeated/" + enc(v.uid));
+                      S.repeated.delete(v.uid);
+                      toast("No longer repeated");
+                    } else {
+                      await api("POST", "/api/repeated/" + enc(v.uid));
+                      (S.repeated = S.repeated || new Set()).add(v.uid);
+                      toast("Sent to every device that connects, and again every minute");
+                    }
+                    showInfo(m);
+                  } catch (e) {
+                    fail(e);
+                  }
+                },
+                "small",
+              )
+            : null,
+          btn(
+            "Delete",
+            () =>
+              confirmAction(
+                "Delete " + (v.callsign || v.uid),
+                "Remove this item from the map on all connected devices?",
+                "Delete",
+                async () => {
+                  await api("DELETE", "/api/cot/" + enc(v.uid));
+                  S.events.delete(v.uid);
+                  closeInfo();
+                  redraw();
+                },
+              ),
+            "small danger",
+          ),
+        ),
       );
     };
     map.onselect = (m, lat, lon) => {
@@ -1699,10 +2488,36 @@
           "form",
           { class: "grid" },
           field("Name", input("mname", "Marker", { required: true })),
-          field("Type", select("mtype", [["a-u-G", "Unknown ground"], ["a-f-G", "Friendly ground"], ["a-h-G", "Hostile ground"], ["a-n-G", "Neutral ground"], ["b-m-p-s-m", "Spot map point"], ["b-m-p-w", "Waypoint"]], "a-u-G")),
+          field(
+            "Type",
+            select(
+              "mtype",
+              [
+                ["a-u-G", "Unknown ground"],
+                ["a-f-G", "Friendly ground"],
+                ["a-h-G", "Hostile ground"],
+                ["a-n-G", "Neutral ground"],
+                ["b-m-p-s-m", "Spot map point"],
+                ["b-m-p-w", "Waypoint"],
+              ],
+              "a-u-G",
+            ),
+          ),
           field("Position", h("span", { class: "mono" }, toMGRS(lat, lon) + "  " + fmtCoord(lat, lon))),
           field("Remarks", input("mrem", "")),
-          field("Keep for", select("mmin", [["60", "1 hour"], ["1440", "1 day"], ["10080", "7 days"], ["43200", "30 days"]], "1440"))
+          field(
+            "Keep for",
+            select(
+              "mmin",
+              [
+                ["60", "1 hour"],
+                ["1440", "1 day"],
+                ["10080", "7 days"],
+                ["43200", "30 days"],
+              ],
+              "1440",
+            ),
+          ),
         );
         modal("New marker", f, [
           { label: "Cancel" },
@@ -1710,9 +2525,24 @@
             label: "Place marker",
             primary: true,
             run: async () => {
-              const r = await api("POST", "/api/markers", { name: val(f, "mname"), type: val(f, "mtype"), lat: lat, lon: lon, remarks: val(f, "mrem"), minutes: num(f, "mmin") });
+              const r = await api("POST", "/api/markers", {
+                name: val(f, "mname"),
+                type: val(f, "mtype"),
+                lat: lat,
+                lon: lon,
+                remarks: val(f, "mrem"),
+                minutes: num(f, "mmin"),
+              });
               toast("Marker sent to all devices");
-              S.events.set(r.uid, { uid: r.uid, type: val(f, "mtype"), callsign: val(f, "mname"), lat: lat, lon: lon, time: new Date().toISOString(), remarks: val(f, "mrem") });
+              S.events.set(r.uid, {
+                uid: r.uid,
+                type: val(f, "mtype"),
+                callsign: val(f, "mname"),
+                lat: lat,
+                lon: lon,
+                time: new Date().toISOString(),
+                remarks: val(f, "mrem"),
+              });
               redraw();
               renderDock();
             },
@@ -1725,7 +2555,7 @@
     };
 
     const panel = h("aside", { class: "dock", id: "dock", "aria-label": "Contacts and markers" });
-    let dockOpen = window.innerWidth >= 1100 && stored("dock", "1") === "1";
+    let dockOpen = window.innerWidth >= WIDE_SCREEN_PX && stored("dock", "1") === "1";
     let dockTab = stored("dock-tab", "contacts");
     let scope = "live";
     let filter = "";
@@ -1733,29 +2563,74 @@
     let devices = null;
     let renderTimer = null;
     const collapsed = new Set(stored("dock-collapsed", "").split("|").filter(Boolean));
-    const tabBtn = (id, label) => h("button", { type: "button", role: "tab", "data-tab": id, onclick: () => ((dockTab = id), store("dock-tab", id), renderDock()) }, h("span", null, label), h("span", { class: "n" }));
+    const tabBtn = (id, label) =>
+      h(
+        "button",
+        {
+          type: "button",
+          role: "tab",
+          "data-tab": id,
+          onclick: () => ((dockTab = id), store("dock-tab", id), renderDock()),
+        },
+        h("span", null, label),
+        h("span", { class: "n" }),
+      );
     const tabC = tabBtn("contacts", "Contacts");
     const tabM = tabBtn("markers", "Markers");
-    const q = h("input", { type: "search", placeholder: "Filter", "aria-label": "Filter contacts and markers", autocomplete: "off", spellcheck: "false" });
+    const q = h("input", {
+      type: "search",
+      placeholder: "Filter",
+      "aria-label": "Filter contacts and markers",
+      autocomplete: "off",
+      spellcheck: "false",
+    });
     q.addEventListener("input", () => {
       filter = q.value.trim();
       renderDock();
     });
     const scopeBtn = (id, label, title) =>
-      h("button", {
-        type: "button", "data-scope": id, title: title,
-        onclick: () => {
-          scope = id;
-          if (id === "all") loadDevices();
-          renderDock();
+      h(
+        "button",
+        {
+          type: "button",
+          "data-scope": id,
+          title: title,
+          onclick: () => {
+            scope = id;
+            if (id === "all") loadDevices();
+            renderDock();
+          },
         },
-      }, label);
-    const seg = h("div", { class: "seg", role: "group", "aria-label": "Show" }, scopeBtn("live", "Live", "Connected now"), scopeBtn("all", "All", "Include devices that are offline"));
+        label,
+      );
+    const seg = h(
+      "div",
+      { class: "seg", role: "group", "aria-label": "Show" },
+      scopeBtn("live", "Live", "Connected now"),
+      scopeBtn("all", "All", "Include devices that are offline"),
+    );
     const list = h("div", { class: "dock-list" });
     panel.append(
-      h("div", { class: "dock-tabs", role: "tablist" }, tabC, tabM, h("span", { class: "spacer" }), h("button", { type: "button", class: "icon-only ghost small dock-close", title: "Close", "aria-label": "Close contacts", onclick: () => setDock(false) }, icon("close", 16))),
+      h(
+        "div",
+        { class: "dock-tabs", role: "tablist" },
+        tabC,
+        tabM,
+        h("span", { class: "spacer" }),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "icon-only ghost small dock-close",
+            title: "Close",
+            "aria-label": "Close contacts",
+            onclick: () => setDock(false),
+          },
+          icon("close", 16),
+        ),
+      ),
       h("div", { class: "dock-tools" }, h("div", { class: "q" }, icon("search", 15), q), seg),
-      list
+      list,
     );
 
     const AFF = { friend: "Friendly", hostile: "Hostile", neutral: "Neutral", unknown: "Unknown" };
@@ -1769,7 +2644,7 @@
       const v = it.uid && S.events.get(it.uid);
       const p = posOf(v) || (it.lat || it.lon ? [it.lat, it.lon] : null);
       if (!p) return;
-      map.setView(p[0], p[1], Math.max(map.zoom, 14));
+      map.setView(p[0], p[1], Math.max(map.zoom, STREET_ZOOM));
       fitted = true;
       if (v) {
         map.selected = v.uid;
@@ -1777,7 +2652,7 @@
       }
       map.draw();
       if (S.page !== "map") location.hash = "#/map";
-      if (window.innerWidth < 1100) setDock(false);
+      if (window.innerWidth < WIDE_SCREEN_PX) setDock(false);
       renderDock();
     };
     const senderName = (uid) => {
@@ -1790,7 +2665,7 @@
       const from = alertSender(alert);
       const sender = from && S.events.get(from);
       if (!sender) return focusItem({ uid: alert.uid, lat: alert.lat, lon: alert.lon });
-      if (window.innerWidth >= 1100) {
+      if (window.innerWidth >= WIDE_SCREEN_PX) {
         dockTab = "contacts";
         store("dock-tab", dockTab);
         if (!dockOpen) setDock(true);
@@ -1801,9 +2676,9 @@
     };
     const groupsFor = () => {
       const groups = new Map();
-      const f = filter.toLowerCase();
+      const needle = filter.toLowerCase();
       const add = (name, it) => {
-        if (f && ![it.title, it.uid, it.team, it.role, it.soft].join(" ").toLowerCase().includes(f)) return;
+        if (needle && ![it.title, it.uid, it.team, it.role, it.soft].join(" ").toLowerCase().includes(needle)) return;
         if (!groups.has(name)) groups.set(name, []);
         groups.get(name).push(it);
       };
@@ -1819,36 +2694,72 @@
           if (c.internal) continue;
           const info = c.info || {};
           if (c.kind === "peer" || c.kind === "federation") {
-            add("Server links", { title: c.name || c.remote, sub: [c.kind === "federation" ? "Federation" : "Server link", c.remote], live: true });
+            add("Server links", {
+              title: c.name || c.remote,
+              sub: [c.kind === "federation" ? "Federation" : "Server link", c.remote],
+              live: true,
+            });
             continue;
           }
           if (info.uid) seen.add(info.uid);
           const v = info.uid && S.events.get(info.uid);
           const p = posOf(v) || (info.lat || info.lon ? [info.lat, info.lon] : null);
           const name = info.callsign || c.name || c.user || c.remote;
-          add(c.kind === "mesh" || c.kind === "meshtastic" ? "Mesh radios" : c.kind === "api" || c.kind === "websocket" ? "Web and API" : "TAK devices", raised({
-            uid: info.uid,
-            title: name,
-            team: info.team || (v && v.team),
-            role: info.role,
-            soft: [info.platform, info.version, c.user].filter(Boolean).join(" "),
-            sub: info.role || info.team ? [info.role] : [[info.platform, info.version].filter(Boolean).join(" ") || c.user || c.kind],
-            battery: info.battery,
-            lat: p ? p[0] : 0,
-            lon: p ? p[1] : 0,
-            chat: info.callsign || "",
-            live: true,
-          }));
+          add(
+            c.kind === "mesh" || c.kind === "meshtastic"
+              ? "Mesh radios"
+              : c.kind === "api" || c.kind === "websocket"
+                ? "Web and API"
+                : "TAK devices",
+            raised({
+              uid: info.uid,
+              title: name,
+              team: info.team || (v && v.team),
+              role: info.role,
+              soft: [info.platform, info.version, c.user].filter(Boolean).join(" "),
+              sub:
+                info.role || info.team
+                  ? [info.role]
+                  : [[info.platform, info.version].filter(Boolean).join(" ") || c.user || c.kind],
+              battery: info.battery,
+              lat: p ? p[0] : 0,
+              lon: p ? p[1] : 0,
+              chat: info.callsign || "",
+              live: true,
+            }),
+          );
         }
         for (const v of S.events.values()) {
           if (!isLive(v) || seen.has(v.uid) || v.shape || !(v.type || "").startsWith("a-")) continue;
           if (v.lat === 0 && v.lon === 0) continue;
-          add("Other tracks", raised({ uid: v.uid, title: v.callsign || v.uid, team: v.team, sub: [AFF[SlippyMap.affiliation(v.type)] || "Track"], lat: v.lat, lon: v.lon, live: true }));
+          add(
+            "Other tracks",
+            raised({
+              uid: v.uid,
+              title: v.callsign || v.uid,
+              team: v.team,
+              sub: [AFF[SlippyMap.affiliation(v.type)] || "Track"],
+              lat: v.lat,
+              lon: v.lon,
+              live: true,
+            }),
+          );
         }
         if (scope === "all" && devices) {
           for (const d of devices) {
             if (seen.has(d.uid)) continue;
-            add("Offline", raised({ uid: d.uid, title: d.callsign || d.uid, soft: [d.platform, d.version, d.user].filter(Boolean).join(" "), sub: [h("span", null, "Last seen ", fmtAgo(d.lastSeen))], lat: d.lat, lon: d.lon, live: false }));
+            add(
+              "Offline",
+              raised({
+                uid: d.uid,
+                title: d.callsign || d.uid,
+                soft: [d.platform, d.version, d.user].filter(Boolean).join(" "),
+                sub: [h("span", null, "Last seen ", fmtAgo(d.lastSeen))],
+                lat: d.lat,
+                lon: d.lon,
+                live: false,
+              }),
+            );
           }
         }
       } else {
@@ -1858,23 +2769,65 @@
           if (t.startsWith("a-") && !v.shape) continue;
           const p = posOf(v);
           if (!p) continue;
-          const kind = t.startsWith("b-a-") ? "Alerts" : v.shape ? "Shapes and routes" : "Points";
+          let kind = v.shape ? "Shapes and routes" : "Points";
+          if (t.startsWith("b-a-")) kind = "Alerts";
           const rows = kind === "Shapes and routes" ? shapeRows(v) : [];
           const from = kind === "Alerts" ? alertSender(v) : "";
           const fromName = from ? senderName(from) : "";
-          add(kind, { uid: v.uid, title: v.callsign || v.uid, team: v.team, sub: kind === "Alerts" ? [alertName(t), fromName && h("span", null, "Sent by ", fromName), fmtAgo(v.time)] : rows.length ? [rows[0][1], rows[2] && rows[2][1]] : [v.remarks || t], lat: p[0], lon: p[1], alert: kind === "Alerts", from: fromName ? v : null, live: true });
+          add(kind, {
+            uid: v.uid,
+            title: v.callsign || v.uid,
+            team: v.team,
+            sub:
+              kind === "Alerts"
+                ? [alertName(t), fromName && h("span", null, "Sent by ", fromName), fmtAgo(v.time)]
+                : rows.length
+                  ? [rows[0][1], rows[2] && rows[2][1]]
+                  : [v.remarks || t],
+            lat: p[0],
+            lon: p[1],
+            alert: kind === "Alerts",
+            from: fromName ? v : null,
+            live: true,
+          });
         }
       }
-      const order = ["Alerts", "TAK devices", "Mesh radios", "Web and API", "Other tracks", "Server links", "Points", "Shapes and routes", "Offline"];
+      const order = [
+        "Alerts",
+        "TAK devices",
+        "Mesh radios",
+        "Web and API",
+        "Other tracks",
+        "Server links",
+        "Points",
+        "Shapes and routes",
+        "Offline",
+      ];
       return [...groups.entries()].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
     };
     const row = (it) => {
       const canGo = !!(it.uid && S.events.get(it.uid)) || !!(it.lat || it.lon);
-      const cls = "crow" + (it.live ? "" : " off") + (it.alert ? " alert" : "") + (it.uid && it.uid === map.selected ? " on" : "");
-      const sub = h("small", null, it.team ? h("span", { class: "team" }, h("i", { class: "sw", style: "background:" + teamColor(it.team) }), it.team) : null, ...it.sub.filter((x) => x !== "" && x != null).map((x) => h("span", null, x)));
+      const cls =
+        "crow" +
+        (it.live ? "" : " off") +
+        (it.alert ? " alert" : "") +
+        (it.uid && it.uid === map.selected ? " on" : "");
+      const sub = h(
+        "small",
+        null,
+        it.team
+          ? h("span", { class: "team" }, h("i", { class: "sw", style: "background:" + teamColor(it.team) }), it.team)
+          : null,
+        ...it.sub.filter((x) => x !== "" && x != null).map((x) => h("span", null, x)),
+      );
       const lead = it.alert ? h("span", { class: "lead alert" }, icon("alert", 16)) : null;
       const main = canGo
-        ? h("button", { type: "button", class: "cmain", title: "Show on map", onclick: () => focusItem(it) }, h("b", null, it.title), sub)
+        ? h(
+            "button",
+            { type: "button", class: "cmain", title: "Show on map", onclick: () => focusItem(it) },
+            h("b", null, it.title),
+            sub,
+          )
         : h("div", { class: "cmain" }, h("b", null, it.title), sub);
       const bat = Number(it.battery);
       return h(
@@ -1882,9 +2835,39 @@
         { class: cls },
         lead,
         main,
-        it.battery ? h("span", { class: "bat" + (bat && bat <= 20 ? " low" : ""), title: "Battery" }, icon("battery", 14), it.battery + "%") : null,
-        it.chat ? h("a", { class: "button icon-only ghost small", href: "#/chat/" + enc(it.chat), title: "Message", "aria-label": "Message " + it.title }, icon("chat", 15)) : null,
-        it.from ? h("button", { type: "button", class: "icon-only ghost small", title: "Show the sender in Contacts", "aria-label": "Show the sender of " + it.title + " in Contacts", onclick: () => focusAlert(it.from) }, icon("contacts", 15)) : null
+        it.battery
+          ? h(
+              "span",
+              { class: "bat" + (bat && bat <= LOW_BATTERY_PERCENT ? " low" : ""), title: "Battery" },
+              icon("battery", 14),
+              it.battery + "%",
+            )
+          : null,
+        it.chat
+          ? h(
+              "a",
+              {
+                class: "button icon-only ghost small",
+                href: "#/chat/" + enc(it.chat),
+                title: "Message",
+                "aria-label": "Message " + it.title,
+              },
+              icon("chat", 15),
+            )
+          : null,
+        it.from
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "icon-only ghost small",
+                title: "Show the sender in Contacts",
+                "aria-label": "Show the sender of " + it.title + " in Contacts",
+                onclick: () => focusAlert(it.from),
+              },
+              icon("contacts", 15),
+            )
+          : null,
       );
     };
     function renderDock() {
@@ -1906,8 +2889,12 @@
           h(
             "div",
             { class: "dock-empty" },
-            filter ? h("span", null, "Nothing matches \"" + filter + "\".") : dockTab === "contacts" ? h("span", null, "No devices are connected. ", h("a", { href: "#/connect" }, "Connect a device"), ".") : h("span", null, "No markers, shapes or alerts on the map.")
-          )
+            filter
+              ? h("span", null, 'Nothing matches "' + filter + '".')
+              : dockTab === "contacts"
+                ? h("span", null, "No devices are connected. ", h("a", { href: "#/connect" }, "Connect a device"), ".")
+                : h("span", null, "No markers, shapes or alerts on the map."),
+          ),
         );
         return;
       }
@@ -1918,7 +2905,9 @@
           h(
             "button",
             {
-              type: "button", class: "ghead" + (name === "Alerts" ? " alert" : ""), "aria-expanded": String(!closed),
+              type: "button",
+              class: "ghead" + (name === "Alerts" ? " alert" : ""),
+              "aria-expanded": String(!closed),
               onclick: () => {
                 if (collapsed.has(name)) collapsed.delete(name);
                 else collapsed.add(name);
@@ -1928,32 +2917,36 @@
             },
             icon("chevron", 14),
             h("span", { class: "gt" }, name),
-            h("span", { class: "gn" }, String(items.length))
-          )
+            h("span", { class: "gn" }, String(items.length)),
+          ),
         );
         if (!closed) for (const it of items) list.append(row(it));
       }
       list.scrollTop = keepScroll;
     }
     const soon = () => {
-      if (dockOpen && !renderTimer) renderTimer = setTimeout(renderDock, 300);
+      if (dockOpen && !renderTimer) renderTimer = setTimeout(renderDock, DOCK_REDRAW_MS);
     };
     const loadClients = async () => {
       if (!dockOpen || document.hidden) return;
       try {
         clients = await api("GET", "/api/clients");
         renderDock();
-      } catch (e) {}
+      } catch (e) {
+        console.warn("could not load the connected clients", e);
+      }
     };
     const loadDevices = async () => {
       try {
         devices = await api("GET", "/api/devices");
         renderDock();
-      } catch (e) {}
+      } catch (e) {
+        console.warn("could not load the devices", e);
+      }
     };
     const setDock = (open) => {
       dockOpen = open;
-      if (window.innerWidth >= 1100) store("dock", open ? "1" : "0");
+      if (window.innerWidth >= WIDE_SCREEN_PX) store("dock", open ? "1" : "0");
       onDock(open);
       if (open) {
         loadClients();
@@ -1976,7 +2969,7 @@
       if (showTracks && tick % 3 === 0) loadTracks();
       loadClients();
       if (scope === "all" && dockOpen && !document.hidden) loadDevices();
-    }, 5000);
+    }, PAGE_REFRESH_MS);
     S.stopOps = () => {
       clearInterval(timer);
       S.keep.delete(keep);
@@ -2005,7 +2998,7 @@
   }
 
   function markPluginNav() {
-    const cur = S.page === "plugin" ? decodeURIComponent((location.hash.split("/")[2] || "")) : "";
+    const cur = S.page === "plugin" ? decodeURIComponent(location.hash.split("/")[2] || "") : "";
     for (const a of document.querySelectorAll(".side nav a[data-plugin]")) {
       const on = a.dataset.plugin === cur;
       a.classList.toggle("active", on);
@@ -2016,13 +3009,20 @@
 
   async function pagePluginView(main, params) {
     const name = params[0] || "";
-    const info = (S.pluginPages || []).find((p) => p.name === name) || (await api("GET", "/api/plugin-pages")).find((p) => p.name === name);
+    const info =
+      (S.pluginPages || []).find((p) => p.name === name) ||
+      (await api("GET", "/api/plugin-pages")).find((p) => p.name === name);
     if (!info) {
       main.append(h("div", { class: "notice" }, "That plugin page is not available."));
       return;
     }
     document.title = info.page + " - GolangTAKServer";
-    pageHead(main, info.page, info.description || "", h("a", { class: "button", href: info.url, target: "_blank", rel: "noopener" }, "Open in a new tab"));
+    pageHead(
+      main,
+      info.page,
+      info.description || "",
+      h("a", { class: "button", href: info.url, target: "_blank", rel: "noopener" }, "Open in a new tab"),
+    );
     main.append(h("iframe", { class: "plugin-frame", src: info.url, title: info.page }));
     markPluginNav();
   }
@@ -2042,7 +3042,9 @@
     if (S.cleanup) {
       try {
         S.cleanup();
-      } catch (e) {}
+      } catch (e) {
+        console.error("page cleanup failed", e);
+      }
       S.cleanup = null;
     }
     S.listeners.clear();
@@ -2083,7 +3085,9 @@
     if (S.cleanup) {
       try {
         S.cleanup();
-      } catch (e) {}
+      } catch (e) {
+        console.error("page cleanup failed", e);
+      }
       S.cleanup = null;
     }
     clear(root);
@@ -2091,21 +3095,31 @@
     const form = h(
       "form",
       { class: "login", autocomplete: "on" },
-      mark(40),
+      mark(MARK_SIZE_PX.signIn),
       h("h1", null, "Sign in to GolangTAKServer"),
       h("p", { class: "lead" }, "Manage devices, users and links on this server."),
       h("label", { for: "u" }, "User name"),
-      h("input", { id: "u", name: "username", autocomplete: "username", required: true, autocapitalize: "none", spellcheck: "false" }),
+      h("input", {
+        id: "u",
+        name: "username",
+        autocomplete: "username",
+        required: true,
+        autocapitalize: "none",
+        spellcheck: "false",
+      }),
       h("label", { for: "p" }, "Password"),
       h("input", { id: "p", name: "password", type: "password", autocomplete: "current-password", required: true }),
       h("button", { type: "submit", class: "primary" }, "Sign in"),
-      err
+      err,
     );
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       err.textContent = TR("");
       try {
-        const r = await api("POST", "/api/login", { username: form.querySelector("#u").value.trim(), password: form.querySelector("#p").value });
+        const r = await api("POST", "/api/login", {
+          username: form.querySelector("#u").value.trim(),
+          password: form.querySelector("#p").value,
+        });
         if (r.twoFactor) return showCodeStep(r);
         S.csrf = r.csrf;
         await boot();
@@ -2114,14 +3128,31 @@
       }
     });
     const links = h("div", { class: "login-links" });
-    form.append(links, h("div", { class: "foot" }, "GolangTAKServer is open source and not affiliated with tak.gov or the TAK Product Center.", h("div", { class: "login-lang" }, langSelect("loginlang"))));
+    form.append(
+      links,
+      h(
+        "div",
+        { class: "foot" },
+        "GolangTAKServer is open source and not affiliated with tak.gov or the TAK Product Center.",
+        h("div", { class: "login-lang" }, langSelect("loginlang")),
+      ),
+    );
     root.append(h("div", { class: "login-wrap" }, form));
     form.querySelector("#u").focus();
     api("GET", "/api/auth/options")
       .then((o) => {
-        if (o.sso) links.append(h("a", { href: "/login/auth?next=" + encodeURIComponent("/" + location.hash) }, "Sign in with " + o.sso));
-        if (o.passwordReset) links.append(h("a", { href: "#", onclick: (ev) => (ev.preventDefault(), authScreen("forgot")) }, "Forgot password?"));
-        if (o.registration) links.append(h("a", { href: "#", onclick: (ev) => (ev.preventDefault(), authScreen("register")) }, "Create an account"));
+        if (o.sso)
+          links.append(
+            h("a", { href: "/login/auth?next=" + encodeURIComponent("/" + location.hash) }, "Sign in with " + o.sso),
+          );
+        if (o.passwordReset)
+          links.append(
+            h("a", { href: "#", onclick: (ev) => (ev.preventDefault(), authScreen("forgot")) }, "Forgot password?"),
+          );
+        if (o.registration)
+          links.append(
+            h("a", { href: "#", onclick: (ev) => (ev.preventDefault(), authScreen("register")) }, "Create an account"),
+          );
       })
       .catch(() => {});
   }
@@ -2132,20 +3163,41 @@
     const form = h(
       "form",
       { class: "login" },
-      mark(40),
+      mark(MARK_SIZE_PX.signIn),
       h("h1", null, "Enter your code"),
-      h("p", { class: "lead" }, ch.twoFactor === "email" ? "We emailed you a 6-digit code." : "Open your authenticator app and enter the 6-digit code for this server.", " You can also use a recovery code."),
+      h(
+        "p",
+        { class: "lead" },
+        ch.twoFactor === "email"
+          ? "We emailed you a 6-digit code."
+          : "Open your authenticator app and enter the 6-digit code for this server.",
+        " You can also use a recovery code.",
+      ),
       h("label", { for: "code" }, "Code"),
-      h("input", { id: "code", inputmode: "numeric", autocomplete: "one-time-code", required: true, autocapitalize: "none", spellcheck: "false" }),
+      h("input", {
+        id: "code",
+        inputmode: "numeric",
+        autocomplete: "one-time-code",
+        required: true,
+        autocapitalize: "none",
+        spellcheck: "false",
+      }),
       h("button", { type: "submit", class: "primary" }, "Verify"),
-      h("div", { class: "login-links" }, h("a", { href: "#", onclick: (ev) => (ev.preventDefault(), showLogin()) }, "Back")),
-      err
+      h(
+        "div",
+        { class: "login-links" },
+        h("a", { href: "#", onclick: (ev) => (ev.preventDefault(), showLogin()) }, "Back"),
+      ),
+      err,
     );
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       err.textContent = TR("");
       try {
-        const r = await api("POST", "/api/login/verify", { challenge: ch.challenge, code: form.querySelector("#code").value });
+        const r = await api("POST", "/api/login/verify", {
+          challenge: ch.challenge,
+          code: form.querySelector("#code").value,
+        });
         S.csrf = r.csrf;
         location.hash = "#/overview";
         await boot();
@@ -2162,23 +3214,92 @@
     const err = h("div", { class: "err", role: "alert" });
     const done = h("div", { class: "ok-msg", role: "status" });
     const fields = {
-      forgot: ["Reset your password", "Enter your user name or email address. If the account has an email address, a reset link is sent to it.", [["login", "User name or email", "text", "username"]], "Send reset link"],
-      register: ["Create an account", "Your account becomes active after you confirm your email address.", [["username", "User name", "text", "username"], ["email", "Email", "email", "email"], ["password", "Password", "password", "new-password"]], "Create account"],
-      reset: ["Choose a new password", "Use at least 8 characters.", [["password", "New password", "password", "new-password"], ["password2", "Repeat new password", "password", "new-password"]], "Save password"],
+      forgot: [
+        "Reset your password",
+        "Enter your user name or email address. If the account has an email address, a reset link is sent to it.",
+        [["login", "User name or email", "text", "username"]],
+        "Send reset link",
+      ],
+      register: [
+        "Create an account",
+        "Your account becomes active after you confirm your email address.",
+        [
+          ["username", "User name", "text", "username"],
+          ["email", "Email", "email", "email"],
+          ["password", "Password", "password", "new-password"],
+        ],
+        "Create account",
+      ],
+      reset: [
+        "Choose a new password",
+        "Use at least 8 characters.",
+        [
+          ["password", "New password", "password", "new-password"],
+          ["password2", "Repeat new password", "password", "new-password"],
+        ],
+        "Save password",
+      ],
       verify: ["Confirming your email", "", [], ""],
     }[kind];
-    const form = h("form", { class: "login" }, mark(40), h("h1", null, fields[0]), fields[1] ? h("p", { class: "lead" }, fields[1]) : null);
-    for (const [id, label, type, ac] of fields[2]) form.append(h("label", { for: id }, label), h("input", { id: id, type: type, autocomplete: ac, required: true, autocapitalize: "none", spellcheck: "false", minlength: type === "password" ? 8 : null }));
-    if (kind === "register") form.append(h("label", { for: "regtoken" }, "Registration code"), h("input", { id: "regtoken", type: "text", autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "only if you were given one" }));
+    const form = h(
+      "form",
+      { class: "login" },
+      mark(MARK_SIZE_PX.signIn),
+      h("h1", null, fields[0]),
+      fields[1] ? h("p", { class: "lead" }, fields[1]) : null,
+    );
+    for (const [id, label, type, ac] of fields[2])
+      form.append(
+        h("label", { for: id }, label),
+        h("input", {
+          id: id,
+          type: type,
+          autocomplete: ac,
+          required: true,
+          autocapitalize: "none",
+          spellcheck: "false",
+          minlength: type === "password" ? 8 : null,
+        }),
+      );
+    if (kind === "register")
+      form.append(
+        h("label", { for: "regtoken" }, "Registration code"),
+        h("input", {
+          id: "regtoken",
+          type: "text",
+          autocomplete: "off",
+          autocapitalize: "none",
+          spellcheck: "false",
+          placeholder: "only if you were given one",
+        }),
+      );
     if (fields[3]) form.append(h("button", { type: "submit", class: "primary" }, fields[3]));
-    form.append(done, err, h("div", { class: "login-links" }, h("a", { href: "#", onclick: (ev) => (ev.preventDefault(), (location.hash = ""), showLogin()) }, "Back to sign in")));
+    form.append(
+      done,
+      err,
+      h(
+        "div",
+        { class: "login-links" },
+        h(
+          "a",
+          { href: "#", onclick: (ev) => (ev.preventDefault(), (location.hash = ""), showLogin()) },
+          "Back to sign in",
+        ),
+      ),
+    );
     const v = (id) => form.querySelector("#" + id).value;
     const submit = async () => {
       err.textContent = done.textContent = TR("");
       try {
         let r;
         if (kind === "forgot") r = await api("POST", "/api/password/forgot", { login: v("login").trim() });
-        if (kind === "register") r = await api("POST", "/api/register", { username: v("username").trim(), email: v("email").trim(), password: v("password"), token: v("regtoken").trim() });
+        if (kind === "register")
+          r = await api("POST", "/api/register", {
+            username: v("username").trim(),
+            email: v("email").trim(),
+            password: v("password"),
+            token: v("regtoken").trim(),
+          });
         if (kind === "reset") {
           if (v("password") !== v("password2")) throw new Error("The passwords do not match.");
           await api("POST", "/api/password/reset", { token: token, password: v("password") });
@@ -2201,7 +3322,9 @@
   async function signOut() {
     try {
       await api("POST", "/api/logout");
-    } catch (e) {}
+    } catch (e) {
+      // Signing out still clears this page when the server cannot be reached.
+    }
     showLogin("Signed out.");
   }
 
@@ -2227,8 +3350,17 @@
   }
 
   function panel(title, meta, ...body) {
-    const flush = body.length === 1 && body[0] && body[0].classList && (body[0].classList.contains("table-wrap") || body[0].classList.contains("empty"));
-    return h("section", { class: "panel" }, h("header", null, h("h2", null, title), meta || null), h("div", { class: "pb" + (flush ? " flush" : "") }, body));
+    const flush =
+      body.length === 1 &&
+      body[0] &&
+      body[0].classList &&
+      (body[0].classList.contains("table-wrap") || body[0].classList.contains("empty"));
+    return h(
+      "section",
+      { class: "panel" },
+      h("header", null, h("h2", null, title), meta || null),
+      h("div", { class: "pb" + (flush ? " flush" : "") }, body),
+    );
   }
 
   function pill(state, text) {
@@ -2251,18 +3383,32 @@
   }
 
   function level(pct) {
-    return pct >= 90 ? "bad" : pct >= 75 ? "warn" : "";
+    if (pct >= METER_BAD_PERCENT) return "bad";
+    return pct >= METER_WARN_PERCENT ? "warn" : "";
   }
 
   function meter(label, used, total, detail) {
     const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
     const lv = level(pct);
+    const levelLabel = lv === "bad" ? "  Critical" : "  High";
     return h(
       "div",
-      { class: "meter " + lv, role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": pct.toFixed(0) },
-      h("div", { class: "row" }, h("span", null, label, lv ? h("span", { class: "state" }, lv === "bad" ? "  Critical" : "  High") : null), h("span", null, fmtPct(pct))),
+      {
+        class: "meter " + lv,
+        role: "meter",
+        "aria-label": label,
+        "aria-valuemin": "0",
+        "aria-valuemax": "100",
+        "aria-valuenow": pct.toFixed(0),
+      },
+      h(
+        "div",
+        { class: "row" },
+        h("span", null, label, lv ? h("span", { class: "state" }, levelLabel) : null),
+        h("span", null, fmtPct(pct)),
+      ),
       h("div", { class: "track" }, h("div", { class: "fill", style: "width:" + pct.toFixed(1) + "%" })),
-      h("div", { class: "row small" }, h("span", { class: "muted" }, detail || ""), h("span", null, ""))
+      h("div", { class: "row small" }, h("span", { class: "muted" }, detail || ""), h("span", null, "")),
     );
   }
 
@@ -2277,80 +3423,102 @@
     const tip = h("div", { class: "tip" });
     let lastW = 0;
     const build = () => {
-    const W = Math.max(240, Math.round(wrap.clientWidth || 600)), H = 170, L = 44, R = 70, T = 8, B = 22;
-    if (W === lastW) return;
-    lastW = W;
-    const svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img", "aria-label": opts.label });
-    const vals = points.map((p) => p.v);
-    let max = opts.max || Math.max(1, ...vals) * 1.15;
-    const step = opts.bytes ? byteStep(max / 4) : niceStep(max / 4);
-    max = Math.max(step * 4, opts.max || 0);
-    const x = (i) => L + (points.length > 1 ? (i / (points.length - 1)) * (W - L - R) : 0);
-    const y = (v) => T + (1 - v / max) * (H - T - B);
-    for (let k = 0; k <= 4; k++) {
-      const v = (max / 4) * k;
-      svg.append(el("line", { class: "gl", x1: L, x2: W - R, y1: y(v), y2: y(v) }));
-      const t = el("text", { class: "tick", x: L - 8, y: y(v) + 4, "text-anchor": "end" });
-      t.textContent = opts.fmtAxis(v);
-      svg.append(t);
-    }
-    if (points.length > 1) {
-      const secs = Math.round((points[points.length - 1].t - points[0].t) / 1000);
-      const t0 = el("text", { class: "tick", x: L, y: H - 4 });
-      t0.textContent = TR(secs < 120 ? secs + " s ago" : Math.round(secs / 60) + " min ago");
-      const t1 = el("text", { class: "tick", x: W - R, y: H - 4, "text-anchor": "end" });
-      t1.textContent = TR("now");
-      svg.append(t0, t1);
-      const d = points.map((p, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(p.v).toFixed(1)).join(" ");
-      svg.append(el("path", { class: "area", d: d + " L" + x(points.length - 1).toFixed(1) + " " + y(0) + " L" + x(0) + " " + y(0) + " Z" }));
-      svg.append(el("path", { class: "line", d: d }));
-      const last = points[points.length - 1];
-      const lab = el("text", { class: "tick", x: x(points.length - 1) + 10, y: y(last.v) + 4, style: "fill:var(--text);font-weight:600" });
-      lab.textContent = opts.fmt(last.v);
-      svg.append(lab);
-    }
-    const xh = el("line", { class: "xh", y1: T, y2: H - B, style: "display:none" });
-    const dot = el("rect", { class: "end", width: 8, height: 8, style: "display:none" });
-    svg.append(xh, dot);
-    const hit = el("rect", { class: "hit", x: L, y: T, width: W - L - R, height: H - T - B, tabindex: "0" });
-    svg.append(hit);
-    const show = (i) => {
-      if (i < 0 || i >= points.length) return;
-      const p = points[i];
-      const px = x(i), py = y(p.v);
-      xh.setAttribute("x1", px);
-      xh.setAttribute("x2", px);
-      xh.style.display = "";
-      dot.setAttribute("x", px - 4);
-      dot.setAttribute("y", py - 4);
-      dot.style.display = "";
-      clear(tip).append(h("b", null, opts.fmt(p.v)), h("span", null, fmtTime(p.t).slice(11)));
-      tip.style.left = px.toFixed(0) + "px";
-      tip.style.top = (py - 12).toFixed(0) + "px";
-      tip.style.display = "block";
-    };
-    const hide = () => {
-      xh.style.display = dot.style.display = "none";
-      tip.style.display = "none";
-    };
-    let cur = points.length - 1;
-    hit.addEventListener("pointermove", (ev) => {
-      const r = svg.getBoundingClientRect();
-      const vx = ev.clientX - r.left;
-      cur = Math.round(((vx - L) / (W - L - R)) * (points.length - 1));
-      show(Math.max(0, Math.min(points.length - 1, cur)));
-    });
-    hit.addEventListener("pointerleave", hide);
-    hit.addEventListener("focus", () => show((cur = points.length - 1)));
-    hit.addEventListener("blur", hide);
-    hit.addEventListener("keydown", (ev) => {
-      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
-        ev.preventDefault();
-        cur = Math.max(0, Math.min(points.length - 1, cur + (ev.key === "ArrowLeft" ? -1 : 1)));
-        show(cur);
+      const W = Math.max(CHART_WIDTH_PX.min, Math.round(wrap.clientWidth || CHART_WIDTH_PX.fallback)),
+        H = 170,
+        L = 44,
+        R = 70,
+        T = 8,
+        B = 22;
+      if (W === lastW) return;
+      lastW = W;
+      const svg = el("svg", {
+        viewBox: "0 0 " + W + " " + H,
+        width: W,
+        height: H,
+        role: "img",
+        "aria-label": opts.label,
+      });
+      const vals = points.map((p) => p.v);
+      let max = opts.max || Math.max(1, ...vals) * CHART_HEADROOM;
+      const step = opts.bytes ? byteStep(max / 4) : niceStep(max / 4);
+      max = Math.max(step * 4, opts.max || 0);
+      const x = (i) => L + (points.length > 1 ? (i / (points.length - 1)) * (W - L - R) : 0);
+      const y = (v) => T + (1 - v / max) * (H - T - B);
+      for (let k = 0; k <= 4; k++) {
+        const v = (max / 4) * k;
+        svg.append(el("line", { class: "gl", x1: L, x2: W - R, y1: y(v), y2: y(v) }));
+        const t = el("text", { class: "tick", x: L - 8, y: y(v) + 4, "text-anchor": "end" });
+        t.textContent = opts.fmtAxis(v);
+        svg.append(t);
       }
-    });
-    clear(wrap).append(svg, tip);
+      if (points.length > 1) {
+        const secs = Math.round((points[points.length - 1].t - points[0].t) / 1000);
+        const t0 = el("text", { class: "tick", x: L, y: H - 4 });
+        t0.textContent = TR(secs < SHOW_SECONDS_UNTIL ? secs + " s ago" : Math.round(secs / 60) + " min ago");
+        const t1 = el("text", { class: "tick", x: W - R, y: H - 4, "text-anchor": "end" });
+        t1.textContent = TR("now");
+        svg.append(t0, t1);
+        const d = points.map((p, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(p.v).toFixed(1)).join(" ");
+        svg.append(
+          el("path", {
+            class: "area",
+            d: d + " L" + x(points.length - 1).toFixed(1) + " " + y(0) + " L" + x(0) + " " + y(0) + " Z",
+          }),
+        );
+        svg.append(el("path", { class: "line", d: d }));
+        const last = points[points.length - 1];
+        const lab = el("text", {
+          class: "tick",
+          x: x(points.length - 1) + 10,
+          y: y(last.v) + 4,
+          style: "fill:var(--text);font-weight:600",
+        });
+        lab.textContent = opts.fmt(last.v);
+        svg.append(lab);
+      }
+      const xh = el("line", { class: "xh", y1: T, y2: H - B, style: "display:none" });
+      const dot = el("rect", { class: "end", width: 8, height: 8, style: "display:none" });
+      svg.append(xh, dot);
+      const hit = el("rect", { class: "hit", x: L, y: T, width: W - L - R, height: H - T - B, tabindex: "0" });
+      svg.append(hit);
+      const show = (i) => {
+        if (i < 0 || i >= points.length) return;
+        const p = points[i];
+        const px = x(i),
+          py = y(p.v);
+        xh.setAttribute("x1", px);
+        xh.setAttribute("x2", px);
+        xh.style.display = "";
+        dot.setAttribute("x", px - 4);
+        dot.setAttribute("y", py - 4);
+        dot.style.display = "";
+        clear(tip).append(h("b", null, opts.fmt(p.v)), h("span", null, fmtTime(p.t).slice(TIME_OF_DAY_INDEX)));
+        tip.style.left = px.toFixed(0) + "px";
+        tip.style.top = (py - TIP_OFFSET_PX).toFixed(0) + "px";
+        tip.style.display = "block";
+      };
+      const hide = () => {
+        xh.style.display = dot.style.display = "none";
+        tip.style.display = "none";
+      };
+      let cur = points.length - 1;
+      hit.addEventListener("pointermove", (ev) => {
+        const r = svg.getBoundingClientRect();
+        const vx = ev.clientX - r.left;
+        cur = Math.round(((vx - L) / (W - L - R)) * (points.length - 1));
+        show(Math.max(0, Math.min(points.length - 1, cur)));
+      });
+      hit.addEventListener("pointerleave", hide);
+      hit.addEventListener("focus", () => show((cur = points.length - 1)));
+      hit.addEventListener("blur", hide);
+      hit.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+          ev.preventDefault();
+          cur = Math.max(0, Math.min(points.length - 1, cur + (ev.key === "ArrowLeft" ? -1 : 1)));
+          show(cur);
+        }
+      });
+      clear(wrap).append(svg, tip);
     };
     requestAnimationFrame(build);
     if (window.ResizeObserver) {
@@ -2370,17 +3538,44 @@
     if (!(raw > 0)) return 1;
     const p = Math.pow(10, Math.floor(Math.log10(raw)));
     const n = raw / p;
-    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
+    const step = [1, 2, 2.5, 5].find((s) => n <= s) || 10;
+    return step * p;
   }
 
   function perfMeters(pf) {
-    const sys = pf.system || {}, cur = pf.current || {};
+    const sys = pf.system || {},
+      cur = pf.current || {};
     const out = [];
-    if (pf.process && pf.process.cpuMeasured) out.push(meter("GolangTAKServer CPU", cur.cpu || 0, 100, "of " + sys.cpus + " CPU cores"));
+    if (pf.process && pf.process.cpuMeasured)
+      out.push(meter("GolangTAKServer CPU", cur.cpu || 0, 100, "of " + sys.cpus + " CPU cores"));
     if (sys.cpuMeasured) out.push(meter("System CPU", cur.systemCpu || 0, 100, "all processes"));
-    if (sys.memoryTotal && sys.memoryAvailable !== undefined) out.push(meter("System memory", sys.memoryTotal - sys.memoryAvailable, sys.memoryTotal, fmtBytes(sys.memoryTotal - sys.memoryAvailable) + " of " + fmtBytes(sys.memoryTotal)));
-    else if (sys.memoryTotal) out.push(meter("GolangTAKServer memory", pf.process.memory, sys.memoryTotal, fmtBytes(pf.process.memory) + " of " + fmtBytes(sys.memoryTotal)));
-    if (sys.disk) out.push(meter("Disk", sys.disk.total - sys.disk.free, sys.disk.total, fmtBytes(sys.disk.free) + " free of " + fmtBytes(sys.disk.total)));
+    if (sys.memoryTotal && sys.memoryAvailable !== undefined)
+      out.push(
+        meter(
+          "System memory",
+          sys.memoryTotal - sys.memoryAvailable,
+          sys.memoryTotal,
+          fmtBytes(sys.memoryTotal - sys.memoryAvailable) + " of " + fmtBytes(sys.memoryTotal),
+        ),
+      );
+    else if (sys.memoryTotal)
+      out.push(
+        meter(
+          "GolangTAKServer memory",
+          pf.process.memory,
+          sys.memoryTotal,
+          fmtBytes(pf.process.memory) + " of " + fmtBytes(sys.memoryTotal),
+        ),
+      );
+    if (sys.disk)
+      out.push(
+        meter(
+          "Disk",
+          sys.disk.total - sys.disk.free,
+          sys.disk.total,
+          fmtBytes(sys.disk.free) + " free of " + fmtBytes(sys.disk.total),
+        ),
+      );
     return out;
   }
 
@@ -2392,13 +3587,29 @@
       S.me.admin ? api("GET", "/api/performance").catch(() => null) : null,
     ]);
     const online = clients.filter(isDevice);
-    pageHead(main, "Overview", st.name + " is running. Up " + fmtDuration(st.uptimeSeconds) + ", version " + st.version + ".", btn("Open map", go("#/map"), "", "map"), btn("Connect a device", go("#/connect"), "primary", "connect"));
+    pageHead(
+      main,
+      "Overview",
+      st.name + " is running. Up " + fmtDuration(st.uptimeSeconds) + ", version " + st.version + ".",
+      btn("Open map", go("#/map"), "", "map"),
+      btn("Connect a device", go("#/connect"), "primary", "connect"),
+    );
 
     if (S.me.admin) {
       const loopback = !st.address || /^(127\.|localhost$|::1$)/.test(st.address);
       const steps = [
-        { done: !S.me.initialPassword, what: "Change the generated administrator password", hash: "#/account", action: "Change password" },
-        { done: !loopback, what: "Set the address devices use to reach this server (now " + (st.address || "not set") + ")", hash: "#/settings/general", action: "Set address" },
+        {
+          done: !S.me.initialPassword,
+          what: "Change the generated administrator password",
+          hash: "#/account",
+          action: "Change password",
+        },
+        {
+          done: !loopback,
+          what: "Set the address devices use to reach this server (now " + (st.address || "not set") + ")",
+          hash: "#/settings/general",
+          action: "Set address",
+        },
         { done: st.users > 1, what: "Add a user for each person or team", hash: "#/users", action: "Add users" },
         { done: st.devices > 0, what: "Connect the first device", hash: "#/connect", action: "Connect a device" },
       ];
@@ -2408,18 +3619,43 @@
           h(
             "div",
             { class: "checklist" },
-            h("div", { class: "head" }, h("b", null, "Finish setting up"), h("span", { class: "meter" }, h("span", { class: "bar" }, h("span", { style: "width:" + (done / steps.length) * 100 + "%" })), done + " of " + steps.length + " done")),
+            h(
+              "div",
+              { class: "head" },
+              h("b", null, "Finish setting up"),
+              h(
+                "span",
+                { class: "meter" },
+                h("span", { class: "bar" }, h("span", { style: "width:" + (done / steps.length) * 100 + "%" })),
+                done + " of " + steps.length + " done",
+              ),
+            ),
             h(
               "ol",
               null,
-              steps.map((s) => h("li", { class: s.done ? "done" : "" }, h("span", { class: "box", "aria-hidden": "true" }, s.done ? icon("check", 13) : null), h("span", { class: "what" }, s.what, h("span", { class: "sr" }, s.done ? " (done)" : " (to do)")), s.done ? null : h("a", { class: "button small", href: s.hash }, s.action)))
-            )
-          )
+              steps.map((s) =>
+                h(
+                  "li",
+                  { class: s.done ? "done" : "" },
+                  h("span", { class: "box", "aria-hidden": "true" }, s.done ? icon("check", 13) : null),
+                  h("span", { class: "what" }, s.what, h("span", { class: "sr" }, s.done ? " (done)" : " (to do)")),
+                  s.done ? null : h("a", { class: "button small", href: s.hash }, s.action),
+                ),
+              ),
+            ),
+          ),
         );
       }
     }
 
-    const stat = (n, label, hash, ic, sub, bad) => h(hash ? "a" : "div", { class: "stat" + (bad ? " bad" : ""), href: hash || undefined }, h("div", { class: "sh" }, h("span", null, label), icon(ic, 16)), h("div", { class: "n" }, n), sub ? h("div", { class: "sub" }, sub) : null);
+    const stat = (n, label, hash, ic, sub, bad) =>
+      h(
+        hash ? "a" : "div",
+        { class: "stat" + (bad ? " bad" : ""), href: hash || undefined },
+        h("div", { class: "sh" }, h("span", null, label), icon(ic, 16)),
+        h("div", { class: "n" }, n),
+        sub ? h("div", { class: "sub" }, sub) : null,
+      );
     const cur = pf && pf.current;
     main.append(
       h(
@@ -2428,9 +3664,19 @@
         stat(online.length, "Online now", "#/clients", "online", st.devices + " devices seen in total"),
         stat(em.length, "Emergencies", "#/map", "alert", em.length ? "Active now" : "None active", em.length > 0),
         stat(st.missions, "Missions", "#/missions", "missions", st.files + " shared files"),
-        cur ? stat(fmtPct(cur.cpu), "Server CPU", "#/performance", "cpu", fmtRate(cur.messages, "msg")) : stat(st.users, "Users", S.me.admin ? "#/users" : null, "users"),
-        cur ? stat(fmtBytes(cur.memory), "Server memory", "#/performance", "memory", pf.system.memoryTotal ? "of " + fmtBytes(pf.system.memoryTotal) + " installed" : "in use") : null
-      )
+        cur
+          ? stat(fmtPct(cur.cpu), "Server CPU", "#/performance", "cpu", fmtRate(cur.messages, "msg"))
+          : stat(st.users, "Users", S.me.admin ? "#/users" : null, "users"),
+        cur
+          ? stat(
+              fmtBytes(cur.memory),
+              "Server memory",
+              "#/performance",
+              "memory",
+              pf.system.memoryTotal ? "of " + fmtBytes(pf.system.memoryTotal) + " installed" : "in use",
+            )
+          : null,
+      ),
     );
 
     online.sort((a, b) => new Date(b.lastSeen) - new Date(a.lastSeen));
@@ -2445,14 +3691,23 @@
           table(
             [
               { title: "Callsign", cls: "nowrap", render: (r) => h("b", null, name(r)) },
-              { title: "Software", render: (r) => (r.info ? [r.info.platform, r.info.version].filter(Boolean).join(" ") : "") || r.kind },
+              {
+                title: "Software",
+                render: (r) => (r.info ? [r.info.platform, r.info.version].filter(Boolean).join(" ") : "") || r.kind,
+              },
               { title: "Battery", cls: "num", render: (r) => (r.info && r.info.battery ? r.info.battery + "%" : "-") },
               { title: "Last seen", cls: "nowrap", render: (r) => fmtAgo(r.lastSeen) },
             ],
             online.slice(0, 8),
-            h("span", null, "No devices are connected. ", h("a", { href: "#/connect" }, "Connect a device"), " to get started."),
-            () => (location.hash = "#/clients")
-          )
+            h(
+              "span",
+              null,
+              "No devices are connected. ",
+              h("a", { href: "#/connect" }, "Connect a device"),
+              " to get started.",
+            ),
+            () => (location.hash = "#/clients"),
+          ),
         ),
         panel(
           "Active emergencies",
@@ -2466,25 +3721,65 @@
             ],
             em,
             "No active emergencies.",
-            () => (location.hash = "#/map")
-          )
-        )
-      )
+            () => (location.hash = "#/map"),
+          ),
+        ),
+      ),
     );
 
     const links = [];
-    for (const p of st.peers || []) links.push({ name: p.name, kind: "Server link", state: p.state, detail: p.error || p.url, hash: "#/links" });
-    if (st.federation && st.federation.enabled) links.push({ name: "Federation", kind: "TAK Server federation", state: "listening", detail: [(st.ports || {}).federation ? "v1 port " + st.ports.federation : "", (st.ports || {}).federationV2 ? "v2 port " + st.ports.federationV2 : ""].filter(Boolean).join(", "), hash: "#/links" });
+    for (const p of st.peers || [])
+      links.push({ name: p.name, kind: "Server link", state: p.state, detail: p.error || p.url, hash: "#/links" });
+    if (st.federation && st.federation.enabled)
+      links.push({
+        name: "Federation",
+        kind: "TAK Server federation",
+        state: "listening",
+        detail: [
+          (st.ports || {}).federation ? "v1 port " + st.ports.federation : "",
+          (st.ports || {}).federationV2 ? "v2 port " + st.ports.federationV2 : "",
+        ]
+          .filter(Boolean)
+          .join(", "),
+        hash: "#/links",
+      });
     const mesh = st.meshtastic || {};
     if (mesh.enabled) {
       const problem = mesh.brokerError || mesh.upstreamError;
-      links.push({ name: "Meshtastic", kind: "LoRa mesh", state: problem ? "problem" : "running", detail: problem || (mesh.nodes || []).length + " nodes heard, " + mesh.packetsIn + " packets in, " + mesh.packetsOut + " out", hash: "#/settings/meshtastic" });
+      links.push({
+        name: "Meshtastic",
+        kind: "LoRa mesh",
+        state: problem ? "problem" : "running",
+        detail:
+          problem ||
+          (mesh.nodes || []).length + " nodes heard, " + mesh.packetsIn + " packets in, " + mesh.packetsOut + " out",
+        hash: "#/settings/meshtastic",
+      });
     }
-    for (const f of (st.feeds || []).filter((x) => x.enabled)) links.push({ name: f.name === "adsb" ? "ADS-B aircraft" : "AIS ships", kind: "Data feed", state: f.error ? "problem" : "running", detail: f.error || f.items + " items, updated " + fmtAgo(f.lastOk), hash: "#/settings/feeds" });
+    for (const f of (st.feeds || []).filter((x) => x.enabled))
+      links.push({
+        name: f.name === "adsb" ? "ADS-B aircraft" : "AIS ships",
+        kind: "Data feed",
+        state: f.error ? "problem" : "running",
+        detail: f.error || f.items + " items, updated " + fmtAgo(f.lastOk),
+        hash: "#/settings/feeds",
+      });
 
     const right = pf
-      ? panel("Server load", h("a", { class: "meta", href: "#/performance" }, "Details"), h("div", { class: "meters" }, perfMeters(pf)))
-      : panel("Server", null, kv([["Host", st.hostname], ["System", st.os + "/" + st.arch], ["Started", fmtTime(st.started)]]));
+      ? panel(
+          "Server load",
+          h("a", { class: "meta", href: "#/performance" }, "Details"),
+          h("div", { class: "meters" }, perfMeters(pf)),
+        )
+      : panel(
+          "Server",
+          null,
+          kv([
+            ["Host", st.hostname],
+            ["System", st.os + "/" + st.arch],
+            ["Started", fmtTime(st.started)],
+          ]),
+        );
     main.append(
       h(
         "div",
@@ -2500,12 +3795,24 @@
               { title: "Detail", render: (r) => h("span", { class: "small muted" }, r.detail || "-") },
             ],
             links,
-            S.me.admin ? h("span", null, "Nothing linked yet. Connect other servers under ", h("a", { href: "#/links" }, "Server links"), ", or turn on ", h("a", { href: "#/settings/meshtastic" }, "Meshtastic"), " and ", h("a", { href: "#/settings/feeds" }, "data feeds"), ".") : "No links to other servers.",
-            S.me.admin ? (r) => (location.hash = r.hash) : null
-          )
+            S.me.admin
+              ? h(
+                  "span",
+                  null,
+                  "Nothing linked yet. Connect other servers under ",
+                  h("a", { href: "#/links" }, "Server links"),
+                  ", or turn on ",
+                  h("a", { href: "#/settings/meshtastic" }, "Meshtastic"),
+                  " and ",
+                  h("a", { href: "#/settings/feeds" }, "data feeds"),
+                  ".",
+                )
+              : "No links to other servers.",
+            S.me.admin ? (r) => (location.hash = r.hash) : null,
+          ),
         ),
-        right
-      )
+        right,
+      ),
     );
 
     const p = st.ports || {};
@@ -2523,10 +3830,23 @@
       ["Federation v2", st.federation && st.federation.enabled ? p.federationV2 : 0, "TAK Server federation (gRPC)"],
       ["Meshtastic MQTT", mesh.enabled ? mesh.brokerPort : 0, "Meshtastic gateway nodes"],
     ].filter((r) => r[1] > 0);
-    const kinds = Object.entries(st.clientsByKind || {}).map(([k, v]) => k + " " + v).join(", ");
-    const more = (title, ...body) => h("details", { class: "more" }, h("summary", null, title), h("div", { class: "inner" }, body));
+    const kinds = Object.entries(st.clientsByKind || {})
+      .map(([k, v]) => k + " " + v)
+      .join(", ");
+    const more = (title, ...body) =>
+      h("details", { class: "more" }, h("summary", null, title), h("div", { class: "inner" }, body));
     main.append(
-      more("Ports", table([{ title: "Service", render: (r) => r[0] }, { title: "Port", render: (r) => h("span", { class: "mono" }, r[1]) }, { title: "Used by", render: (r) => r[2] }], portRows)),
+      more(
+        "Ports",
+        table(
+          [
+            { title: "Service", render: (r) => r[0] },
+            { title: "Port", render: (r) => h("span", { class: "mono" }, r[1]) },
+            { title: "Used by", render: (r) => r[2] },
+          ],
+          portRows,
+        ),
+      ),
       more(
         "Server details",
         kv([
@@ -2540,7 +3860,7 @@
           ["Data directory", h("span", { class: "mono" }, st.dataDir)],
           ["Stored files", fmtBytes(st.filesBytes) + " in " + st.files + " files"],
           ["History", fmtBytes(st.historyBytes) + " over " + st.historyDays + " days"],
-        ])
+        ]),
       ),
       more(
         "Certificates",
@@ -2549,37 +3869,124 @@
           ["Fingerprint (SHA-256)", h("span", { class: "mono break" }, st.caFingerprint)],
           ["Authority valid until", fmtDate(st.caExpires)],
           ["Server certificate valid until", fmtDate(st.serverCertExpires)],
-        ])
+        ]),
       ),
       mesh.enabled
         ? more(
             "Meshtastic nodes",
-            table([{ title: "Node", render: (r) => r.callsign || r.name || r.id }, { title: "ID", render: (r) => h("span", { class: "mono small" }, r.id) }, { title: "Position", render: (r) => h("span", { class: "mono small" }, fmtCoord(r.lat, r.lon)) }, { title: "Battery", render: (r) => (r.battery ? r.battery + "%" : "-") }, { title: "Last heard", render: (r) => fmtAgo(r.lastSeen) }], mesh.nodes || [], "No mesh nodes heard yet.")
+            table(
+              [
+                { title: "Node", render: (r) => r.callsign || r.name || r.id },
+                { title: "ID", render: (r) => h("span", { class: "mono small" }, r.id) },
+                { title: "Position", render: (r) => h("span", { class: "mono small" }, fmtCoord(r.lat, r.lon)) },
+                { title: "Battery", render: (r) => (r.battery ? r.battery + "%" : "-") },
+                { title: "Last heard", render: (r) => fmtAgo(r.lastSeen) },
+              ],
+              mesh.nodes || [],
+              "No mesh nodes heard yet.",
+            ),
           )
-        : null
+        : null,
     );
   }
 
   async function pagePerformance(main) {
-    pageHead(main, "Performance", "How hard this server is working. Sampled every few seconds, with the last ten minutes kept in memory.");
+    pageHead(
+      main,
+      "Performance",
+      "How hard this server is working. Sampled every few seconds, with the last ten minutes kept in memory.",
+    );
     const body = h("div");
     main.append(body);
     const draw = (pf) => {
-      const sys = pf.system || {}, pr = pf.process || {}, rt = pf.runtime || {}, tr = pf.traffic || {};
+      const sys = pf.system || {},
+        pr = pf.process || {},
+        rt = pf.runtime || {},
+        tr = pf.traffic || {};
       const hist = pf.history || [];
       const series = (key) => hist.map((s) => ({ t: s.t, v: Number(s[key]) || 0 }));
       const cur = pf.current || {};
-      const chartPanel = (title, key, value, sub, opts) => panel(title, h("span", { class: "meta" }, sub), h("div", { class: "cbox" }, h("div", { class: "now" }, h("b", null, value), h("span", null, opts.caption || "")), hist.length > 1 ? lineChart(series(key), opts) : h("div", { class: "empty" }, "Collecting samples. The chart appears in a few seconds.")));
+      const chartPanel = (title, key, value, sub, opts) =>
+        panel(
+          title,
+          h("span", { class: "meta" }, sub),
+          h(
+            "div",
+            { class: "cbox" },
+            h("div", { class: "now" }, h("b", null, value), h("span", null, opts.caption || "")),
+            hist.length > 1
+              ? lineChart(series(key), opts)
+              : h("div", { class: "empty" }, "Collecting samples. The chart appears in a few seconds."),
+          ),
+        );
       const pctOpts = (label) => ({ label: label, max: 100, fmt: fmtPct, fmtAxis: (v) => v.toFixed(0) + "%" });
       const charts = [];
-      if (pr.cpuMeasured) charts.push(chartPanel("GolangTAKServer CPU", "cpu", fmtPct(cur.cpu), "share of all " + sys.cpus + " cores", Object.assign(pctOpts("GolangTAKServer CPU use over time"), { caption: "now" })));
-      if (sys.cpuMeasured) charts.push(chartPanel("System CPU", "systemCpu", fmtPct(cur.systemCpu), "every process on the machine", Object.assign(pctOpts("System CPU use over time"), { caption: "now" })));
-      charts.push(chartPanel("GolangTAKServer memory", "memory", fmtBytes(cur.memory || pr.memory), pr.memoryIsRss ? "resident in RAM" : "reserved by the Go runtime", { label: "GolangTAKServer memory over time", bytes: true, fmt: fmtBytes, fmtAxis: (v) => fmtBytes(v).replace(".0 ", " "), caption: "now" }));
-      charts.push(chartPanel("Messages", "messages", fmtRate(cur.messages, "msg"), "CoT events received", { label: "Messages per second over time", fmt: (v) => fmtRate(v, "msg"), fmtAxis: (v) => String(Math.round(v)), caption: "per second now" }));
-      charts.push(chartPanel("Data sent", "bytesOut", fmtRate(cur.bytesOut, "B"), "to devices and links", { label: "Bytes sent per second over time", bytes: true, fmt: (v) => fmtRate(v, "B"), fmtAxis: (v) => fmtBytes(v).replace(".0 ", " "), caption: "now" }));
-      charts.push(chartPanel("Connections", "clients", String(cur.clients || 0), "devices, links and listeners", { label: "Connections over time", fmt: (v) => String(Math.round(v)), fmtAxis: (v) => String(Math.round(v)), caption: "open now" }));
+      if (pr.cpuMeasured)
+        charts.push(
+          chartPanel(
+            "GolangTAKServer CPU",
+            "cpu",
+            fmtPct(cur.cpu),
+            "share of all " + sys.cpus + " cores",
+            Object.assign(pctOpts("GolangTAKServer CPU use over time"), { caption: "now" }),
+          ),
+        );
+      if (sys.cpuMeasured)
+        charts.push(
+          chartPanel(
+            "System CPU",
+            "systemCpu",
+            fmtPct(cur.systemCpu),
+            "every process on the machine",
+            Object.assign(pctOpts("System CPU use over time"), { caption: "now" }),
+          ),
+        );
+      charts.push(
+        chartPanel(
+          "GolangTAKServer memory",
+          "memory",
+          fmtBytes(cur.memory || pr.memory),
+          pr.memoryIsRss ? "resident in RAM" : "reserved by the Go runtime",
+          {
+            label: "GolangTAKServer memory over time",
+            bytes: true,
+            fmt: fmtBytes,
+            fmtAxis: (v) => fmtBytes(v).replace(".0 ", " "),
+            caption: "now",
+          },
+        ),
+      );
+      charts.push(
+        chartPanel("Messages", "messages", fmtRate(cur.messages, "msg"), "CoT events received", {
+          label: "Messages per second over time",
+          fmt: (v) => fmtRate(v, "msg"),
+          fmtAxis: (v) => String(Math.round(v)),
+          caption: "per second now",
+        }),
+      );
+      charts.push(
+        chartPanel("Data sent", "bytesOut", fmtRate(cur.bytesOut, "B"), "to devices and links", {
+          label: "Bytes sent per second over time",
+          bytes: true,
+          fmt: (v) => fmtRate(v, "B"),
+          fmtAxis: (v) => fmtBytes(v).replace(".0 ", " "),
+          caption: "now",
+        }),
+      );
+      charts.push(
+        chartPanel("Connections", "clients", String(cur.clients || 0), "devices, links and listeners", {
+          label: "Connections over time",
+          fmt: (v) => String(Math.round(v)),
+          fmtAxis: (v) => String(Math.round(v)),
+          caption: "open now",
+        }),
+      );
       clear(body).append(
-        panel("Capacity", h("span", { class: "meta" }, sys.hostname + ", " + sys.os + "/" + sys.arch), h("div", { class: "meters" }, perfMeters(pf))),
+        panel(
+          "Capacity",
+          h("span", { class: "meta" }, sys.hostname + ", " + sys.os + "/" + sys.arch),
+          h("div", { class: "meters" }, perfMeters(pf)),
+        ),
         h("div", { class: "perf" }, charts),
         h(
           "div",
@@ -2592,10 +3999,23 @@
               ["System", sys.os + " on " + sys.arch],
               ["CPU cores", String(sys.cpus)],
               ["Installed memory", sys.memoryTotal ? fmtBytes(sys.memoryTotal) : "not reported on this system"],
-              ["Available memory", sys.memoryAvailable !== undefined ? fmtBytes(sys.memoryAvailable) : "not reported on this system"],
-              ["Load average", sys.load ? sys.load.map((v) => v.toFixed(2)).join("  ") + "  (1, 5, 15 min)" : "not reported on this system"],
-              ["Data disk", sys.disk ? fmtBytes(sys.disk.free) + " free of " + fmtBytes(sys.disk.total) : "not reported on this system"],
-            ])
+              [
+                "Available memory",
+                sys.memoryAvailable !== undefined ? fmtBytes(sys.memoryAvailable) : "not reported on this system",
+              ],
+              [
+                "Load average",
+                sys.load
+                  ? sys.load.map((v) => v.toFixed(2)).join("  ") + "  (1, 5, 15 min)"
+                  : "not reported on this system",
+              ],
+              [
+                "Data disk",
+                sys.disk
+                  ? fmtBytes(sys.disk.free) + " free of " + fmtBytes(sys.disk.total)
+                  : "not reported on this system",
+              ],
+            ]),
           ),
           panel(
             "GolangTAKServer process",
@@ -2610,9 +4030,9 @@
               ["Events received", String(tr.events)],
               ["Deliveries", String(tr.delivered) + ", " + fmtBytes(tr.bytesOut) + " sent"],
               ["Go version", rt.go],
-            ])
-          )
-        )
+            ]),
+          ),
+        ),
       );
     };
     const load = async () => draw(await api("GET", "/api/performance"));
@@ -2620,7 +4040,7 @@
     const timer = setInterval(() => {
       if (document.querySelector(".chart .tip[style*='block']")) return;
       load().catch(() => {});
-    }, 4000);
+    }, PERFORMANCE_REFRESH_MS);
     return () => clearInterval(timer);
   }
 
@@ -2630,53 +4050,135 @@
     if (S.me.admin) {
       try {
         users = (await api("GET", "/api/users")).filter((u) => !u.disabled);
-      } catch (e) {}
+      } catch (e) {
+        console.warn("could not load the user list, so only your own account is offered", e);
+      }
     }
     const hosts = Array.from(new Set([info.host].concat(info.hosts || []))).filter(Boolean);
-    pageHead(main, "Connect a device", "Pick the address and account, then scan a QR code on the device, copy a connection package to it, or enter the settings by hand.");
+    pageHead(
+      main,
+      "Connect a device",
+      "Pick the address and account, then scan a QR code on the device, copy a connection package to it, or enter the settings by hand.",
+    );
     const hostSel = select("host", hosts, info.host);
-    const userSel = select("cuser", users.map((u) => u.name), users.some((u) => u.name === S.me.user) ? S.me.user : users[0] && users[0].name);
-    main.append(h("form", { class: "inline", onsubmit: (e) => e.preventDefault() }, h("label", { for: "host" }, "Server address"), hostSel, S.me.admin ? [h("label", { for: "cuser" }, "Account"), userSel] : null));
+    const userSel = select(
+      "cuser",
+      users.map((u) => u.name),
+      users.some((u) => u.name === S.me.user) ? S.me.user : users[0] && users[0].name,
+    );
+    main.append(
+      h(
+        "form",
+        { class: "inline", onsubmit: (e) => e.preventDefault() },
+        h("label", { for: "host" }, "Server address"),
+        hostSel,
+        S.me.admin ? [h("label", { for: "cuser" }, "Account"), userSel] : null,
+      ),
+    );
     if (S.me.admin && users.length === 0) main.append(h("p", { class: "muted" }, "Create a user first under Users."));
     const body = h("div");
     main.append(body);
     const draw = () => {
       const host = hostSel.value;
       const user = S.me.admin ? userSel.value : S.me.user;
-      const tls = info.ports.tls, tcp = info.ports.tcp || info.ports.tcpAlt;
+      const tls = info.ports.tls,
+        tcp = info.ports.tcp || info.ports.tcpAlt;
       const itak = (info.name || "GolangTAKServer").replace(/,/g, " ") + "," + host + "," + tls + ",SSL";
       clear(body);
-      const enrollBox = h("div", { class: "qr" }, h("h3", null, "ATAK and WinTAK enrollment"), h("p", { class: "muted small" }, "Creates a one-time code for " + user + ". In ATAK: Settings, Network, Servers, Add, Scan QR."));
+      const enrollBox = h(
+        "div",
+        { class: "qr" },
+        h("h3", null, "ATAK and WinTAK enrollment"),
+        h(
+          "p",
+          { class: "muted small" },
+          "Creates a one-time code for " + user + ". In ATAK: Settings, Network, Servers, Add, Scan QR.",
+        ),
+      );
       const enrollOut = h("div");
       const ipHost = /^[0-9.]+$|:/.test(host);
       if (!info.enrollTrusted || ipHost) {
-        enrollBox.append(h("div", { class: "notice" }, "ATAK checks the certificate on port " + info.ports.enroll + " before it enrolls, and this server's own certificate is not one it trusts, so the QR code ends with \"TAK server cannot be verified\". Use a connection package with a certificate (it carries the trust store), or give the server a DNS name: it then gets a Let's Encrypt certificate on its own, or uses the one a reverse proxy such as Caddy or certbot already has."));
+        enrollBox.append(
+          h(
+            "div",
+            { class: "notice" },
+            "ATAK checks the certificate on port " +
+              info.ports.enroll +
+              " before it enrolls, and this server's own certificate is not one it trusts, so the QR code ends with \"TAK server cannot be verified\". Use a connection package with a certificate (it carries the trust store), or give the server a DNS name: it then gets a Let's Encrypt certificate on its own, or uses the one a reverse proxy such as Caddy or certbot already has.",
+          ),
+        );
       }
       enrollBox.append(
         enrollOut,
-        btn("Create enrollment QR code", async () => {
-          try {
-            const r = await api("POST", "/api/connect/enroll", { user: user, host: host, hours: 24 });
-            clear(enrollOut).append(qrImg(r.atak), h("div", { class: "mono small break" }, r.atak), h("p", { class: "small" }, "One-time code ", h("b", { class: "mono" }, r.token), " valid until " + fmtTime(r.expires) + ". It also works as the password in iTAK."));
-          } catch (e) {
-            fail(e);
-          }
-        }, "primary", "connect")
+        btn(
+          "Create enrollment QR code",
+          async () => {
+            try {
+              const r = await api("POST", "/api/connect/enroll", { user: user, host: host, hours: 24 });
+              clear(enrollOut).append(
+                qrImg(r.atak),
+                h("div", { class: "mono small break" }, r.atak),
+                h(
+                  "p",
+                  { class: "small" },
+                  "One-time code ",
+                  h("b", { class: "mono" }, r.token),
+                  " valid until " + fmtTime(r.expires) + ". It also works as the password in iTAK.",
+                ),
+              );
+            } catch (e) {
+              fail(e);
+            }
+          },
+          "primary",
+          "connect",
+        ),
       );
-      const linkBox = h("div", { class: "qr" }, h("h3", null, "Download link QR code"), h("p", { class: "muted small" }, "A single-use link to a complete connection package with a certificate for " + user + ". Scan it with ATAK, or open it on the device."));
+      const linkBox = h(
+        "div",
+        { class: "qr" },
+        h("h3", null, "Download link QR code"),
+        h(
+          "p",
+          { class: "muted small" },
+          "A single-use link to a complete connection package with a certificate for " +
+            user +
+            ". Scan it with ATAK, or open it on the device.",
+        ),
+      );
       const linkOut = h("div");
       const plain = checkbox("plain", false, "Use HTTP for devices that do not trust this server yet");
       linkBox.append(
         linkOut,
         h("div", { class: "small" }, plain),
-        btn("Create download link", async () => {
-          try {
-            const r = await api("POST", "/api/package/link", { type: "cert", user: user, host: host, minutes: 30, plain: body.querySelector("#plain").checked });
-            clear(linkOut).append(qrImg(r.import), h("div", { class: "mono small break" }, r.url), h("p", { class: "small" }, "Valid once, until " + fmtTime(r.expires) + ". ", btn("Copy link", () => copy(r.url), "link")));
-          } catch (e) {
-            fail(e);
-          }
-        }, "primary", "connect")
+        btn(
+          "Create download link",
+          async () => {
+            try {
+              const r = await api("POST", "/api/package/link", {
+                type: "cert",
+                user: user,
+                host: host,
+                minutes: 30,
+                plain: body.querySelector("#plain").checked,
+              });
+              clear(linkOut).append(
+                qrImg(r.import),
+                h("div", { class: "mono small break" }, r.url),
+                h(
+                  "p",
+                  { class: "small" },
+                  "Valid once, until " + fmtTime(r.expires) + ". ",
+                  btn("Copy link", () => copy(r.url), "link"),
+                ),
+              );
+            } catch (e) {
+              fail(e);
+            }
+          },
+          "primary",
+          "connect",
+        ),
       );
       body.append(
         h("h2", null, "Scan a QR code"),
@@ -2684,21 +4186,36 @@
           "div",
           { class: "qr-grid" },
           enrollBox,
-          h("div", { class: "qr" }, h("h3", null, "iTAK quick connect"), h("p", { class: "muted small" }, "In iTAK: Settings, Network, Servers, Connect with QR. iTAK then asks for a user name and password."), qrImg(itak), h("div", { class: "mono small" }, itak)),
-          linkBox
-        )
+          h(
+            "div",
+            { class: "qr" },
+            h("h3", null, "iTAK quick connect"),
+            h(
+              "p",
+              { class: "muted small" },
+              "In iTAK: Settings, Network, Servers, Connect with QR. iTAK then asks for a user name and password.",
+            ),
+            qrImg(itak),
+            h("div", { class: "mono small" }, itak),
+          ),
+          linkBox,
+        ),
       );
       const pkg = (type) => "/api/package?type=" + type + "&user=" + enc(user) + "&host=" + enc(host);
       body.append(
         h("h2", null, "Or copy a connection package"),
-        h("p", null, "Copy a package to the device and import it (ATAK: Import, Local SD; iTAK: Settings, Network, Servers, Upload server package; WinTAK: Import)."),
+        h(
+          "p",
+          null,
+          "Copy a package to the device and import it (ATAK: Import, Local SD; iTAK: Settings, Network, Servers, Upload server package; WinTAK: Import).",
+        ),
         h(
           "div",
           { class: "toolbar" },
           linkBtn("Certificate package for " + user, pkg("cert"), "primary", "download"),
           linkBtn("Enrollment package (signs in with password)", pkg("enroll"), "", "download"),
-          info.ports.tcp || info.ports.tcpAlt ? linkBtn("TCP package (unencrypted)", pkg("tcp"), "", "download") : null
-        )
+          info.ports.tcp || info.ports.tcpAlt ? linkBtn("TCP package (unencrypted)", pkg("tcp"), "", "download") : null,
+        ),
       );
       body.append(
         h("h2", null, "Or enter the settings by hand"),
@@ -2706,13 +4223,50 @@
           ["Address", h("span", { class: "mono" }, host)],
           ["SSL port", h("span", { class: "mono" }, tls + "  (protocol SSL / TLS)")],
           tcp ? ["TCP port", h("span", { class: "mono" }, tcp + "  (protocol TCP, unencrypted)")] : null,
-          ["Enrollment", "Enable \"Enroll for client certificate\" and \"Use authentication\", then sign in as " + user + " (enrollment port " + info.ports.enroll + ")."],
-          ["Truststore", h("span", null, h("a", { href: "/api/truststore.p12" }, "truststore.p12"), " password ", h("span", { class: "mono" }, info.truststorePassword))],
+          [
+            "Enrollment",
+            'Enable "Enroll for client certificate" and "Use authentication", then sign in as ' +
+              user +
+              " (enrollment port " +
+              info.ports.enroll +
+              ").",
+          ],
+          [
+            "Truststore",
+            h(
+              "span",
+              null,
+              h("a", { href: "/api/truststore.p12" }, "truststore.p12"),
+              " password ",
+              h("span", { class: "mono" }, info.truststorePassword),
+            ),
+          ],
           ["CA certificate", h("a", { href: "/api/ca.pem" }, "golangtakserver-ca.pem")],
           ["CA fingerprint", h("span", { class: "mono break small" }, info.caFingerprint)],
-          info.ports.websocket ? ["WebSocket", h("span", { class: "mono" }, "ws://" + (host.includes(":") ? "[" + host + "]" : host) + ":" + info.ports.websocket + "/  (one CoT XML event per message)")] : null, // nosemgrep -- shows the address of the plain WebSocket port
-          ["Update server URL", h("span", { class: "mono" }, "https://" + (host.includes(":") ? "[" + host + "]" : host) + ":" + info.ports.https + "/api/packages")],
-        ])
+          info.ports.websocket
+            ? [
+                "WebSocket",
+                h(
+                  "span",
+                  { class: "mono" },
+                  // nosemgrep -- help text and addresses naming the ws:// scheme, not a connection
+                  "ws://" +
+                    (host.includes(":") ? "[" + host + "]" : host) +
+                    ":" +
+                    info.ports.websocket +
+                    "/  (one CoT XML event per message)",
+                ),
+              ]
+            : null,
+          [
+            "Update server URL",
+            h(
+              "span",
+              { class: "mono" },
+              "https://" + (host.includes(":") ? "[" + host + "]" : host) + ":" + info.ports.https + "/api/packages",
+            ),
+          ],
+        ]),
       );
     };
     hostSel.addEventListener("change", draw);
@@ -2721,13 +4275,20 @@
   }
 
   async function pageMap(main) {
-    if (S.me.admin) api("GET", "/api/repeated").then((l) => (S.repeated = new Set(l.map((r) => r.uid)))).catch(() => {});
+    if (S.me.admin)
+      api("GET", "/api/repeated")
+        .then((l) => (S.repeated = new Set(l.map((r) => r.uid))))
+        .catch(() => {});
     main.append(h("h1", { class: "sr" }, "Map"));
     if (OPS) OPS.shown();
   }
 
   async function pageChat(main, params) {
-    pageHead(main, "Chat", "Messages from the last 24 hours. What you send appears on TAK devices in the room or contact you choose.");
+    pageHead(
+      main,
+      "Chat",
+      "Messages from the last 24 hours. What you send appears on TAK devices in the room or contact you choose.",
+    );
     const log = h("div", { class: "chat-log", "aria-live": "polite" });
     const seen = new Set();
     const add = (v) => {
@@ -2735,14 +4296,28 @@
       seen.add(v.uid);
       const none = log.querySelector(".none");
       if (none) none.remove();
-      const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
-      log.append(h("div", { class: "msg" }, h("div", { class: "meta" }, h("b", null, v.callsign || "Unknown"), " to " + (v.to || "All Chat Rooms") + ", " + fmtTime(v.time)), h("div", { class: "body" }, v.chat)));
+      const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - SCROLL_SLACK_PX;
+      log.append(
+        h(
+          "div",
+          { class: "msg" },
+          h(
+            "div",
+            { class: "meta" },
+            h("b", null, v.callsign || "Unknown"),
+            " to " + (v.to || "All Chat Rooms") + ", " + fmtTime(v.time),
+          ),
+          h("div", { class: "body" }, v.chat),
+        ),
+      );
       if (atBottom) log.scrollTop = log.scrollHeight;
     };
     let history = [];
     try {
       history = await api("GET", "/api/cot/history?type=b-t-f&secago=86400&limit=500");
-    } catch (e) {}
+    } catch (e) {
+      console.warn("could not load the chat history", e);
+    }
     history.sort((a, b) => new Date(a.time) - new Date(b.time));
     history.forEach(add);
     S.chats.forEach(add);
@@ -2751,13 +4326,23 @@
       const clients = await api("GET", "/api/clients");
       const names = Array.from(new Set(clients.map((c) => c.info && c.info.callsign).filter(Boolean))).sort();
       for (const n of names) to.append(h("option", { value: n }, n));
-    } catch (e) {}
+    } catch (e) {
+      console.warn("could not load the connected callsigns", e);
+    }
     if (params[0]) {
       if (![...to.options].some((o) => o.value === params[0])) to.append(h("option", { value: params[0] }, params[0]));
       to.value = params[0];
     }
     const msg = h("input", { id: "msg", placeholder: "Write a message", autocomplete: "off" });
-    const form = h("form", { class: "chat-form" }, h("label", { for: "to", class: "skip" }, "Send to"), to, h("label", { for: "msg", class: "skip" }, "Message"), msg, h("button", { type: "submit", class: "primary" }, icon("send", 16), "Send"));
+    const form = h(
+      "form",
+      { class: "chat-form" },
+      h("label", { for: "to", class: "skip" }, "Send to"),
+      to,
+      h("label", { for: "msg", class: "skip" }, "Message"),
+      msg,
+      h("button", { type: "submit", class: "primary" }, icon("send", 16), "Send"),
+    );
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const text = msg.value.trim();
@@ -2779,7 +4364,12 @@
   }
 
   async function pageClients(main) {
-    pageHead(main, "Online now", "Devices and server links connected right now. Updates every 5 seconds.", btn("Connect a device", go("#/connect"), "primary", "connect"));
+    pageHead(
+      main,
+      "Online now",
+      "Devices and server links connected right now. Updates every 5 seconds.",
+      btn("Connect a device", go("#/connect"), "primary", "connect"),
+    );
     const box = h("div");
     const voiceBox = h("div");
     const search = searchBox(box, "Filter by callsign, user or address");
@@ -2787,16 +4377,38 @@
     const loadVoice = async () => {
       const v = await api("GET", "/api/voice");
       if (!v.enabled) {
-        clear(voiceBox).append(h("p", { class: "muted" }, "The voice server is off. ", S.me.admin ? h("a", { href: "#/settings/voice" }, "Turn it on under Settings") : "Ask an administrator to turn it on.", "."));
+        clear(voiceBox).append(
+          h(
+            "p",
+            { class: "muted" },
+            "The voice server is off. ",
+            S.me.admin
+              ? h("a", { href: "#/settings/voice" }, "Turn it on under Settings")
+              : "Ask an administrator to turn it on.",
+            ".",
+          ),
+        );
         return;
       }
       clear(voiceBox).append(
-        h("p", { class: "muted" }, "Mumble and Mumla, including the TAK voice plugins, connect to ", h("span", { class: "mono" }, v.address + ":" + v.port), " with the same user name and password as TAK. Each group has its own channel."),
+        h(
+          "p",
+          { class: "muted" },
+          "Mumble and Mumla, including the TAK voice plugins, connect to ",
+          h("span", { class: "mono" }, v.address + ":" + v.port),
+          " with the same user name and password as TAK. Each group has its own channel.",
+        ),
         table(
           [
             { title: "User", render: (r) => h("b", null, r.name) },
             { title: "Channel", render: (r) => r.channel || "-" },
-            { title: "State", render: (r) => (r.deafened ? "deafened" : r.muted ? "muted" : "talking allowed") },
+            {
+              title: "State",
+              render: (r) => {
+                if (r.deafened) return "deafened";
+                return r.muted ? "muted" : "talking allowed";
+              },
+            },
             { title: "Address", render: (r) => h("span", { class: "mono small" }, r.remote) },
             { title: "Connected", render: (r) => fmtAgo(r.since) },
             S.me.admin
@@ -2808,20 +4420,22 @@
                       confirmAction("Disconnect", "Disconnect " + r.name + " from voice?", "Disconnect", async () => {
                         await api("DELETE", "/api/voice/users/" + r.session);
                         loadVoice().catch(fail);
-                      })
+                      }),
                     ),
                 }
               : null,
           ].filter(Boolean),
           v.users || [],
-          "Nobody is on voice."
-        )
+          "Nobody is on voice.",
+        ),
       );
     };
     const load = async () => {
       loadVoice().catch(() => {});
       const list = await api("GET", "/api/clients");
-      list.sort((a, b) => ((a.info && a.info.callsign) || a.remote).localeCompare((b.info && b.info.callsign) || b.remote));
+      list.sort((a, b) =>
+        ((a.info && a.info.callsign) || a.remote).localeCompare((b.info && b.info.callsign) || b.remote),
+      );
       clear(box).append(
         table(
           [
@@ -2830,7 +4444,10 @@
             { title: "Connection", render: (r) => r.kind + (r.protocol ? " / " + r.protocol : "") },
             { title: "Address", render: (r) => h("span", { class: "mono small" }, r.remote) },
             { title: "Groups", render: (r) => joined(r.groups) },
-            { title: "Software", render: (r) => (r.info ? [r.info.platform, r.info.version].filter(Boolean).join(" ") : "") },
+            {
+              title: "Software",
+              render: (r) => (r.info ? [r.info.platform, r.info.version].filter(Boolean).join(" ") : ""),
+            },
             { title: "Battery", render: (r) => (r.info && r.info.battery ? r.info.battery + "%" : "-") },
             { title: "Connected", render: (r) => fmtAgo(r.connected) },
             { title: "Last seen", render: (r) => fmtAgo(r.lastSeen) },
@@ -2840,23 +4457,32 @@
                   title: "",
                   cls: "actions",
                   render: (r) =>
-                    r.internal ? h("span", { class: "muted" }, "built in") : btn("Disconnect", () =>
-                      confirmAction("Disconnect", "Disconnect " + ((r.info && r.info.callsign) || r.remote) + "? The device will usually reconnect by itself.", "Disconnect", async () => {
-                        await api("DELETE", "/api/clients/" + r.id);
-                        load().catch(fail);
-                      })
-                    ),
+                    r.internal
+                      ? h("span", { class: "muted" }, "built in")
+                      : btn("Disconnect", () =>
+                          confirmAction(
+                            "Disconnect",
+                            "Disconnect " +
+                              ((r.info && r.info.callsign) || r.remote) +
+                              "? The device will usually reconnect by itself.",
+                            "Disconnect",
+                            async () => {
+                              await api("DELETE", "/api/clients/" + r.id);
+                              load().catch(fail);
+                            },
+                          ),
+                        ),
                 }
               : null,
           ].filter(Boolean),
           list,
-          h("span", null, "No devices are connected. ", h("a", { href: "#/connect" }, "Connect a device"), ".")
-        )
+          h("span", null, "No devices are connected. ", h("a", { href: "#/connect" }, "Connect a device"), "."),
+        ),
       );
       search.apply();
     };
     await load();
-    const t = setInterval(() => load().catch(() => {}), 5000);
+    const t = setInterval(() => load().catch(() => {}), PAGE_REFRESH_MS);
     return () => clearInterval(t);
   }
 
@@ -2872,7 +4498,13 @@
         table(
           [
             { title: "Callsign", key: "callsign" },
-            { title: "Status", render: (r) => (r.lastStatus === "Connected" ? pill("connected", "Connected") : h("span", { class: "pill" }, r.lastStatus || "Not seen")) },
+            {
+              title: "Status",
+              render: (r) =>
+                r.lastStatus === "Connected"
+                  ? pill("connected", "Connected")
+                  : h("span", { class: "pill" }, r.lastStatus || "Not seen"),
+            },
             { title: "User", key: "user" },
             { title: "Software", render: (r) => [r.platform, r.version].filter(Boolean).join(" ") },
             { title: "Device", render: (r) => [r.device, r.os].filter(Boolean).join(" ") },
@@ -2885,17 +4517,22 @@
                   cls: "actions",
                   render: (r) =>
                     btn("Forget", () =>
-                      confirmAction("Forget device", "Remove " + (r.callsign || r.uid) + " from the device list?", "Forget", async () => {
-                        await api("DELETE", "/api/devices/" + enc(r.uid));
-                        load().catch(fail);
-                      })
+                      confirmAction(
+                        "Forget device",
+                        "Remove " + (r.callsign || r.uid) + " from the device list?",
+                        "Forget",
+                        async () => {
+                          await api("DELETE", "/api/devices/" + enc(r.uid));
+                          load().catch(fail);
+                        },
+                      ),
                     ),
                 }
               : null,
           ].filter(Boolean),
           list,
-          h("span", null, "No devices have connected yet. ", h("a", { href: "#/connect" }, "Connect a device"), ".")
-        )
+          h("span", null, "No devices have connected yet. ", h("a", { href: "#/connect" }, "Connect a device"), "."),
+        ),
       );
       search.apply();
     };
@@ -2911,7 +4548,11 @@
   }
 
   async function pageFiles(main) {
-    pageHead(main, "Files", "Data packages and files shared with TAK devices through Data Sync and the data package server.");
+    pageHead(
+      main,
+      "Files",
+      "Data packages and files shared with TAK devices through Data Sync and the data package server.",
+    );
     const fileInput = h("input", { type: "file", id: "upfile", multiple: true });
     const groups = input("upgroups", "", { placeholder: "Groups (optional)" });
     const kw = input("upkw", "", { placeholder: "Keywords (optional)" });
@@ -2920,7 +4561,11 @@
       if (!fileInput.files.length) return toast("Choose a file first", true);
       for (const f of fileInput.files) {
         try {
-          await api("POST", "/api/files?name=" + enc(f.name) + "&groups=" + enc(groups.value) + "&keywords=" + enc(kw.value), f);
+          await api(
+            "POST",
+            "/api/files?name=" + enc(f.name) + "&groups=" + enc(groups.value) + "&keywords=" + enc(kw.value),
+            f,
+          );
           toast("Uploaded " + f.name);
         } catch (e) {
           fail(e);
@@ -2930,7 +4575,20 @@
       load().catch(fail);
     };
     const search = searchBox(box, "Filter files");
-    main.append(h("h2", null, "Upload"), h("form", { class: "inline", onsubmit: (e) => e.preventDefault() }, fileInput, groups, kw, btn("Upload", upload, "primary", "upload")), h("h2", null, "Shared files"), h("div", { class: "toolbar" }, search.el), box);
+    main.append(
+      h("h2", null, "Upload"),
+      h(
+        "form",
+        { class: "inline", onsubmit: (e) => e.preventDefault() },
+        fileInput,
+        groups,
+        kw,
+        btn("Upload", upload, "primary", "upload"),
+      ),
+      h("h2", null, "Shared files"),
+      h("div", { class: "toolbar" }, search.el),
+      box,
+    );
     const load = async () => {
       const list = await api("GET", "/api/files");
       list.sort((a, b) => new Date(b.submitted) - new Date(a.submitted));
@@ -2954,14 +4612,14 @@
                   confirmAction("Delete file", "Delete " + r.name + "?", "Delete", async () => {
                     await api("DELETE", "/api/files/" + enc(r.uid));
                     load().catch(fail);
-                  })
+                  }),
                 ),
               ],
             },
           ],
           list,
-          "No files yet. Upload one above, or share a data package from a TAK device."
-        )
+          "No files yet. Upload one above, or share a data package from a TAK device.",
+        ),
       );
       search.apply();
     };
@@ -2971,8 +4629,27 @@
       const f = h(
         "form",
         null,
-        h("p", null, "Send " + r.name + " to devices. They receive a download notice. Leave all unchecked to send to everyone who can see the file."),
-        named.length ? named.map((c) => h("div", null, h("label", null, h("input", { type: "checkbox", value: c.info.uid, class: "to" }), " " + (c.info.callsign || c.info.uid)))) : h("p", { class: "muted" }, "No devices are connected.")
+        h(
+          "p",
+          null,
+          "Send " +
+            r.name +
+            " to devices. They receive a download notice. Leave all unchecked to send to everyone who can see the file.",
+        ),
+        named.length
+          ? named.map((c) =>
+              h(
+                "div",
+                null,
+                h(
+                  "label",
+                  null,
+                  h("input", { type: "checkbox", value: c.info.uid, class: "to" }),
+                  " " + (c.info.callsign || c.info.uid),
+                ),
+              ),
+            )
+          : h("p", { class: "muted" }, "No devices are connected."),
       );
       modal("Send file", f, [
         { label: "Cancel" },
@@ -2994,7 +4671,17 @@
         field("Name", input("fname", r.name)),
         field("Groups", input("fgroups", (r.groups || []).join(", ")), "Comma separated. Empty means everyone."),
         field("Keywords", input("fkw", (r.keywords || []).join(", "))),
-        field("Visibility", select("ftool", [["public", "Public (listed for devices)"], ["private", "Private"]], r.tool === "private" ? "private" : "public"))
+        field(
+          "Visibility",
+          select(
+            "ftool",
+            [
+              ["public", "Public (listed for devices)"],
+              ["private", "Private"],
+            ],
+            r.tool === "private" ? "private" : "public",
+          ),
+        ),
       );
       modal("Edit file", f, [
         { label: "Cancel" },
@@ -3002,7 +4689,12 @@
           label: "Save",
           primary: true,
           run: async () => {
-            await api("PUT", "/api/files/" + enc(r.uid), { name: val(f, "fname"), groups: splitList(val(f, "fgroups")), keywords: splitList(val(f, "fkw")), tool: val(f, "ftool") });
+            await api("PUT", "/api/files/" + enc(r.uid), {
+              name: val(f, "fname"),
+              groups: splitList(val(f, "fgroups")),
+              keywords: splitList(val(f, "fkw")),
+              tool: val(f, "ftool"),
+            });
             load().catch(fail);
           },
         },
@@ -3013,7 +4705,12 @@
 
   async function pageMissions(main, params) {
     if (params[0]) return missionDetail(main, params[0]);
-    pageHead(main, "Missions", "Data Sync missions: shared collections of map items and files that devices subscribe to.", btn("New mission", () => createMission(), "primary", "plus"));
+    pageHead(
+      main,
+      "Missions",
+      "Data Sync missions: shared collections of map items and files that devices subscribe to.",
+      btn("New mission", () => createMission(), "primary", "plus"),
+    );
     const box = h("div");
     main.append(box);
     const load = async () => {
@@ -3032,8 +4729,8 @@
           ],
           list,
           "No missions yet. Create one here or from a TAK device.",
-          (r) => (location.hash = "#/missions/" + enc(r.name))
-        )
+          (r) => (location.hash = "#/missions/" + enc(r.name)),
+        ),
       );
     };
     const createMission = async () => {
@@ -3043,10 +4740,29 @@
         { class: "grid" },
         field("Name", input("mname", "", { required: true })),
         field("Description", input("mdesc", "")),
-        field("Groups", input("mgroups", ""), "Comma separated. Empty uses your groups. Available: " + (names.join(", ") || "-")),
-        field("Password", input("mpw", "", { type: "password", autocomplete: "new-password" }), "Optional. Devices need it to subscribe."),
-        field("Default role", select("mrole", [["MISSION_SUBSCRIBER", "Subscriber (can add items)"], ["MISSION_READONLY_SUBSCRIBER", "Read only"], ["MISSION_OWNER", "Owner"]], "MISSION_SUBSCRIBER")),
-        field("Invite only", checkbox("minv", false, "Only invited devices can subscribe"))
+        field(
+          "Groups",
+          input("mgroups", ""),
+          "Comma separated. Empty uses your groups. Available: " + (names.join(", ") || "-"),
+        ),
+        field(
+          "Password",
+          input("mpw", "", { type: "password", autocomplete: "new-password" }),
+          "Optional. Devices need it to subscribe.",
+        ),
+        field(
+          "Default role",
+          select(
+            "mrole",
+            [
+              ["MISSION_SUBSCRIBER", "Subscriber (can add items)"],
+              ["MISSION_READONLY_SUBSCRIBER", "Read only"],
+              ["MISSION_OWNER", "Owner"],
+            ],
+            "MISSION_SUBSCRIBER",
+          ),
+        ),
+        field("Invite only", checkbox("minv", false, "Only invited devices can subscribe")),
       );
       modal("New mission", f, [
         { label: "Cancel" },
@@ -3054,7 +4770,14 @@
           label: "Create",
           primary: true,
           run: async () => {
-            await api("POST", "/api/missions", { name: val(f, "mname"), description: val(f, "mdesc"), groups: splitList(val(f, "mgroups")), password: val(f, "mpw"), defaultRole: val(f, "mrole"), inviteOnly: val(f, "minv") });
+            await api("POST", "/api/missions", {
+              name: val(f, "mname"),
+              description: val(f, "mdesc"),
+              groups: splitList(val(f, "mgroups")),
+              password: val(f, "mpw"),
+              defaultRole: val(f, "mrole"),
+              inviteOnly: val(f, "minv"),
+            });
             load().catch(fail);
           },
         },
@@ -3064,38 +4787,91 @@
   }
 
   async function missionDetail(main, name) {
-    const m = await api("GET", "/api/missions/" + enc(name));
+    const mission = await api("GET", "/api/missions/" + enc(name));
     main.append(
-      h("p", { class: "crumb" }, h("a", { href: "#/missions" }, "Missions"), " / " + m.name),
-      h("h1", null, m.name),
-      m.description ? h("p", { class: "lead" }, m.description) : null,
+      h("p", { class: "crumb" }, h("a", { href: "#/missions" }, "Missions"), " / " + mission.name),
+      h("h1", null, mission.name),
+      mission.description ? h("p", { class: "lead" }, mission.description) : null,
       h("h2", null, "Details"),
       kv([
-        ["Created", fmtTime(m.createTime)],
-        ["Creator", m.creatorUid],
-        ["Groups", joined(m.groups)],
-        ["Default role", m.defaultRole && m.defaultRole.type],
-        ["Password protected", m.passwordProtected ? "yes" : "no"],
-        ["Invite only", m.inviteOnly ? "yes" : "no"],
-        ["Keywords", joined(m.keywords)],
+        ["Created", fmtTime(mission.createTime)],
+        ["Creator", mission.creatorUid],
+        ["Groups", joined(mission.groups)],
+        ["Default role", mission.defaultRole && mission.defaultRole.type],
+        ["Password protected", mission.passwordProtected ? "yes" : "no"],
+        ["Invite only", mission.inviteOnly ? "yes" : "no"],
+        ["Keywords", joined(mission.keywords)],
       ]),
       h(
         "div",
         { class: "toolbar" },
         btn("Delete mission", () =>
-          confirmAction("Delete mission", "Delete mission " + m.name + " for all subscribers?", "Delete", async () => {
-            await api("DELETE", "/api/missions/" + enc(m.name));
-            location.hash = "#/missions";
-          })
-        )
-      )
+          confirmAction(
+            "Delete mission",
+            "Delete mission " + mission.name + " for all subscribers?",
+            "Delete",
+            async () => {
+              await api("DELETE", "/api/missions/" + enc(mission.name));
+              location.hash = "#/missions";
+            },
+          ),
+        ),
+      ),
     );
-    const contents = (m.contents || []).map((c) => c.data || c);
-    main.append(h("h2", null, "Files"), table([{ title: "Name", render: (r) => h("a", { href: "/Marti/sync/content?hash=" + enc(r.hash) }, r.name) }, { title: "Size", render: (r) => fmtBytes(r.size) }, { title: "Added by", render: (r) => r.submitter || "-" }, { title: "Date", render: (r) => fmtTime(r.submissionTime) }], contents, "No files."));
-    main.append(h("h2", null, "Map items"), table([{ title: "UID", render: (r) => h("span", { class: "mono small" }, r.data || r.uid || r) }, { title: "Callsign", render: (r) => (r.details && r.details.callsign) || "-" }, { title: "Type", render: (r) => (r.details && r.details.type) || "-" }], m.uids || [], "No map items."));
-    main.append(h("h2", null, "Subscribers"), table([{ title: "Callsign", key: "callsign" }, { title: "User", key: "username" }, { title: "Role", render: (r) => (r.role && r.role.type) || r.role }, { title: "Since", render: (r) => fmtTime(r.created) }, { title: "UID", render: (r) => h("span", { class: "mono small" }, r.clientUid) }], m.subscriptions || [], "No subscribers."));
-    const changes = (m.missionChanges || []).slice(-100).reverse();
-    main.append(h("h2", null, "Recent changes"), table([{ title: "Time", render: (r) => fmtTime(r.timestamp) }, { title: "Change", key: "type" }, { title: "Item", render: (r) => (r.contentResource && r.contentResource.name) || r.contentUid || "-" }, { title: "By", render: (r) => r.creatorUid || "-" }], changes, "No changes."));
+    const contents = (mission.contents || []).map((c) => c.data || c);
+    main.append(
+      h("h2", null, "Files"),
+      table(
+        [
+          { title: "Name", render: (r) => h("a", { href: "/Marti/sync/content?hash=" + enc(r.hash) }, r.name) },
+          { title: "Size", render: (r) => fmtBytes(r.size) },
+          { title: "Added by", render: (r) => r.submitter || "-" },
+          { title: "Date", render: (r) => fmtTime(r.submissionTime) },
+        ],
+        contents,
+        "No files.",
+      ),
+    );
+    main.append(
+      h("h2", null, "Map items"),
+      table(
+        [
+          { title: "UID", render: (r) => h("span", { class: "mono small" }, r.data || r.uid || r) },
+          { title: "Callsign", render: (r) => (r.details && r.details.callsign) || "-" },
+          { title: "Type", render: (r) => (r.details && r.details.type) || "-" },
+        ],
+        mission.uids || [],
+        "No map items.",
+      ),
+    );
+    main.append(
+      h("h2", null, "Subscribers"),
+      table(
+        [
+          { title: "Callsign", key: "callsign" },
+          { title: "User", key: "username" },
+          { title: "Role", render: (r) => (r.role && r.role.type) || r.role },
+          { title: "Since", render: (r) => fmtTime(r.created) },
+          { title: "UID", render: (r) => h("span", { class: "mono small" }, r.clientUid) },
+        ],
+        mission.subscriptions || [],
+        "No subscribers.",
+      ),
+    );
+    const changes = (mission.missionChanges || []).slice(-100).reverse();
+    main.append(
+      h("h2", null, "Recent changes"),
+      table(
+        [
+          { title: "Time", render: (r) => fmtTime(r.timestamp) },
+          { title: "Change", key: "type" },
+          { title: "Item", render: (r) => (r.contentResource && r.contentResource.name) || r.contentUid || "-" },
+          { title: "By", render: (r) => r.creatorUid || "-" },
+        ],
+        changes,
+        "No changes.",
+      ),
+    );
   }
 
   function livePlayer(path) {
@@ -3104,17 +4880,23 @@
     const status = h("div", { class: "small muted live-status" }, "Connecting...");
     const ctrl = new AbortController();
     (async () => {
-      const resp = await fetch("/api/video/live/" + path.split("/").map(enc).join("/") + "/live.mp4", { signal: ctrl.signal, credentials: "same-origin" });
+      const resp = await fetch("/api/video/live/" + path.split("/").map(enc).join("/") + "/live.mp4", {
+        signal: ctrl.signal,
+        credentials: "same-origin",
+      });
       if (!resp.ok) {
         let msg = "HTTP " + resp.status;
         try {
           msg = (await resp.json()).error || msg;
-        } catch (e) {}
+        } catch (e) {
+          // The error body was not JSON, so the status code is shown.
+        }
         throw new Error(msg);
       }
       const mime = 'video/mp4; codecs="' + (resp.headers.get("X-Codec") || "avc1.42E01E") + '"';
       const MS = window.ManagedMediaSource || window.MediaSource;
-      if (!MS || !MS.isTypeSupported(mime)) throw new Error("This browser cannot play " + mime + ". Open the RTSP address in VLC or a TAK client.");
+      if (!MS || !MS.isTypeSupported(mime))
+        throw new Error("This browser cannot play " + mime + ". Open the RTSP address in VLC or a TAK client.");
       const ms = new MS();
       video.disableRemotePlayback = true;
       video.src = URL.createObjectURL(ms);
@@ -3140,10 +4922,12 @@
       sb.addEventListener("updateend", () => {
         const b = video.buffered;
         if (b.length) {
-          const end = b.end(b.length - 1), start = b.start(0);
-          if (video.currentTime < start || end - video.currentTime > 3) video.currentTime = Math.max(start, end - 0.5);
+          const end = b.end(b.length - 1),
+            start = b.start(0);
+          if (video.currentTime < start || end - video.currentTime > VIDEO_MAX_LAG_SECONDS)
+            video.currentTime = Math.max(start, end - VIDEO_CATCH_UP_SECONDS);
           if (end - start > 60 && !sb.updating) {
-            sb.remove(start, end - 20);
+            sb.remove(start, end - VIDEO_KEEP_SECONDS);
             return;
           }
           status.textContent = TR("Live");
@@ -3167,27 +4951,59 @@
 
   function watchStream(st) {
     const p = livePlayer(st.path);
-    const close = modal(st.path, h("div", null, p.el, h("div", { class: "toolbar", style: "margin-top:12px" }, h("span", { class: "mono small break" }, st.rtsp), copyButton(st.rtsp))), [{ label: "Close", run: () => p.stop() }]);
+    const close = modal(
+      st.path,
+      h(
+        "div",
+        null,
+        p.el,
+        h(
+          "div",
+          { class: "toolbar", style: "margin-top:12px" },
+          h("span", { class: "mono small break" }, st.rtsp),
+          copyButton(st.rtsp),
+        ),
+      ),
+      [{ label: "Close", run: () => p.stop() }],
+    );
     const back = document.querySelector(".modal-back:last-of-type");
-    if (back) new MutationObserver((_, obs) => {
-      if (!back.isConnected) {
-        p.stop();
-        obs.disconnect();
-      }
-    }).observe(document.body, { childList: true });
+    if (back)
+      new MutationObserver((_, obs) => {
+        if (!back.isConnected) {
+          p.stop();
+          obs.disconnect();
+        }
+      }).observe(document.body, { childList: true });
     return close;
   }
 
   async function pageVideo(main) {
-    pageHead(main, "Video", "Live streams on the built-in video server, and video feeds listed for TAK devices: RTSP, RTMP, SRT, UDP and HTTP.", btn("Add feed", () => addFeed(), "primary", "plus"), S.me.admin ? btn("Add pull source", () => editSource(), "", "plus") : null);
+    pageHead(
+      main,
+      "Video",
+      "Live streams on the built-in video server, and video feeds listed for TAK devices: RTSP, RTMP, SRT, UDP and HTTP.",
+      btn("Add feed", () => addFeed(), "primary", "plus"),
+      S.me.admin ? btn("Add pull source", () => editSource(), "", "plus") : null,
+    );
     const liveBox = h("div");
     const srcBox = h("div");
     const box = h("div");
     const recBox = h("div");
-    main.append(h("h2", null, "Live streams"), liveBox, h("h2", null, "Recordings"), recBox, S.me.admin ? h("h2", null, "Pull sources") : null, S.me.admin ? srcBox : null, h("h2", null, "Video feeds"), box);
+    main.append(
+      h("h2", null, "Live streams"),
+      liveBox,
+      h("h2", null, "Recordings"),
+      recBox,
+      S.me.admin ? h("h2", null, "Pull sources") : null,
+      S.me.admin ? srcBox : null,
+      h("h2", null, "Video feeds"),
+      box,
+    );
     const fmtDur = (sec) => {
       sec = Math.round(sec || 0);
-      const hh = Math.floor(sec / 3600), mm = Math.floor((sec % 3600) / 60), ss = sec % 60;
+      const hh = Math.floor(sec / 3600),
+        mm = Math.floor((sec % 3600) / 60),
+        ss = sec % 60;
       return (hh ? hh + ":" + String(mm).padStart(2, "0") : mm) + ":" + String(ss).padStart(2, "0");
     };
     const loadRecs = async () => {
@@ -3205,15 +5021,57 @@
               title: "",
               cls: "actions",
               render: (r) => [
-                btn("Play", () => modal(r.path + ", " + fmtTime(r.start), h("div", { class: "live-player" }, h("video", { class: "live-video", src: url(r), controls: true, autoplay: true, playsinline: true })), [{ label: "Close" }]), "small primary"),
+                btn(
+                  "Play",
+                  () =>
+                    modal(
+                      r.path + ", " + fmtTime(r.start),
+                      h(
+                        "div",
+                        { class: "live-player" },
+                        h("video", {
+                          class: "live-video",
+                          src: url(r),
+                          controls: true,
+                          autoplay: true,
+                          playsinline: true,
+                        }),
+                      ),
+                      [{ label: "Close" }],
+                    ),
+                  "small primary",
+                ),
                 h("a", { class: "button small", href: url(r) + "?download=1" }, "Download"),
-                S.me.admin ? btn("Delete", () => confirmAction("Delete recording", "Delete this recording of " + r.path + "?", "Delete", async () => { await api("DELETE", url(r)); loadRecs().catch(fail); }), "small") : null,
+                S.me.admin
+                  ? btn(
+                      "Delete",
+                      () =>
+                        confirmAction(
+                          "Delete recording",
+                          "Delete this recording of " + r.path + "?",
+                          "Delete",
+                          async () => {
+                            await api("DELETE", url(r));
+                            loadRecs().catch(fail);
+                          },
+                        ),
+                      "small",
+                    )
+                  : null,
               ],
             },
           ],
           list,
-          S.me.admin ? h("span", null, "No recordings. Select Record on a live stream, or record streams automatically under ", h("a", { href: "#/settings/video" }, "Settings"), ".") : "No recordings."
-        )
+          S.me.admin
+            ? h(
+                "span",
+                null,
+                "No recordings. Select Record on a live stream, or record streams automatically under ",
+                h("a", { href: "#/settings/video" }, "Settings"),
+                ".",
+              )
+            : "No recordings.",
+        ),
       );
     };
     loadRecs().catch(fail);
@@ -3221,10 +5079,11 @@
     const saveSources = async (list) => {
       const vs = Object.assign({}, cfg.videoServer || {}, { sources: list });
       const r = await api("PUT", "/api/settings", { videoServer: vs });
-      if (r.restartRequired) confirmAction("Restart required", "Pull sources start after a restart. Restart now?", "Restart", async () => {
-        await api("POST", "/api/restart");
-        toast("Restarting");
-      });
+      if (r.restartRequired)
+        confirmAction("Restart required", "Pull sources start after a restart. Restart now?", "Restart", async () => {
+          await api("POST", "/api/restart");
+          toast("Restarting");
+        });
       else toast("Saved");
       loadLive().catch(fail);
     };
@@ -3235,11 +5094,30 @@
         "form",
         { class: "grid" },
         field("Name", input("vsname", src.name || "", { required: true, placeholder: "gate-camera" })),
-        field("Camera URL", input("vsurl", src.url || "", { required: true, placeholder: "rtsp://user:password@192.168.1.20:554/stream1" }), "RTSP or RTSPS to pull from a camera, or udp://0.0.0.0:5600 to receive MPEG-TS from a drone or encoder (multicast addresses work too). The server republishes it."),
-        field("Path", input("vspath", src.path || "", { placeholder: "cameras/gate" }), "Where the stream is published on this server. Empty uses the name."),
-        field("Groups", input("vsgroups", (src.groups || []).join(", ")), "Only these groups can watch. Empty means everyone."),
+        field(
+          "Camera URL",
+          input("vsurl", src.url || "", {
+            required: true,
+            placeholder: "rtsp://user:password@192.168.1.20:554/stream1",
+          }),
+          "RTSP or RTSPS to pull from a camera, or udp://0.0.0.0:5600 to receive MPEG-TS from a drone or encoder (multicast addresses work too). The server republishes it.",
+        ),
+        field(
+          "Path",
+          input("vspath", src.path || "", { placeholder: "cameras/gate" }),
+          "Where the stream is published on this server. Empty uses the name.",
+        ),
+        field(
+          "Groups",
+          input("vsgroups", (src.groups || []).join(", ")),
+          "Only these groups can watch. Empty means everyone.",
+        ),
         field("Enabled", checkbox("vson", src.enabled !== false, "Pull this source")),
-        field("Skip certificate check", checkbox("vsins", src.insecure, "Do not verify the camera certificate"), "Only for RTSPS cameras with a self-signed certificate.")
+        field(
+          "Skip certificate check",
+          checkbox("vsins", src.insecure, "Do not verify the camera certificate"),
+          "Only for RTSPS cameras with a self-signed certificate.",
+        ),
       );
       modal(isNew ? "Add pull source" : "Edit " + src.name, f, [
         { label: "Cancel" },
@@ -3247,8 +5125,17 @@
           label: "Save",
           primary: true,
           run: async () => {
-            const next = { name: val(f, "vsname"), url: val(f, "vsurl"), path: val(f, "vspath"), groups: splitList(val(f, "vsgroups")), enabled: val(f, "vson"), insecure: val(f, "vsins") || undefined };
-            const list = ((cfg.videoServer || {}).sources || []).filter((x) => x.name !== src.name && x.name !== next.name);
+            const next = {
+              name: val(f, "vsname"),
+              url: val(f, "vsurl"),
+              path: val(f, "vspath"),
+              groups: splitList(val(f, "vsgroups")),
+              enabled: val(f, "vson"),
+              insecure: val(f, "vsins") || undefined,
+            };
+            const list = ((cfg.videoServer || {}).sources || []).filter(
+              (x) => x.name !== src.name && x.name !== next.name,
+            );
             list.push(next);
             await saveSources(list);
           },
@@ -3259,13 +5146,41 @@
       if (S.me.admin) cfg = await api("GET", "/api/settings");
       const info = await api("GET", "/api/video/streams");
       if (!info.enabled) {
-        clear(liveBox).append(h("p", { class: "muted" }, "The video server is off. ", S.me.admin ? h("a", { href: "#/settings/video" }, "Turn it on under Settings") : "Ask an administrator to turn it on.", "."));
+        clear(liveBox).append(
+          h(
+            "p",
+            { class: "muted" },
+            "The video server is off. ",
+            S.me.admin
+              ? h("a", { href: "#/settings/video" }, "Turn it on under Settings")
+              : "Ask an administrator to turn it on.",
+            ".",
+          ),
+        );
       } else {
         clear(liveBox).append(
-          h("p", { class: "muted" }, "Publish over RTSP to ", h("span", { class: "mono" }, info.publishURL), info.rtmpURL ? [" or, from drone apps and OBS, over RTMP to ", h("span", { class: "mono" }, info.rtmpURL)] : null, ", using a user name and password from this server. Streams appear here and in every TAK client's video list."),
+          h(
+            "p",
+            { class: "muted" },
+            "Publish over RTSP to ",
+            h("span", { class: "mono" }, info.publishURL),
+            info.rtmpURL
+              ? [" or, from drone apps and OBS, over RTMP to ", h("span", { class: "mono" }, info.rtmpURL)]
+              : null,
+            ", using a user name and password from this server. Streams appear here and in every TAK client's video list.",
+          ),
           table(
             [
-              { title: "Path", render: (r) => h("b", null, r.path, r.recording ? h("span", { class: "pill problem", style: "margin-left:8px" }, "REC") : null) },
+              {
+                title: "Path",
+                render: (r) =>
+                  h(
+                    "b",
+                    null,
+                    r.path,
+                    r.recording ? h("span", { class: "pill problem", style: "margin-left:8px" }, "REC") : null,
+                  ),
+              },
               { title: "From", render: (r) => r.publisher + (r.source.startsWith("pull") ? " (pulled)" : "") },
               { title: "Codecs", render: (r) => joined(r.codecs) },
               { title: "Viewers", render: (r) => String(r.readers) },
@@ -3278,23 +5193,45 @@
                   r.browser ? btn("Watch", () => watchStream(r), "small primary") : null,
                   copyButton(r.rtsp, "Copy RTSP"),
                   S.me.admin
-                    ? btn(r.recording ? "Stop recording" : "Record", async () => {
-                        try {
-                          await api(r.recording ? "DELETE" : "POST", "/api/video-record/" + r.path.split("/").map(enc).join("/"));
-                          toast(r.recording ? "Recording stopped" : "Recording");
-                          loadLive().catch(fail);
-                        } catch (e) {
-                          fail(e);
-                        }
-                      }, "small")
+                    ? btn(
+                        r.recording ? "Stop recording" : "Record",
+                        async () => {
+                          try {
+                            await api(
+                              r.recording ? "DELETE" : "POST",
+                              "/api/video-record/" + r.path.split("/").map(enc).join("/"),
+                            );
+                            toast(r.recording ? "Recording stopped" : "Recording");
+                            loadLive().catch(fail);
+                          } catch (e) {
+                            fail(e);
+                          }
+                        },
+                        "small",
+                      )
                     : null,
-                  S.me.admin ? btn("Stop", () => confirmAction("Stop stream", "Disconnect the publisher of " + r.path + "?", "Stop", async () => { await api("DELETE", "/api/video/streams/" + r.path.split("/").map(enc).join("/")); loadLive().catch(fail); }), "small") : null,
+                  S.me.admin
+                    ? btn(
+                        "Stop",
+                        () =>
+                          confirmAction(
+                            "Stop stream",
+                            "Disconnect the publisher of " + r.path + "?",
+                            "Stop",
+                            async () => {
+                              await api("DELETE", "/api/video/streams/" + r.path.split("/").map(enc).join("/"));
+                              loadLive().catch(fail);
+                            },
+                          ),
+                        "small",
+                      )
+                    : null,
                 ],
               },
             ],
             info.streams,
-            "No live streams. Publish one to the address above."
-          )
+            "No live streams. Publish one to the address above.",
+          ),
         );
       }
       if (S.me.admin) {
@@ -3303,19 +5240,42 @@
             [
               { title: "Name", render: (r) => h("b", null, r.name) },
               { title: "Path", render: (r) => h("span", { class: "mono small" }, r.path) },
-              { title: "State", render: (r) => (!r.enabled ? pill("disabled", "off") : r.live ? pill("running", "live") : h("div", null, pill("problem", "connecting"), r.error ? h("div", { class: "small muted" }, r.error) : null)) },
+              {
+                title: "State",
+                render: (r) =>
+                  !r.enabled
+                    ? pill("disabled", "off")
+                    : r.live
+                      ? pill("running", "live")
+                      : h(
+                          "div",
+                          null,
+                          pill("problem", "connecting"),
+                          r.error ? h("div", { class: "small muted" }, r.error) : null,
+                        ),
+              },
               {
                 title: "",
                 cls: "actions",
                 render: (r) => {
                   const src = ((cfg.videoServer || {}).sources || []).find((x) => x.name === r.name);
-                  return [btn("Edit", () => editSource(src), "small"), btn("Delete", () => confirmAction("Delete source", "Delete " + r.name + "?", "Delete", () => saveSources(((cfg.videoServer || {}).sources || []).filter((x) => x.name !== r.name))), "small")];
+                  return [
+                    btn("Edit", () => editSource(src), "small"),
+                    btn(
+                      "Delete",
+                      () =>
+                        confirmAction("Delete source", "Delete " + r.name + "?", "Delete", () =>
+                          saveSources(((cfg.videoServer || {}).sources || []).filter((x) => x.name !== r.name)),
+                        ),
+                      "small",
+                    ),
+                  ];
                 },
               },
             ],
             info.sources,
-            "No pull sources. Add a camera to relay it through this server."
-          )
+            "No pull sources. Add a camera to relay it through this server.",
+          ),
         );
       }
     };
@@ -3323,7 +5283,7 @@
     const timer = setInterval(() => {
       if (!liveBox.isConnected) return clearInterval(timer);
       if (!document.querySelector(".modal-back")) loadLive().catch(() => {});
-    }, 5000);
+    }, PAGE_REFRESH_MS);
     const load = async () => {
       const list = await api("GET", "/api/video");
       clear(box).append(
@@ -3349,14 +5309,14 @@
                   confirmAction("Delete feed", "Delete " + r.feed.alias + "?", "Delete", async () => {
                     await api("DELETE", "/api/video/" + enc(r.feed.uid));
                     load().catch(fail);
-                  })
+                  }),
                 ),
               ],
             },
           ],
           list,
-          "No video feeds."
-        )
+          "No video feeds.",
+        ),
       );
     };
     const addFeed = () => {
@@ -3367,7 +5327,7 @@
         field("URL", input("vurl", "", { required: true, placeholder: "rtsp://camera.local:554/stream" })),
         field("Groups", input("vgroups", ""), "Comma separated. Empty uses your groups."),
         field("Latitude", input("vlat", "")),
-        field("Longitude", input("vlon", ""))
+        field("Longitude", input("vlon", "")),
       );
       modal("Add video feed", f, [
         { label: "Cancel" },
@@ -3375,7 +5335,13 @@
           label: "Add",
           primary: true,
           run: async () => {
-            await api("POST", "/api/video", { alias: val(f, "valias"), url: val(f, "vurl"), groups: splitList(val(f, "vgroups")), latitude: val(f, "vlat"), longitude: val(f, "vlon") });
+            await api("POST", "/api/video", {
+              alias: val(f, "valias"),
+              url: val(f, "vurl"),
+              groups: splitList(val(f, "vgroups")),
+              latitude: val(f, "vlat"),
+              longitude: val(f, "vlon"),
+            });
             load().catch(fail);
           },
         },
@@ -3385,7 +5351,13 @@
   }
 
   async function pageFeeds(main) {
-    pageHead(main, "Feeds and layers", "Data feeds bring in CoT from sensors and gateways, aircraft and ships from ADS-B and AIS receivers, and Traccar trackers. Map layers are tile and WMS sources offered to TAK clients and missions.", btn("Add data feed", () => editFeed(), "primary", "plus"), btn("Add map layer", () => editLayer(), "", "plus"));
+    pageHead(
+      main,
+      "Feeds and layers",
+      "Data feeds bring in CoT from sensors and gateways, aircraft and ships from ADS-B and AIS receivers, and Traccar trackers. Map layers are tile and WMS sources offered to TAK clients and missions.",
+      btn("Add data feed", () => editFeed(), "primary", "plus"),
+      btn("Add map layer", () => editLayer(), "", "plus"),
+    );
     const feedBox = h("div");
     const layerBox = h("div");
     main.append(h("h2", null, "Data feeds"), feedBox, h("h2", null, "Map layers"), layerBox);
@@ -3403,52 +5375,107 @@
         table(
           [
             { title: "Name", render: (r) => h("b", null, r.name) },
-            { title: "Type", render: (r) => (r.type === "Streaming" ? ({ sbs: "ADS-B SBS", dump1090: "ADS-B JSON", ais: "AIS NMEA", osmand: "Traccar Client", traccar: "Traccar" }[r.protocol] || (r.protocol || "").toUpperCase()) + (r.port ? " " + r.port : "") : r.type) },
+            {
+              title: "Type",
+              render: (r) =>
+                r.type === "Streaming"
+                  ? ({
+                      sbs: "ADS-B SBS",
+                      dump1090: "ADS-B JSON",
+                      ais: "AIS NMEA",
+                      osmand: "Traccar Client",
+                      traccar: "Traccar",
+                    }[r.protocol] || (r.protocol || "").toUpperCase()) + (r.port ? " " + r.port : "")
+                  : r.type,
+            },
             { title: "Groups", render: (r) => joined(r.filterGroups) },
             { title: "Tags", render: (r) => joined(r.tags) },
             { title: "Messages", render: (r) => String(r.messages || 0) },
             { title: "Last data", cls: "nowrap", render: (r) => (r.lastSeen ? fmtAgo(r.lastSeen) : "-") },
-            { title: "State", render: (r) => (r.error ? h("div", null, pill("problem", "error"), h("div", { class: "small muted" }, r.error)) : pill(r.enabled ? "running" : "disabled", r.enabled ? "on" : "off")) },
+            {
+              title: "State",
+              render: (r) => {
+                if (r.error)
+                  return h("div", null, pill("problem", "error"), h("div", { class: "small muted" }, r.error));
+                return pill(r.enabled ? "running" : "disabled", r.enabled ? "on" : "off");
+              },
+            },
             {
               title: "",
               cls: "actions",
               render: (r) => {
-                if (r.builtIn) return h("a", { class: "button small", href: r.uuid === "golangtakserver-meshtastic" ? "#/settings/meshtastic" : "#/settings/feeds" }, "Settings");
+                if (r.builtIn)
+                  return h(
+                    "a",
+                    {
+                      class: "button small",
+                      href: r.uuid === "golangtakserver-meshtastic" ? "#/settings/meshtastic" : "#/settings/feeds",
+                    },
+                    "Settings",
+                  );
                 if (r.type !== "Streaming") return null;
                 const own = (cfg.dataFeeds || []).find((x) => x.uuid === r.uuid);
                 return [
                   btn("Edit", () => editFeed(own), "small"),
-                  btn("Delete", () => confirmAction("Delete data feed", "Delete " + r.name + "? Missions using it stop receiving its data.", "Delete", () => saveFeeds((cfg.dataFeeds || []).filter((x) => x.uuid !== r.uuid))), "small"),
+                  btn(
+                    "Delete",
+                    () =>
+                      confirmAction(
+                        "Delete data feed",
+                        "Delete " + r.name + "? Missions using it stop receiving its data.",
+                        "Delete",
+                        () => saveFeeds((cfg.dataFeeds || []).filter((x) => x.uuid !== r.uuid)),
+                      ),
+                    "small",
+                  ),
                 ];
               },
             },
           ],
           feeds,
-          "No data feeds."
-        )
+          "No data feeds.",
+        ),
       );
       clear(layerBox).append(
         table(
           [
-            { title: "Name", render: (r) => h("b", null, r.name, r.defaultLayer ? h("span", { class: "pill", style: "margin-left:8px" }, "default") : null) },
+            {
+              title: "Name",
+              render: (r) =>
+                h(
+                  "b",
+                  null,
+                  r.name,
+                  r.defaultLayer ? h("span", { class: "pill", style: "margin-left:8px" }, "default") : null,
+                ),
+            },
             { title: "Type", key: "type" },
             { title: "URL", render: (r) => h("span", { class: "mono small break" }, r.url) },
-            { title: "Zoom", render: (r) => (r.minZoom != null || r.maxZoom != null ? (r.minZoom ?? 0) + " to " + (r.maxZoom ?? "-") : "-") },
+            {
+              title: "Zoom",
+              render: (r) =>
+                r.minZoom != null || r.maxZoom != null ? (r.minZoom ?? 0) + " to " + (r.maxZoom ?? "-") : "-",
+            },
             {
               title: "",
               cls: "actions",
               render: (r) => [
                 btn("Edit", () => editLayer(r), "small"),
-                btn("Delete", () => confirmAction("Delete map layer", "Delete " + r.name + "?", "Delete", async () => {
-                  await api("DELETE", "/Marti/api/maplayers/" + enc(r.uid));
-                  load().catch(fail);
-                }), "small"),
+                btn(
+                  "Delete",
+                  () =>
+                    confirmAction("Delete map layer", "Delete " + r.name + "?", "Delete", async () => {
+                      await api("DELETE", "/Marti/api/maplayers/" + enc(r.uid));
+                      load().catch(fail);
+                    }),
+                  "small",
+                ),
               ],
             },
           ],
           layers,
-          "No map layers. Add a tile or WMS source to offer it to TAK clients."
-        )
+          "No map layers. Add a tile or WMS source to offer it to TAK clients.",
+        ),
       );
     };
     const editFeed = (f) => {
@@ -3458,35 +5485,110 @@
         "form",
         { class: "grid" },
         field("Name", input("dfname", f.name || "", { required: true, placeholder: "UAS sensors" })),
-        field("Protocol", select("dfproto", [["tcp", "CoT over TCP"], ["tls", "CoT over TLS with client certificates"], ["udp", "CoT over UDP"], ["mcast", "CoT over multicast UDP"], ["sbs", "ADS-B receiver, dump1090 or readsb port 30003"], ["dump1090", "ADS-B receiver web page, aircraft.json"], ["ais", "AIS receiver, rtl_ais or AIS-catcher NMEA"], ["osmand", "Traccar Client phones, OsmAnd protocol"], ["traccar", "Traccar server"]], f.protocol)),
+        field(
+          "Protocol",
+          select(
+            "dfproto",
+            [
+              ["tcp", "CoT over TCP"],
+              ["tls", "CoT over TLS with client certificates"],
+              ["udp", "CoT over UDP"],
+              ["mcast", "CoT over multicast UDP"],
+              ["sbs", "ADS-B receiver, dump1090 or readsb port 30003"],
+              ["dump1090", "ADS-B receiver web page, aircraft.json"],
+              ["ais", "AIS receiver, rtl_ais or AIS-catcher NMEA"],
+              ["osmand", "Traccar Client phones, OsmAnd protocol"],
+              ["traccar", "Traccar server"],
+            ],
+            f.protocol,
+          ),
+        ),
         h("p", { class: "full small muted", id: "dfhelp" }),
         field("Port", input("dfport", f.port || "", { type: "number", min: 1, max: 65535 })),
         field("Address", input("dfaddr", f.address || "", { placeholder: "239.2.3.1" })),
         field("Interface", input("dfif", f.iface || "", { placeholder: "all" }), "Only for multicast feeds."),
         field("URL", input("dfurl", f.url || "", { placeholder: "http://receiver.local:8080" })),
-        field("User name", input("dfuser", f.username || "", { autocomplete: "off" }), "Empty uses the password as an API token."),
+        field(
+          "User name",
+          input("dfuser", f.username || "", { autocomplete: "off" }),
+          "Empty uses the password as an API token.",
+        ),
         field("Password", input("dfpass", f.password || "", { type: "password", autocomplete: "new-password" })),
-        field("Poll every", input("dfint", f.intervalSec || "", { type: "number", min: 1, max: 3600, placeholder: "seconds" })),
-        field("Groups", input("dfgroups", (f.groups || []).join(", ")), "Only these groups see the feed. Empty sends it to everyone."),
+        field(
+          "Poll every",
+          input("dfint", f.intervalSec || "", { type: "number", min: 1, max: 3600, placeholder: "seconds" }),
+        ),
+        field(
+          "Groups",
+          input("dfgroups", (f.groups || []).join(", ")),
+          "Only these groups see the feed. Empty sends it to everyone.",
+        ),
         field("Tags", input("dftags", (f.tags || []).join(", "))),
-        field("Options", h("div", null, checkbox("dfon", f.enabled, "Enabled"), h("br"), checkbox("dfarch", f.archive, "Keep in track history"), h("br"), checkbox("dfsync", f.sync, "Keep the latest objects for the data feed API")))
+        field(
+          "Options",
+          h(
+            "div",
+            null,
+            checkbox("dfon", f.enabled, "Enabled"),
+            h("br"),
+            checkbox("dfarch", f.archive, "Keep in track history"),
+            h("br"),
+            checkbox("dfsync", f.sync, "Keep the latest objects for the data feed API"),
+          ),
+        ),
       );
       const feedKinds = {
         tcp: { show: ["port"], help: "TAK clients and gateways connect here and send CoT." },
         tls: { show: ["port"], help: "Senders connect with a client certificate from this server." },
         udp: { show: ["port"], help: "Listens for CoT datagrams on this port." },
-        mcast: { show: ["port", "addr", "if"], addr: "Multicast group", help: "Joins a multicast group and reads CoT from it." },
-        sbs: { show: ["port", "addr"], addr: "Receiver address", port: 30003, help: "Connects to the BaseStation port of dump1090, readsb or dump1090-fa on the receiver and shows the aircraft it hears." },
-        dump1090: { show: ["url", "int"], url: "http://receiver.local:8080", help: "Polls aircraft.json from the receiver's web page, such as tar1090, SkyAware or dump1090. A URL that ends in .json is used as it is." },
-        ais: { show: ["port", "addr"], addr: "Receiver address", port: 10110, help: "With no address, listens for NMEA sentences over UDP, which is what rtl_ais and AIS-catcher send. With an address, connects to the receiver's NMEA TCP port." },
-        osmand: { show: ["port", "pass"], port: 5055, pass: "Key", help: "Phones running Traccar Client report here. Set the client's server URL to http://this-server:PORT, adding ?key=KEY when a key is set. Each phone appears with its device identifier." },
-        traccar: { show: ["url", "user", "pass", "int"], url: "https://traccar.example.org", help: "Polls a Traccar server and shows the latest position of every device the account can see." },
+        mcast: {
+          show: ["port", "addr", "if"],
+          addr: "Multicast group",
+          help: "Joins a multicast group and reads CoT from it.",
+        },
+        sbs: {
+          show: ["port", "addr"],
+          addr: "Receiver address",
+          port: 30003,
+          help: "Connects to the BaseStation port of dump1090, readsb or dump1090-fa on the receiver and shows the aircraft it hears.",
+        },
+        dump1090: {
+          show: ["url", "int"],
+          url: "http://receiver.local:8080",
+          help: "Polls aircraft.json from the receiver's web page, such as tar1090, SkyAware or dump1090. A URL that ends in .json is used as it is.",
+        },
+        ais: {
+          show: ["port", "addr"],
+          addr: "Receiver address",
+          port: 10110,
+          help: "With no address, listens for NMEA sentences over UDP, which is what rtl_ais and AIS-catcher send. With an address, connects to the receiver's NMEA TCP port.",
+        },
+        osmand: {
+          show: ["port", "pass"],
+          port: 5055,
+          pass: "Key",
+          help: "Phones running Traccar Client report here. Set the client's server URL to http://this-server:PORT, adding ?key=KEY when a key is set. Each phone appears with its device identifier.",
+        },
+        traccar: {
+          show: ["url", "user", "pass", "int"],
+          url: "https://traccar.example.org",
+          help: "Polls a Traccar server and shows the latest position of every device the account can see.",
+        },
       };
-      const feedInputs = { port: "dfport", addr: "dfaddr", if: "dfif", url: "dfurl", user: "dfuser", pass: "dfpass", int: "dfint" };
+      const feedInputs = {
+        port: "dfport",
+        addr: "dfaddr",
+        if: "dfif",
+        url: "dfurl",
+        user: "dfuser",
+        pass: "dfpass",
+        int: "dfint",
+      };
       const syncKind = () => {
         const k = feedKinds[val(form, "dfproto")] || feedKinds.tcp;
         for (const [w, id] of Object.entries(feedInputs)) {
-          const el = form.querySelector("#" + id), lab = form.querySelector("label[for=" + id + "]");
+          const el = form.querySelector("#" + id),
+            lab = form.querySelector("label[for=" + id + "]");
           const show = k.show.includes(w) ? "" : "none";
           el.parentNode.style.display = show;
           if (lab) lab.style.display = show;
@@ -3495,7 +5597,8 @@
         form.querySelector("label[for=dfpass]").textContent = TR(k.pass || "Password");
         form.querySelector("#dfport").placeholder = k.port ? String(k.port) : "";
         form.querySelector("#dfurl").placeholder = k.url || "";
-        form.querySelector("#dfaddr").placeholder = { mcast: "239.2.3.1", sbs: "192.168.1.50", ais: "Empty to listen for UDP" }[val(form, "dfproto")] || "";
+        form.querySelector("#dfaddr").placeholder =
+          { mcast: "239.2.3.1", sbs: "192.168.1.50", ais: "Empty to listen for UDP" }[val(form, "dfproto")] || "";
         form.querySelector("#dfhelp").textContent = k.help;
       };
       form.querySelector("#dfproto").addEventListener("change", syncKind);
@@ -3506,7 +5609,22 @@
           label: "Save",
           primary: true,
           run: async () => {
-            const next = Object.assign({}, f, { name: val(form, "dfname"), protocol: val(form, "dfproto"), port: num(form, "dfport"), address: val(form, "dfaddr") || undefined, iface: val(form, "dfif") || undefined, url: val(form, "dfurl") || undefined, username: val(form, "dfuser") || undefined, password: val(form, "dfpass") || undefined, intervalSec: num(form, "dfint") || undefined, groups: splitList(val(form, "dfgroups")), tags: splitList(val(form, "dftags")), enabled: val(form, "dfon"), archive: val(form, "dfarch"), sync: val(form, "dfsync") });
+            const next = Object.assign({}, f, {
+              name: val(form, "dfname"),
+              protocol: val(form, "dfproto"),
+              port: num(form, "dfport"),
+              address: val(form, "dfaddr") || undefined,
+              iface: val(form, "dfif") || undefined,
+              url: val(form, "dfurl") || undefined,
+              username: val(form, "dfuser") || undefined,
+              password: val(form, "dfpass") || undefined,
+              intervalSec: num(form, "dfint") || undefined,
+              groups: splitList(val(form, "dfgroups")),
+              tags: splitList(val(form, "dftags")),
+              enabled: val(form, "dfon"),
+              archive: val(form, "dfarch"),
+              sync: val(form, "dfsync"),
+            });
             const list = (cfg.dataFeeds || []).filter((x) => !f.uuid || x.uuid !== f.uuid);
             list.push(next);
             await saveFeeds(list);
@@ -3521,13 +5639,37 @@
         "form",
         { class: "grid" },
         field("Name", input("mlname", l.name || "", { required: true })),
-        field("Type", select("mltype", [["MapTile", "Tiles"], ["WMS", "WMS"], ["WMTS", "WMTS"]], l.type)),
-        field("URL", input("mlurl", l.url || "", { required: true, placeholder: "https://tile.example.org/{z}/{x}/{y}.png" }), "Tile URLs use {z}, {x} and {y}."),
+        field(
+          "Type",
+          select(
+            "mltype",
+            [
+              ["MapTile", "Tiles"],
+              ["WMS", "WMS"],
+              ["WMTS", "WMTS"],
+            ],
+            l.type,
+          ),
+        ),
+        field(
+          "URL",
+          input("mlurl", l.url || "", { required: true, placeholder: "https://tile.example.org/{z}/{x}/{y}.png" }),
+          "Tile URLs use {z}, {x} and {y}.",
+        ),
         field("WMS layers", input("mllayers", l.layers || ""), "Only for WMS."),
         field("Minimum zoom", input("mlmin", l.minZoom ?? "", { type: "number", min: 0, max: 24 })),
         field("Maximum zoom", input("mlmax", l.maxZoom ?? "", { type: "number", min: 0, max: 24 })),
         field("Description", input("mldesc", l.description || "")),
-        field("Options", h("div", null, checkbox("mlon", l.enabled, "Enabled"), h("br"), checkbox("mldef", l.defaultLayer, "Default layer")))
+        field(
+          "Options",
+          h(
+            "div",
+            null,
+            checkbox("mlon", l.enabled, "Enabled"),
+            h("br"),
+            checkbox("mldef", l.defaultLayer, "Default layer"),
+          ),
+        ),
       );
       modal(isNew ? "Add map layer" : "Edit " + l.name, form, [
         { label: "Cancel" },
@@ -3536,7 +5678,17 @@
           primary: true,
           run: async () => {
             const optNum = (id) => (val(form, id) === "" ? undefined : num(form, id));
-            const next = Object.assign({}, l, { name: val(form, "mlname"), type: val(form, "mltype"), url: val(form, "mlurl"), layers: val(form, "mllayers") || undefined, minZoom: optNum("mlmin"), maxZoom: optNum("mlmax"), description: val(form, "mldesc") || undefined, enabled: val(form, "mlon"), defaultLayer: val(form, "mldef") });
+            const next = Object.assign({}, l, {
+              name: val(form, "mlname"),
+              type: val(form, "mltype"),
+              url: val(form, "mlurl"),
+              layers: val(form, "mllayers") || undefined,
+              minZoom: optNum("mlmin"),
+              maxZoom: optNum("mlmax"),
+              description: val(form, "mldesc") || undefined,
+              enabled: val(form, "mlon"),
+              defaultLayer: val(form, "mldef"),
+            });
             await api(isNew ? "POST" : "PUT", "/Marti/api/maplayers", next);
             toast("Saved");
             load().catch(fail);
@@ -3548,7 +5700,12 @@
   }
 
   async function pageUsers(main) {
-    pageHead(main, "Users", "Accounts for people and devices. Users sign in to TAK clients with their name and password, or with a certificate from a connection package.", btn("Add user", () => addUser(), "primary", "plus"));
+    pageHead(
+      main,
+      "Users",
+      "Accounts for people and devices. Users sign in to TAK clients with their name and password, or with a certificate from a connection package.",
+      btn("Add user", () => addUser(), "primary", "plus"),
+    );
     const box = h("div");
     const search = searchBox(box, "Filter users");
     main.append(h("div", { class: "toolbar" }, search.el), box);
@@ -3559,7 +5716,26 @@
         table(
           [
             { title: "Name", render: (r) => h("b", null, r.name) },
-            { title: "Role", render: (r) => h("div", null, (r.admin ? "admin" : "user") + (r.external ? ", directory" : "") + (r.disabled && !r.pending ? ", disabled" : ""), r.pending ? h("span", { class: "pill problem", style: "margin-left:6px" }, r.pending === "verify" ? "email not confirmed" : "waiting for approval") : null, r.twoFactor ? h("span", { class: "pill", style: "margin-left:6px" }, "2-step") : null, r.email ? h("div", { class: "small muted" }, r.email) : null) },
+            {
+              title: "Role",
+              render: (r) =>
+                h(
+                  "div",
+                  null,
+                  (r.admin ? "admin" : "user") +
+                    (r.external ? ", directory" : "") +
+                    (r.disabled && !r.pending ? ", disabled" : ""),
+                  r.pending
+                    ? h(
+                        "span",
+                        { class: "pill problem", style: "margin-left:6px" },
+                        r.pending === "verify" ? "email not confirmed" : "waiting for approval",
+                      )
+                    : null,
+                  r.twoFactor ? h("span", { class: "pill", style: "margin-left:6px" }, "2-step") : null,
+                  r.email ? h("div", { class: "small muted" }, r.email) : null,
+                ),
+            },
             { title: "Callsign", key: "callsign" },
             { title: "Receives from", render: (r) => joined(r.in) },
             { title: "Sends to", render: (r) => joined(r.out) },
@@ -3569,12 +5745,48 @@
             {
               title: "",
               cls: "actions",
-              render: (r) => [r.pending === "approval" ? btn("Approve", async () => { try { await api("POST", "/api/users/" + enc(r.name) + "/approve"); toast("Approved"); load().catch(fail); } catch (e) { fail(e); } }, "small primary") : null, r.twoFactor ? btn("Reset 2-step", () => confirmAction("Reset two-step sign-in", "Let " + r.name + " sign in with only a password until they set it up again?", "Reset", async () => { await api("DELETE", "/api/users/" + enc(r.name) + "/2fa"); load().catch(fail); }), "small") : null, btn("Enroll QR", () => enrollQR(r.name), "small"), h("a", { class: "button small", href: "/api/package?type=cert&user=" + enc(r.name) }, "Package"), btn("Password", () => setPassword(r), "small"), btn("Edit", () => editUser(r), "small")],
+              render: (r) => [
+                r.pending === "approval"
+                  ? btn(
+                      "Approve",
+                      async () => {
+                        try {
+                          await api("POST", "/api/users/" + enc(r.name) + "/approve");
+                          toast("Approved");
+                          load().catch(fail);
+                        } catch (e) {
+                          fail(e);
+                        }
+                      },
+                      "small primary",
+                    )
+                  : null,
+                r.twoFactor
+                  ? btn(
+                      "Reset 2-step",
+                      () =>
+                        confirmAction(
+                          "Reset two-step sign-in",
+                          "Let " + r.name + " sign in with only a password until they set it up again?",
+                          "Reset",
+                          async () => {
+                            await api("DELETE", "/api/users/" + enc(r.name) + "/2fa");
+                            load().catch(fail);
+                          },
+                        ),
+                      "small",
+                    )
+                  : null,
+                btn("Enroll QR", () => enrollQR(r.name), "small"),
+                h("a", { class: "button small", href: "/api/package?type=cert&user=" + enc(r.name) }, "Package"),
+                btn("Password", () => setPassword(r), "small"),
+                btn("Edit", () => editUser(r), "small"),
+              ],
             },
           ],
           users,
-          "No users."
-        )
+          "No users.",
+        ),
       );
       search.apply();
     };
@@ -3583,7 +5795,25 @@
         const r = await api("POST", "/api/connect/enroll", { user: name, hours: 24 });
         modal(
           "Enroll a device for " + name,
-          h("div", null, h("p", null, "Scan with ATAK (Settings, Network, Servers, Add, Scan QR). The code works once, until " + fmtTime(r.expires) + "."), qrImg(r.atak), h("p", { class: "small" }, "iTAK: scan the quick connect code on the Connect page and use the one-time code ", h("b", { class: "mono" }, r.token), " as the password."))
+          h(
+            "div",
+            null,
+            h(
+              "p",
+              null,
+              "Scan with ATAK (Settings, Network, Servers, Add, Scan QR). The code works once, until " +
+                fmtTime(r.expires) +
+                ".",
+            ),
+            qrImg(r.atak),
+            h(
+              "p",
+              { class: "small" },
+              "iTAK: scan the quick connect code on the Connect page and use the one-time code ",
+              h("b", { class: "mono" }, r.token),
+              " as the password.",
+            ),
+          ),
         );
       } catch (e) {
         fail(e);
@@ -3594,11 +5824,23 @@
       const f = h(
         "form",
         { class: "grid" },
-        field("Name", input("uname", "", { required: true, autocomplete: "off", autocapitalize: "none" }), "Letters, numbers, dot, dash and underscore."),
-        field("Password", input("upw", "", { type: "password", autocomplete: "new-password" }), "Leave empty to generate one."),
-        field("Groups", input("ugroups", ""), "Comma separated; new groups are created. Existing: " + (names.join(", ") || "-")),
+        field(
+          "Name",
+          input("uname", "", { required: true, autocomplete: "off", autocapitalize: "none" }),
+          "Letters, numbers, dot, dash and underscore.",
+        ),
+        field(
+          "Password",
+          input("upw", "", { type: "password", autocomplete: "new-password" }),
+          "Leave empty to generate one.",
+        ),
+        field(
+          "Groups",
+          input("ugroups", ""),
+          "Comma separated; new groups are created. Existing: " + (names.join(", ") || "-"),
+        ),
         field("Callsign", input("ucs", "")),
-        field("Administrator", checkbox("uadmin", false, "Can manage this server"))
+        field("Administrator", checkbox("uadmin", false, "Can manage this server")),
       );
       modal("Add user", f, [
         { label: "Cancel" },
@@ -3606,10 +5848,29 @@
           label: "Create",
           primary: true,
           run: async () => {
-            const r = await api("POST", "/api/users", { name: val(f, "uname"), password: val(f, "upw"), admin: val(f, "uadmin"), groups: splitList(val(f, "ugroups")), callsign: val(f, "ucs") || undefined });
+            const r = await api("POST", "/api/users", {
+              name: val(f, "uname"),
+              password: val(f, "upw"),
+              admin: val(f, "uadmin"),
+              groups: splitList(val(f, "ugroups")),
+              callsign: val(f, "ucs") || undefined,
+            });
             load().catch(fail);
             if (r.password) {
-              modal("User created", h("div", null, h("p", null, "Password for " + r.user.name + ":"), h("p", { class: "mono" }, h("b", null, r.password)), h("p", { class: "muted" }, "Share it with the user. It is not shown again.")), [{ label: "Copy password", run: () => (copy(r.password), true) }, { label: "Done", primary: true }]);
+              modal(
+                "User created",
+                h(
+                  "div",
+                  null,
+                  h("p", null, "Password for " + r.user.name + ":"),
+                  h("p", { class: "mono" }, h("b", null, r.password)),
+                  h("p", { class: "muted" }, "Share it with the user. It is not shown again."),
+                ),
+                [
+                  { label: "Copy password", run: () => (copy(r.password), true) },
+                  { label: "Done", primary: true },
+                ],
+              );
             } else {
               toast("User created");
             }
@@ -3618,42 +5879,93 @@
       ]);
     };
     const editUser = async (u) => {
-      const f = h(
+      const userForm = h(
         "form",
         { class: "grid" },
         field("Callsign", input("ecs", u.callsign)),
-        field("Team", select("eteam", ["", "Cyan", "White", "Yellow", "Orange", "Magenta", "Red", "Maroon", "Purple", "Dark Blue", "Blue", "Teal", "Green", "Dark Green", "Brown"], u.team)),
-        field("Team role", select("erole", ["", "Team Member", "Team Lead", "HQ", "Sniper", "Medic", "Forward Observer", "RTO", "K9"], u.teamRole)),
+        field(
+          "Team",
+          select(
+            "eteam",
+            [
+              "",
+              "Cyan",
+              "White",
+              "Yellow",
+              "Orange",
+              "Magenta",
+              "Red",
+              "Maroon",
+              "Purple",
+              "Dark Blue",
+              "Blue",
+              "Teal",
+              "Green",
+              "Dark Green",
+              "Brown",
+            ],
+            u.team,
+          ),
+        ),
+        field(
+          "Team role",
+          select(
+            "erole",
+            ["", "Team Member", "Team Lead", "HQ", "Sniper", "Medic", "Forward Observer", "RTO", "K9"],
+            u.teamRole,
+          ),
+        ),
         field("Receives from", input("ein", (u.in || []).join(", ")), "Groups whose traffic this user receives."),
         field("Sends to", input("eout", (u.out || []).join(", ")), "Groups this user's traffic goes to."),
         field("Administrator", checkbox("eadmin", u.admin, "Can manage this server")),
         field("Disabled", checkbox("edis", u.disabled, "Cannot sign in or connect")),
-        field("Note", input("enote", u.note))
+        field("Note", input("enote", u.note)),
       );
-      modal("Edit " + u.name, f, [
+      modal("Edit " + u.name, userForm, [
         {
           label: "Delete user",
           run: () =>
-            confirmAction("Delete user", "Delete " + u.name + " and revoke all of its certificates?", "Delete", async () => {
-              await api("DELETE", "/api/users/" + enc(u.name));
-              load().catch(fail);
-            }),
+            confirmAction(
+              "Delete user",
+              "Delete " + u.name + " and revoke all of its certificates?",
+              "Delete",
+              async () => {
+                await api("DELETE", "/api/users/" + enc(u.name));
+                load().catch(fail);
+              },
+            ),
         },
         {
           label: "Revoke certificates",
           run: () =>
-            confirmAction("Revoke certificates", "Revoke every certificate issued to " + u.name + "? Devices using them are disconnected and must enroll again.", "Revoke", async () => {
-              const r = await api("POST", "/api/users/" + enc(u.name) + "/revoke");
-              toast("Revoked " + (r.revoked || 0) + " certificate(s)");
-              load().catch(fail);
-            }),
+            confirmAction(
+              "Revoke certificates",
+              "Revoke every certificate issued to " +
+                u.name +
+                "? Devices using them are disconnected and must enroll again.",
+              "Revoke",
+              async () => {
+                const r = await api("POST", "/api/users/" + enc(u.name) + "/revoke");
+                toast("Revoked " + (r.revoked || 0) + " certificate(s)");
+                load().catch(fail);
+              },
+            ),
         },
         { label: "Cancel" },
         {
           label: "Save",
           primary: true,
           run: async () => {
-            await api("PUT", "/api/users/" + enc(u.name), { callsign: val(f, "ecs"), team: val(f, "eteam"), teamRole: val(f, "erole"), in: splitList(val(f, "ein")), out: splitList(val(f, "eout")), admin: val(f, "eadmin"), disabled: val(f, "edis"), note: val(f, "enote") });
+            await api("PUT", "/api/users/" + enc(u.name), {
+              callsign: val(userForm, "ecs"),
+              team: val(userForm, "eteam"),
+              teamRole: val(userForm, "erole"),
+              in: splitList(val(userForm, "ein")),
+              out: splitList(val(userForm, "eout")),
+              admin: val(userForm, "eadmin"),
+              disabled: val(userForm, "edis"),
+              note: val(userForm, "enote"),
+            });
             toast("Saved");
             load().catch(fail);
           },
@@ -3661,7 +5973,15 @@
       ]);
     };
     const setPassword = (u) => {
-      const f = h("form", { class: "grid" }, field("New password", input("npw", "", { type: "password", autocomplete: "new-password" }), "At least 8 characters. Leave empty to generate one."));
+      const f = h(
+        "form",
+        { class: "grid" },
+        field(
+          "New password",
+          input("npw", "", { type: "password", autocomplete: "new-password" }),
+          "At least 8 characters. Leave empty to generate one.",
+        ),
+      );
       modal("Password for " + u.name, f, [
         { label: "Cancel" },
         {
@@ -3677,7 +5997,11 @@
               pw = Array.from(b, (x, i) => (i && i % 4 === 0 ? "-" : "") + a[x % a.length]).join("");
             }
             await api("PUT", "/api/users/" + enc(u.name), { password: pw });
-            if (generated) modal("New password", h("p", { class: "mono" }, h("b", null, pw)), [{ label: "Copy", run: () => (copy(pw), true) }, { label: "Done", primary: true }]);
+            if (generated)
+              modal("New password", h("p", { class: "mono" }, h("b", null, pw)), [
+                { label: "Copy", run: () => (copy(pw), true) },
+                { label: "Done", primary: true },
+              ]);
             else toast("Password changed");
           },
         },
@@ -3687,11 +6011,21 @@
   }
 
   async function pageGroups(main) {
-    pageHead(main, "Groups", "Groups (channels) decide who sees whose traffic. Users receive from their receive groups and send to their send groups.");
+    pageHead(
+      main,
+      "Groups",
+      "Groups (channels) decide who sees whose traffic. Users receive from their receive groups and send to their send groups.",
+    );
     const box = h("div");
     const name = input("gname", "", { placeholder: "Group name" });
     const desc = input("gdesc", "", { placeholder: "Description" });
-    const form = h("form", { class: "inline" }, name, desc, h("button", { type: "submit", class: "primary" }, icon("plus", 16), "Add group"));
+    const form = h(
+      "form",
+      { class: "inline" },
+      name,
+      desc,
+      h("button", { type: "submit", class: "primary" }, icon("plus", 16), "Add group"),
+    );
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       try {
@@ -3719,15 +6053,20 @@
                 r.system
                   ? h("span", { class: "muted" }, "default")
                   : btn("Delete", () =>
-                      confirmAction("Delete group", "Delete group " + r.name + "? Members lose access to it.", "Delete", async () => {
-                        await api("DELETE", "/api/groups/" + enc(r.name));
-                        load().catch(fail);
-                      })
+                      confirmAction(
+                        "Delete group",
+                        "Delete group " + r.name + "? Members lose access to it.",
+                        "Delete",
+                        async () => {
+                          await api("DELETE", "/api/groups/" + enc(r.name));
+                          load().catch(fail);
+                        },
+                      ),
                     ),
             },
           ],
-          list
-        )
+          list,
+        ),
       );
     };
     await load();
@@ -3740,7 +6079,7 @@
       "Share traffic in both directions with other servers: another GolangTAKServer, TAK Server, OpenTAKServer, FreeTAKServer, zyrntopo-tak-server, or any software that speaks CoT.",
       btn("Use a link code", () => joinCode(), "", "links"),
       btn("Create a link code", () => inviteCode(), "", "key"),
-      btn("Add link", () => editPeer(null), "primary", "plus")
+      btn("Add link", () => editPeer(null), "primary", "plus"),
     );
     const box = h("div");
     const fedBox = h("div");
@@ -3758,80 +6097,156 @@
               { title: "How", render: (r) => r[1] },
             ],
             [
-              ["Another GolangTAKServer", "Create a link code on one server and use it on the other. It sets up the encrypted connection, certificates and trust in one step."],
-              ["TAK Server", "Federation: turn it on below and exchange CA certificates, or add a link to its SSL port with a client certificate it issued."],
-              ["OpenTAKServer", "Add a link to its SSL port 8089 with a certificate from OpenTAKServer, or to its TCP port 8088 on a trusted network."],
+              [
+                "Another GolangTAKServer",
+                "Create a link code on one server and use it on the other. It sets up the encrypted connection, certificates and trust in one step.",
+              ],
+              [
+                "TAK Server",
+                "Federation: turn it on below and exchange CA certificates, or add a link to its SSL port with a client certificate it issued.",
+              ],
+              [
+                "OpenTAKServer",
+                "Add a link to its SSL port 8089 with a certificate from OpenTAKServer, or to its TCP port 8088 on a trusted network.",
+              ],
               ["FreeTAKServer", "Add a link to its TCP port 8087, or its SSL port 8089 with a certificate."],
               ["zyrntopo-tak-server and browser software", "Add a WebSocket link (ws:// or wss://)."], // nosemgrep -- help text naming the schemes
-            ]
-          )
-        )
+            ],
+          ),
+        ),
       ),
       h("h2", null, "Links"),
       box,
       h("h2", null, "Federation"),
-      fedBox
+      fedBox,
     );
     const clusterBox = h("div");
     main.append(h("h2", null, "Cluster"), clusterBox);
     const loadCluster = async () => {
-      const st = await api("GET", "/api/cluster");
+      const clusterStatus = await api("GET", "/api/cluster");
       const actions = h(
         "div",
         { class: "cluster-actions" },
-        btn(st.enabled ? "Add a node" : "Start a cluster", async () => {
-          const r = await api("POST", "/api/cluster/invite");
-          const code = h("textarea", { readOnly: true, rows: 6, style: "font-size:12px" });
-          code.value = r.code;
-          modal(
-            "Cluster code ready",
-            h(
-              "div",
-              null,
-              h("p", null, "On the new server, open Server links, choose ", h("b", null, "Join a cluster"), " and paste this. Or run ", h("span", { class: "mono" }, "golangtakserver cluster join CODE"), " there."),
-              code,
-              h("p", { class: "small muted" }, "The code contains this cluster's certificate authority, so send it privately. Use it on a fresh server: the new node takes the cluster's users, devices, missions and files.")
-            ),
-            [{ label: "Copy code", run: () => (copy(r.code), true) }, { label: "Done", primary: true }]
-          );
-          loadCluster().catch(fail);
-        }, "", "key"),
-        btn("Join a cluster", () => {
-          const f = h("form", { class: "grid" }, field("Cluster code", h("textarea", { id: "ccode", rows: 5, required: true, placeholder: "golangtakserver-cluster:...", style: "font-size:12px" }), "Created on a node of the cluster under Server links, Cluster."));
-          modal("Join a cluster", f, [
-            { label: "Cancel" },
-            {
-              label: "Join and restart",
-              primary: true,
-              run: async () => {
-                await api("POST", "/api/cluster/join", { code: f.querySelector("#ccode").value });
-                toast("Joined. Restarting with the cluster's certificate authority...");
+        btn(
+          clusterStatus.enabled ? "Add a node" : "Start a cluster",
+          async () => {
+            const r = await api("POST", "/api/cluster/invite");
+            const code = h("textarea", { readOnly: true, rows: 6, style: "font-size:12px" });
+            code.value = r.code;
+            modal(
+              "Cluster code ready",
+              h(
+                "div",
+                null,
+                h(
+                  "p",
+                  null,
+                  "On the new server, open Server links, choose ",
+                  h("b", null, "Join a cluster"),
+                  " and paste this. Or run ",
+                  h("span", { class: "mono" }, "golangtakserver cluster join CODE"),
+                  " there.",
+                ),
+                code,
+                h(
+                  "p",
+                  { class: "small muted" },
+                  "The code contains this cluster's certificate authority, so send it privately. Use it on a fresh server: the new node takes the cluster's users, devices, missions and files.",
+                ),
+              ),
+              [
+                { label: "Copy code", run: () => (copy(r.code), true) },
+                { label: "Done", primary: true },
+              ],
+            );
+            loadCluster().catch(fail);
+          },
+          "",
+          "key",
+        ),
+        btn(
+          "Join a cluster",
+          () => {
+            const f = h(
+              "form",
+              { class: "grid" },
+              field(
+                "Cluster code",
+                h("textarea", {
+                  id: "ccode",
+                  rows: 5,
+                  required: true,
+                  placeholder: "golangtakserver-cluster:...",
+                  style: "font-size:12px",
+                }),
+                "Created on a node of the cluster under Server links, Cluster.",
+              ),
+            );
+            modal("Join a cluster", f, [
+              { label: "Cancel" },
+              {
+                label: "Join and restart",
+                primary: true,
+                run: async () => {
+                  await api("POST", "/api/cluster/join", { code: f.querySelector("#ccode").value });
+                  toast("Joined. Restarting with the cluster's certificate authority...");
+                },
               },
-            },
-          ]);
-        }, "", "links"),
-        st.enabled
-          ? btn("Leave the cluster", () =>
-              confirmAction("Leave the cluster", "Stop sharing data and traffic with the other nodes? This server keeps its data and certificates.", "Leave", async () => {
-                await api("POST", "/api/cluster/leave");
-                loadCluster().catch(fail);
-              }), "danger")
-          : null
+            ]);
+          },
+          "",
+          "links",
+        ),
+        clusterStatus.enabled
+          ? btn(
+              "Leave the cluster",
+              () =>
+                confirmAction(
+                  "Leave the cluster",
+                  "Stop sharing data and traffic with the other nodes? This server keeps its data and certificates.",
+                  "Leave",
+                  async () => {
+                    await api("POST", "/api/cluster/leave");
+                    loadCluster().catch(fail);
+                  },
+                ),
+              "danger",
+            )
+          : null,
       );
-      const intro = h("p", { class: "muted" }, st.enabled
-        ? "This server is a node of a cluster. Nodes share users, groups, certificates, missions, files and devices, and pass live traffic to each other, so devices can connect to any node."
-        : "Run several servers as one: devices connect to any node, and users, certificates, missions, files and live traffic are shared. Start a cluster here, then join other servers to it.");
+      const intro = h(
+        "p",
+        { class: "muted" },
+        clusterStatus.enabled
+          ? "This server is a node of a cluster. Nodes share users, groups, certificates, missions, files and devices, and pass live traffic to each other, so devices can connect to any node."
+          : "Run several servers as one: devices connect to any node, and users, certificates, missions, files and live traffic are shared. Start a cluster here, then join other servers to it.",
+      );
       const rows = table(
         [
-          { title: "Node", render: (n) => h("div", null, h("b", null, n.name), h("div", { class: "small muted mono" }, n.url || "")) },
-          { title: "State", render: (n) => pill(n.state === "connected" ? (n.synced ? "ok" : "waiting") : "connecting", n.state === "connected" ? (n.synced ? "In sync" : "Syncing") : "Connecting") },
+          {
+            title: "Node",
+            render: (n) => h("div", null, h("b", null, n.name), h("div", { class: "small muted mono" }, n.url || "")),
+          },
+          {
+            title: "State",
+            render: (n) => {
+              if (n.state !== "connected") return pill("connecting", "Connecting");
+              return n.synced ? pill("ok", "In sync") : pill("waiting", "Syncing");
+            },
+          },
           { title: "Devices", render: (n) => (n.state === "connected" ? String(n.devices) : "") },
-          { title: "Messages", render: (n) => (n.state === "connected" ? Number(n.received || 0).toLocaleString() + " in, " + Number(n.sent || 0).toLocaleString() + " out" : n.error || "") },
+          {
+            title: "Messages",
+            render: (n) =>
+              n.state === "connected"
+                ? Number(n.received || 0).toLocaleString() + " in, " + Number(n.sent || 0).toLocaleString() + " out"
+                : n.error || "",
+          },
         ],
-        st.nodes || [],
-        st.enabled ? "No other nodes are connected yet." : null
+        clusterStatus.nodes || [],
+        clusterStatus.enabled ? "No other nodes are connected yet." : null,
       );
-      clear(clusterBox).append(intro, actions, st.enabled ? rows : "");
+      clear(clusterBox).append(intro, actions, clusterStatus.enabled ? rows : "");
     };
     loadCluster().catch(fail);
     let cfg;
@@ -3857,78 +6272,231 @@
               render: (r) => {
                 const s = status.find((x) => x.name === r.name);
                 if (!r.enabled) return h("span", { class: "pill" }, "disabled");
-                return s ? h("div", null, pill(s.state), s.error ? h("div", { class: "small muted", style: "margin-top:4px" }, s.error) : null) : "-";
+                return s
+                  ? h(
+                      "div",
+                      null,
+                      pill(s.state),
+                      s.error ? h("div", { class: "small muted", style: "margin-top:4px" }, s.error) : null,
+                    )
+                  : "-";
               },
             },
             {
               title: "",
               cls: "actions",
               render: (r) => [
-                btn(r.enabled ? "Disable" : "Enable", () => save(peers.map((p) => (p.name === r.name ? Object.assign({}, p, { enabled: !p.enabled }) : p))).catch(fail)),
+                btn(r.enabled ? "Disable" : "Enable", () =>
+                  save(peers.map((p) => (p.name === r.name ? Object.assign({}, p, { enabled: !p.enabled }) : p))).catch(
+                    fail,
+                  ),
+                ),
                 btn("Edit", () => editPeer(r)),
-                btn("Delete", () => confirmAction("Delete link", "Delete the link " + r.name + "?", "Delete", () => save(peers.filter((p) => p.name !== r.name)))),
+                btn("Delete", () =>
+                  confirmAction("Delete link", "Delete the link " + r.name + "?", "Delete", () =>
+                    save(peers.filter((p) => p.name !== r.name)),
+                  ),
+                ),
               ],
             },
           ],
           peers,
-          h("span", null, "No links yet. Linking two GolangTAKServer instances? Use ", h("b", null, "Create a link code"), " on one and ", h("b", null, "Use a link code"), " on the other.")
-        )
+          h(
+            "span",
+            null,
+            "No links yet. Linking two GolangTAKServer instances? Use ",
+            h("b", null, "Create a link code"),
+            " on one and ",
+            h("b", null, "Use a link code"),
+            " on the other.",
+          ),
+        ),
       );
       const fed = await api("GET", "/api/federation");
-      const f = cfg.federation || {};
+      const federation = cfg.federation || {};
       const form = h(
         "form",
         { class: "grid" },
-        field("Enabled", checkbox("fen", f.enabled, "Accept TAK Server federation connections")),
-        field("Federation v1 port", input("fport", cfg.ports.federation || 9000, { type: "number", min: 0, max: 65535 }), "TAK Server protocol version 1. 0 turns it off."),
-        field("Federation v2 port", input("fport2", cfg.ports.federationV2 || 9001, { type: "number", min: 0, max: 65535 }), "TAK Server protocol version 2 (gRPC). 0 turns it off."),
-        field("Missions", checkbox("fmis", !f.disableMissionFederation, "Share public missions, their files and logs over federation v2")),
-        field("Deletes", checkbox("fdel", f.allowFederatedDelete, "Let federates delete shared missions and mission content")),
-        field("Groups", input("fgroups", (f.groups || []).join(", ")), "Traffic from these groups is shared with federates."),
-        field("Trusted CAs", h("textarea", { id: "fcas" }, (f.trustedCAs || []).join("\n")), "PEM certificates of the federates' certificate authorities."),
-        field("Data feeds", checkbox("ffeeds", !f.disableDataFeedFederation, "Share data feeds with federates")),
-        field("CA download", checkbox("fcad", f.caDownload, "Let federates download this server's CA certificate")),
-        field("Package port", input("fhttps", f.httpsPort || "", { type: "number", min: 0, max: 65535, placeholder: "8444" }), "Federation v1 servers send data packages to this HTTPS port."),
-        field("Token sign-in", checkbox("ftok", (f.tokenAuth || {}).enabled, "Accept federates that sign in with a token instead of mutual TLS")),
-        field("Token port", input("ftokport", (f.tokenAuth || {}).port || "", { type: "number", min: 0, max: 65535, placeholder: "9002" })),
-        field("Tokens without certificates", checkbox("ftoknc", (f.tokenAuth || {}).allowWithoutTlsCertificate, "Issue tokens for a certificate sent in the request, without a TLS client certificate"), "For networks that inspect TLS traffic."),
-        field("File filter", checkbox("fff", (f.fileFilter || {}).enabled, "Do not share files with the extensions below")),
-        field("Blocked extensions", input("ffext", ((f.fileFilter || {}).extensions || []).join(", "), { placeholder: "pref" }), "Comma separated, without the dot."),
-        field("Reconnect catch-up", checkbox("fdis", (f.disruptionTolerance || {}).enabled, "Send missions' recent changes to federates that reconnect")),
-        field("Catch-up window (seconds)", input("fdisrec", (f.disruptionTolerance || {}).recencySeconds || "", { type: "number", min: 0, placeholder: "43200" })),
-        field("Unlimited catch-up", checkbox("fdisun", (f.disruptionTolerance || {}).unlimited, "Send everything that changed while the federate was away")),
-        h("div", { class: "full" }, btn("Save federation settings", async () => {
-          try {
-            const pems = (val(form, "fcas").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || []);
-            const r = await api("PUT", "/api/settings", {
-              federation: Object.assign({}, f, {
-                enabled: val(form, "fen"),
-                groups: splitList(val(form, "fgroups")),
-                trustedCAs: pems,
-                disableMissionFederation: !val(form, "fmis"),
-                allowFederatedDelete: val(form, "fdel"),
-                disableDataFeedFederation: !val(form, "ffeeds"),
-                caDownload: val(form, "fcad"),
-                httpsPort: num(form, "fhttps"),
-                tokenAuth: Object.assign({}, f.tokenAuth, { enabled: val(form, "ftok"), port: num(form, "ftokport"), allowWithoutTlsCertificate: val(form, "ftoknc") }),
-                fileFilter: { enabled: val(form, "fff"), extensions: splitList(val(form, "ffext")).map((x) => x.replace(/^\./, "")) },
-                disruptionTolerance: Object.assign({}, f.disruptionTolerance, { enabled: val(form, "fdis"), recencySeconds: num(form, "fdisrec"), unlimited: val(form, "fdisun") }),
-              }),
-              ports: Object.assign({}, cfg.ports, { federation: num(form, "fport"), federationV2: num(form, "fport2") }),
-            });
-            toast(r.restartRequired ? "Saved. Restart the server under Settings to apply." : "Saved");
-          } catch (e) {
-            fail(e);
-          }
-        }, "primary"))
+        field("Enabled", checkbox("fen", federation.enabled, "Accept TAK Server federation connections")),
+        field(
+          "Federation v1 port",
+          input("fport", cfg.ports.federation || DEFAULT_PORT.federationV1, { type: "number", min: 0, max: 65535 }),
+          "TAK Server protocol version 1. 0 turns it off.",
+        ),
+        field(
+          "Federation v2 port",
+          input("fport2", cfg.ports.federationV2 || DEFAULT_PORT.federationV2, { type: "number", min: 0, max: 65535 }),
+          "TAK Server protocol version 2 (gRPC). 0 turns it off.",
+        ),
+        field(
+          "Missions",
+          checkbox(
+            "fmis",
+            !federation.disableMissionFederation,
+            "Share public missions, their files and logs over federation v2",
+          ),
+        ),
+        field(
+          "Deletes",
+          checkbox("fdel", federation.allowFederatedDelete, "Let federates delete shared missions and mission content"),
+        ),
+        field(
+          "Groups",
+          input("fgroups", (federation.groups || []).join(", ")),
+          "Traffic from these groups is shared with federates.",
+        ),
+        field(
+          "Trusted CAs",
+          h("textarea", { id: "fcas" }, (federation.trustedCAs || []).join("\n")),
+          "PEM certificates of the federates' certificate authorities.",
+        ),
+        field(
+          "Data feeds",
+          checkbox("ffeeds", !federation.disableDataFeedFederation, "Share data feeds with federates"),
+        ),
+        field(
+          "CA download",
+          checkbox("fcad", federation.caDownload, "Let federates download this server's CA certificate"),
+        ),
+        field(
+          "Package port",
+          input("fhttps", federation.httpsPort || "", { type: "number", min: 0, max: 65535, placeholder: "8444" }),
+          "Federation v1 servers send data packages to this HTTPS port.",
+        ),
+        field(
+          "Token sign-in",
+          checkbox(
+            "ftok",
+            (federation.tokenAuth || {}).enabled,
+            "Accept federates that sign in with a token instead of mutual TLS",
+          ),
+        ),
+        field(
+          "Token port",
+          input("ftokport", (federation.tokenAuth || {}).port || "", {
+            type: "number",
+            min: 0,
+            max: 65535,
+            placeholder: "9002",
+          }),
+        ),
+        field(
+          "Tokens without certificates",
+          checkbox(
+            "ftoknc",
+            (federation.tokenAuth || {}).allowWithoutTlsCertificate,
+            "Issue tokens for a certificate sent in the request, without a TLS client certificate",
+          ),
+          "For networks that inspect TLS traffic.",
+        ),
+        field(
+          "File filter",
+          checkbox("fff", (federation.fileFilter || {}).enabled, "Do not share files with the extensions below"),
+        ),
+        field(
+          "Blocked extensions",
+          input("ffext", ((federation.fileFilter || {}).extensions || []).join(", "), { placeholder: "pref" }),
+          "Comma separated, without the dot.",
+        ),
+        field(
+          "Reconnect catch-up",
+          checkbox(
+            "fdis",
+            (federation.disruptionTolerance || {}).enabled,
+            "Send missions' recent changes to federates that reconnect",
+          ),
+        ),
+        field(
+          "Catch-up window (seconds)",
+          input("fdisrec", (federation.disruptionTolerance || {}).recencySeconds || "", {
+            type: "number",
+            min: 0,
+            placeholder: "43200",
+          }),
+        ),
+        field(
+          "Unlimited catch-up",
+          checkbox(
+            "fdisun",
+            (federation.disruptionTolerance || {}).unlimited,
+            "Send everything that changed while the federate was away",
+          ),
+        ),
+        h(
+          "div",
+          { class: "full" },
+          btn(
+            "Save federation settings",
+            async () => {
+              try {
+                const pems =
+                  val(form, "fcas").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || [];
+                const r = await api("PUT", "/api/settings", {
+                  federation: Object.assign({}, federation, {
+                    enabled: val(form, "fen"),
+                    groups: splitList(val(form, "fgroups")),
+                    trustedCAs: pems,
+                    disableMissionFederation: !val(form, "fmis"),
+                    allowFederatedDelete: val(form, "fdel"),
+                    disableDataFeedFederation: !val(form, "ffeeds"),
+                    caDownload: val(form, "fcad"),
+                    httpsPort: num(form, "fhttps"),
+                    tokenAuth: Object.assign({}, federation.tokenAuth, {
+                      enabled: val(form, "ftok"),
+                      port: num(form, "ftokport"),
+                      allowWithoutTlsCertificate: val(form, "ftoknc"),
+                    }),
+                    fileFilter: {
+                      enabled: val(form, "fff"),
+                      extensions: splitList(val(form, "ffext")).map((x) => x.replace(/^\./, "")),
+                    },
+                    disruptionTolerance: Object.assign({}, federation.disruptionTolerance, {
+                      enabled: val(form, "fdis"),
+                      recencySeconds: num(form, "fdisrec"),
+                      unlimited: val(form, "fdisun"),
+                    }),
+                  }),
+                  ports: Object.assign({}, cfg.ports, {
+                    federation: num(form, "fport"),
+                    federationV2: num(form, "fport2"),
+                  }),
+                });
+                toast(r.restartRequired ? "Saved. Restart the server under Settings to apply." : "Saved");
+              } catch (e) {
+                fail(e);
+              }
+            },
+            "primary",
+          ),
+        ),
       );
       clear(fedBox).append(
-        h("p", null, "Federation shares traffic with TAK Server instances that connect with mutual TLS. Give the other side this server's CA certificate (", h("a", { href: "/api/ca.pem" }, "download"), ") and add theirs below. To connect out to a federation server, add a link with a fed:// URL for version 1 or fed2:// for version 2."),
-        table([{ title: "Federate", key: "name" }, { title: "Address", key: "remote" }, { title: "Protocol", render: (r) => h("span", { class: "pill" }, r.version || "v1") }, { title: "Direction", key: "direction" }, { title: "Contacts", key: "contacts" }, { title: "Since", render: (r) => fmtAgo(r.since) }], (fed && fed.federates) || [], "No federates connected."),
+        h(
+          "p",
+          null,
+          "Federation shares traffic with TAK Server instances that connect with mutual TLS. Give the other side this server's CA certificate (",
+          h("a", { href: "/api/ca.pem" }, "download"),
+          ") and add theirs below. To connect out to a federation server, add a link with a fed:// URL for version 1 or fed2:// for version 2.",
+        ),
+        table(
+          [
+            { title: "Federate", key: "name" },
+            { title: "Address", key: "remote" },
+            { title: "Protocol", render: (r) => h("span", { class: "pill" }, r.version || "v1") },
+            { title: "Direction", key: "direction" },
+            { title: "Contacts", key: "contacts" },
+            { title: "Since", render: (r) => fmtAgo(r.since) },
+          ],
+          (fed && fed.federates) || [],
+          "No federates connected.",
+        ),
         form,
         fedCAPanel(cfg),
-        hubPanel(cfg.federationHub || {}, [...peers.map((p) => p.name), ...((fed && fed.federates) || []).map((f) => f.name)]),
-        hubGraphPanel(cfg.federationHub || {})
+        hubPanel(cfg.federationHub || {}, [
+          ...peers.map((p) => p.name),
+          ...((fed && fed.federates) || []).map((f) => f.name),
+        ]),
+        hubGraphPanel(cfg.federationHub || {}),
       );
     };
     const hubPanel = (hub, names) => {
@@ -3940,14 +6508,26 @@
       };
       const editRule = (idx) => {
         const r = idx >= 0 ? rules[idx] : { from: "", to: "*", types: [] };
-        const list = h("datalist", { id: "hubnames" }, ["*", ...new Set(names)].map((n) => h("option", { value: n })));
+        const list = h(
+          "datalist",
+          { id: "hubnames" },
+          ["*", ...new Set(names)].map((n) => h("option", { value: n })),
+        );
         const f = h(
           "form",
           { class: "grid" },
           list,
-          field("From", input("hfrom", r.from, { required: true, list: "hubnames", placeholder: "partner-a or *" }), "Link or federate name the traffic comes from. * matches any; names may end with *."),
+          field(
+            "From",
+            input("hfrom", r.from, { required: true, list: "hubnames", placeholder: "partner-a or *" }),
+            "Link or federate name the traffic comes from. * matches any; names may end with *.",
+          ),
           field("To", input("hto", r.to, { required: true, list: "hubnames", placeholder: "partner-b or *" })),
-          field("Only these types", input("htypes", (r.types || []).join(", "), { placeholder: "a-f-*, b-t-f" }), "Optional CoT types, comma separated. Empty passes everything.")
+          field(
+            "Only these types",
+            input("htypes", (r.types || []).join(", "), { placeholder: "a-f-*, b-t-f" }),
+            "Optional CoT types, comma separated. Empty passes everything.",
+          ),
         );
         modal(idx >= 0 ? "Edit rule" : "Add rule", f, [
           { label: "Cancel" },
@@ -3964,14 +6544,25 @@
         ]);
       };
       const on = checkbox("hub_on", hub.enabled, "Route traffic between links and federates only as the rules allow");
-      const broker = checkbox("hub_broker", hub.brokerOnly, "Broker only: do not show federated traffic on this server's own devices");
+      const broker = checkbox(
+        "hub_broker",
+        hub.brokerOnly,
+        "Broker only: do not show federated traffic on this server's own devices",
+      );
       const toggles = h("form", { class: "grid" }, field("Federation hub", on), field("Broker", broker));
-      for (const el of toggles.querySelectorAll("input")) el.addEventListener("change", () => saveHub({ enabled: val(toggles, "hub_on"), brokerOnly: val(toggles, "hub_broker"), rules }).catch(fail));
+      for (const el of toggles.querySelectorAll("input"))
+        el.addEventListener("change", () =>
+          saveHub({ enabled: val(toggles, "hub_on"), brokerOnly: val(toggles, "hub_broker"), rules }).catch(fail),
+        );
       return h(
         "div",
         null,
         h("h2", null, "Federation hub"),
-        h("p", { class: "muted" }, "Act as a hub between other servers: each partner links or federates here once, and the rules decide whose traffic reaches whom. Without the hub, traffic flows between all links that share groups."),
+        h(
+          "p",
+          { class: "muted" },
+          "Act as a hub between other servers: each partner links or federates here once, and the rules decide whose traffic reaches whom. Without the hub, traffic flows between all links that share groups.",
+        ),
         toggles,
         table(
           [
@@ -3981,28 +6572,58 @@
             {
               title: "",
               render: (r) =>
-                h("div", { class: "cluster-actions" }, btn("Edit", () => editRule(rules.indexOf(r)), "small", "edit"), btn("Delete", () => {
-                  rules.splice(rules.indexOf(r), 1);
-                  saveHub(Object.assign({}, hub, { rules })).catch(fail);
-                }, "small danger", "trash")),
+                h(
+                  "div",
+                  { class: "cluster-actions" },
+                  btn("Edit", () => editRule(rules.indexOf(r)), "small", "edit"),
+                  btn(
+                    "Delete",
+                    () => {
+                      rules.splice(rules.indexOf(r), 1);
+                      saveHub(Object.assign({}, hub, { rules })).catch(fail);
+                    },
+                    "small danger",
+                    "trash",
+                  ),
+                ),
             },
           ],
           rules,
-          "No rules yet. With the hub on and no rules, links and federates do not pass traffic to each other."
+          "No rules yet. With the hub on and no rules, links and federates do not pass traffic to each other.",
         ),
-        h("div", { class: "cluster-actions" }, btn("Add rule", () => editRule(-1), "primary", "plus"))
+        h(
+          "div",
+          { class: "cluster-actions" },
+          btn("Add rule", () => editRule(-1), "primary", "plus"),
+        ),
       );
     };
     const inviteCode = () => {
       const f = h(
         "form",
         { class: "grid" },
-        field("Other server", input("iname", "", { required: true, placeholder: "hq" }), "A short name for the server that will connect here, for example hq or partner-team."),
-        field("Groups", input("igroups", ""), "Groups the other server's traffic goes to, comma separated. Empty means the default group.")
+        field(
+          "Other server",
+          input("iname", "", { required: true, placeholder: "hq" }),
+          "A short name for the server that will connect here, for example hq or partner-team.",
+        ),
+        field(
+          "Groups",
+          input("igroups", ""),
+          "Groups the other server's traffic goes to, comma separated. Empty means the default group.",
+        ),
       );
       const addr = (cfg && cfg.address) || "";
       if (!addr || /^(127\.|localhost$|::1$)/.test(addr)) {
-        f.prepend(h("div", { class: "notice inv full" }, "This server's address is " + (addr || "not set") + ". The other server must be able to reach it; set the public address under Settings, General first."));
+        f.prepend(
+          h(
+            "div",
+            { class: "notice inv full" },
+            "This server's address is " +
+              (addr || "not set") +
+              ". The other server must be able to reach it; set the public address under Settings, General first.",
+          ),
+        );
       }
       modal("Create a link code", f, [
         { label: "Cancel" },
@@ -4010,7 +6631,10 @@
           label: "Create code",
           primary: true,
           run: async () => {
-            const r = await api("POST", "/api/links/invite", { name: val(f, "iname"), groups: splitList(val(f, "igroups")) });
+            const r = await api("POST", "/api/links/invite", {
+              name: val(f, "iname"),
+              groups: splitList(val(f, "igroups")),
+            });
             const code = h("textarea", { readOnly: true, rows: 6, style: "font-size:12px" });
             code.value = r.code;
             modal(
@@ -4018,11 +6642,32 @@
               h(
                 "div",
                 null,
-                h("p", null, "On the other GolangTAKServer instance, open Server links, choose ", h("b", null, "Use a link code"), " and paste this. Or run ", h("span", { class: "mono" }, "golangtakserver peer join CODE"), " there."),
+                h(
+                  "p",
+                  null,
+                  "On the other GolangTAKServer instance, open Server links, choose ",
+                  h("b", null, "Use a link code"),
+                  " and paste this. Or run ",
+                  h("span", { class: "mono" }, "golangtakserver peer join CODE"),
+                  " there.",
+                ),
                 code,
-                h("p", { class: "small muted" }, "It connects to " + r.url + " and is valid until " + fmtDate(r.expires) + ". Anyone with the code can link to this server, so send it privately. To cut the link later, delete the user " + r.user + ".")
+                h(
+                  "p",
+                  { class: "small muted" },
+                  "It connects to " +
+                    r.url +
+                    " and is valid until " +
+                    fmtDate(r.expires) +
+                    ". Anyone with the code can link to this server, so send it privately. To cut the link later, delete the user " +
+                    r.user +
+                    ".",
+                ),
               ),
-              [{ label: "Copy code", run: () => (copy(r.code), true) }, { label: "Done", primary: true }]
+              [
+                { label: "Copy code", run: () => (copy(r.code), true) },
+                { label: "Done", primary: true },
+              ],
             );
             load().catch(fail);
           },
@@ -4033,9 +6678,27 @@
       const f = h(
         "form",
         { class: "grid" },
-        field("Link code", h("textarea", { id: "jcode", rows: 5, required: true, placeholder: "golangtakserver-link:...", style: "font-size:12px" }), "Created on the other server under Server links, Create a link code."),
-        field("Name", input("jname", ""), "Optional. A short name for the link; the other server's name is used if empty."),
-        field("Groups", input("jgroups", ""), "Groups whose traffic is shared over the link, comma separated. Empty means the default group.")
+        field(
+          "Link code",
+          h("textarea", {
+            id: "jcode",
+            rows: 5,
+            required: true,
+            placeholder: "golangtakserver-link:...",
+            style: "font-size:12px",
+          }),
+          "Created on the other server under Server links, Create a link code.",
+        ),
+        field(
+          "Name",
+          input("jname", ""),
+          "Optional. A short name for the link; the other server's name is used if empty.",
+        ),
+        field(
+          "Groups",
+          input("jgroups", ""),
+          "Groups whose traffic is shared over the link, comma separated. Empty means the default group.",
+        ),
       );
       modal("Use a link code", f, [
         { label: "Cancel" },
@@ -4043,32 +6706,87 @@
           label: "Link servers",
           primary: true,
           run: async () => {
-            const r = await api("POST", "/api/links/join", { code: f.querySelector("#jcode").value, name: val(f, "jname"), groups: splitList(val(f, "jgroups")) });
+            const r = await api("POST", "/api/links/join", {
+              code: f.querySelector("#jcode").value,
+              name: val(f, "jname"),
+              groups: splitList(val(f, "jgroups")),
+            });
             toast("Linked as " + r.name + ". Connecting...");
             load().catch(fail);
-            setTimeout(() => load().catch(() => {}), 3000);
+            setTimeout(() => load().catch(() => {}), LIVE_REFRESH_MS);
           },
         },
       ]);
     };
     const kinds = [
-      ["golangtakserver", "Another GolangTAKServer", "tls://HOST:8089", "Easiest: use a link code instead. Otherwise sign in with a user name and password from the other server."],
-      ["takserver", "TAK Server", "tls://HOST:8089", "Use a client certificate (.p12) issued by the TAK Server and its truststore. For federation use fed2://HOST:9001 (version 2) or fed://HOST:9000 (version 1) and give each side the other's CA."],
-      ["takfed2", "TAK Server federation v2", "fed2://HOST:9001", "TAK Server federation version 2 over gRPC. This server presents its own certificate; give the TAK Server this server's CA and add the TAK Server's CA under Federation."],
-      ["takfed1", "TAK Server federation v1", "fed://HOST:9000", "TAK Server federation version 1. This server presents its own certificate; exchange CA certificates with the other side."],
-      ["ots", "OpenTAKServer", "tls://HOST:8089", "Use a certificate from OpenTAKServer, or tcp://HOST:8088 for its unencrypted port on a trusted network."],
-      ["fts", "FreeTAKServer", "tcp://HOST:8087", "FreeTAKServer accepts CoT on TCP 8087, or SSL on 8089 with a certificate."],
-      ["ws", "zyrntopo-tak-server or WebSocket software", "wss://HOST/", "One CoT XML event per WebSocket message. Use ws:// for unencrypted connections."], // nosemgrep -- help text naming the schemes
-      ["other", "Other CoT software", "tcp://HOST:PORT", "tcp://, tls:// (or ssl://), ws://, wss://, udp://, fed:// (federation v1), fed2:// (federation v2)."], // nosemgrep -- help text naming the schemes
+      [
+        "golangtakserver",
+        "Another GolangTAKServer",
+        "tls://HOST:8089",
+        "Easiest: use a link code instead. Otherwise sign in with a user name and password from the other server.",
+      ],
+      [
+        "takserver",
+        "TAK Server",
+        "tls://HOST:8089",
+        "Use a client certificate (.p12) issued by the TAK Server and its truststore. For federation use fed2://HOST:9001 (version 2) or fed://HOST:9000 (version 1) and give each side the other's CA.",
+      ],
+      [
+        "takfed2",
+        "TAK Server federation v2",
+        "fed2://HOST:9001",
+        "TAK Server federation version 2 over gRPC. This server presents its own certificate; give the TAK Server this server's CA and add the TAK Server's CA under Federation.",
+      ],
+      [
+        "takfed1",
+        "TAK Server federation v1",
+        "fed://HOST:9000",
+        "TAK Server federation version 1. This server presents its own certificate; exchange CA certificates with the other side.",
+      ],
+      [
+        "ots",
+        "OpenTAKServer",
+        "tls://HOST:8089",
+        "Use a certificate from OpenTAKServer, or tcp://HOST:8088 for its unencrypted port on a trusted network.",
+      ],
+      [
+        "fts",
+        "FreeTAKServer",
+        "tcp://HOST:8087",
+        "FreeTAKServer accepts CoT on TCP 8087, or SSL on 8089 with a certificate.",
+      ],
+      [
+        "ws",
+        "zyrntopo-tak-server or WebSocket software",
+        "wss://HOST/",
+        // nosemgrep -- help text and addresses naming the ws:// scheme, not a connection
+        "One CoT XML event per WebSocket message. Use ws:// for unencrypted connections.",
+      ],
+      [
+        "other",
+        "Other CoT software",
+        "tcp://HOST:PORT",
+        // nosemgrep -- help text and addresses naming the ws:// scheme, not a connection
+        "tcp://, tls:// (or ssl://), ws://, wss://, udp://, fed:// (federation v1), fed2:// (federation v2).",
+      ],
     ];
     const editPeer = (p) => {
       const isNew = !p;
       p = p || { enabled: true, direction: "both", groups: [] };
       const urlInput = input("purl", p.url, { required: true, placeholder: "tls://tak.example.org:8089" });
-      const urlField = field("URL", urlInput, "tcp://, tls:// (or ssl://), ws://, wss://, udp://, fed:// (federation v1), fed2:// (federation v2)."); // nosemgrep -- help text naming the schemes
+      const urlField = field(
+        "URL",
+        urlInput,
+        // nosemgrep -- help text and addresses naming the ws:// scheme, not a connection
+        "tcp://, tls:// (or ssl://), ws://, wss://, udp://, fed:// (federation v1), fed2:// (federation v2).",
+      );
       const hint = urlField[1].querySelector(".hint");
       let template = "";
-      const kindSel = select("pkind", kinds.map((k) => [k[0], k[1]]), "golangtakserver");
+      const kindSel = select(
+        "pkind",
+        kinds.map((k) => [k[0], k[1]]),
+        "golangtakserver",
+      );
       const applyKind = () => {
         const k = kinds.find((x) => x[0] === kindSel.value);
         if (!urlInput.value || urlInput.value === template) urlInput.value = k[2];
@@ -4077,42 +6795,77 @@
         hint.textContent = TR(k[3] + " Replace HOST with the other server's address.");
       };
       kindSel.addEventListener("change", applyKind);
-      const f = h(
+      const linkForm = h(
         "form",
         { class: "grid" },
         isNew ? field("Other side", kindSel) : null,
         field("Name", input("pname", p.name, { required: true, readOnly: !isNew })),
         urlField,
-        field("Direction", select("pdir", [["both", "Both ways"], ["out", "Send only"], ["in", "Receive only"]], p.direction || "both")),
-        field("Groups", input("pgroups", (p.groups || []).join(", ")), "Traffic from these groups is sent; received traffic goes to them. Empty means the default group."),
+        field(
+          "Direction",
+          select(
+            "pdir",
+            [
+              ["both", "Both ways"],
+              ["out", "Send only"],
+              ["in", "Receive only"],
+            ],
+            p.direction || "both",
+          ),
+        ),
+        field(
+          "Groups",
+          input("pgroups", (p.groups || []).join(", ")),
+          "Traffic from these groups is sent; received traffic goes to them. Empty means the default group.",
+        ),
         field("User name", input("puser", p.username || "", { autocomplete: "off" })),
         field("Password", input("ppw", p.password || "", { type: "password", autocomplete: "new-password" })),
         field("Client certificate", input("pcert", p.certFile || ""), "Path on this server to a .p12 or PEM file."),
-        field("Certificate password", input("pcertpw", p.certPassword || "", { type: "password", autocomplete: "new-password" })),
-        field("Trusted CA", input("ptrust", p.trustFile || ""), "Path on this server to the other server's CA (.pem or .p12)."),
-        field("Options", h("div", null, checkbox("pins", p.insecure, "Do not verify the other server's certificate"), h("br"), checkbox("pnop", p.noPresence, "Do not announce this server as a contact"))),
-        field("Area", input("parea", p.area || "", { placeholder: "south, west, north, east" }), "Optional. Only share and accept map items inside this box, for example 34.0, -118.5, 34.3, -118.1. Chat, alerts and direct messages always pass.")
+        field(
+          "Certificate password",
+          input("pcertpw", p.certPassword || "", { type: "password", autocomplete: "new-password" }),
+        ),
+        field(
+          "Trusted CA",
+          input("ptrust", p.trustFile || ""),
+          "Path on this server to the other server's CA (.pem or .p12).",
+        ),
+        field(
+          "Options",
+          h(
+            "div",
+            null,
+            checkbox("pins", p.insecure, "Do not verify the other server's certificate"),
+            h("br"),
+            checkbox("pnop", p.noPresence, "Do not announce this server as a contact"),
+          ),
+        ),
+        field(
+          "Area",
+          input("parea", p.area || "", { placeholder: "south, west, north, east" }),
+          "Optional. Only share and accept map items inside this box, for example 34.0, -118.5, 34.3, -118.1. Chat, alerts and direct messages always pass.",
+        ),
       );
       if (isNew) applyKind();
-      modal(isNew ? "Add server link" : "Edit " + p.name, f, [
+      modal(isNew ? "Add server link" : "Edit " + p.name, linkForm, [
         { label: "Cancel" },
         {
           label: "Save",
           primary: true,
           run: async () => {
             const next = Object.assign({}, p, {
-              name: val(f, "pname"),
-              url: val(f, "purl"),
-              direction: val(f, "pdir"),
-              groups: splitList(val(f, "pgroups")),
-              username: val(f, "puser") || undefined,
-              password: val(f, "ppw") || undefined,
-              certFile: val(f, "pcert") || undefined,
-              certPassword: val(f, "pcertpw") || undefined,
-              trustFile: val(f, "ptrust") || undefined,
-              insecure: val(f, "pins") || undefined,
-              noPresence: val(f, "pnop") || undefined,
-              area: val(f, "parea") || undefined,
+              name: val(linkForm, "pname"),
+              url: val(linkForm, "purl"),
+              direction: val(linkForm, "pdir"),
+              groups: splitList(val(linkForm, "pgroups")),
+              username: val(linkForm, "puser") || undefined,
+              password: val(linkForm, "ppw") || undefined,
+              certFile: val(linkForm, "pcert") || undefined,
+              certPassword: val(linkForm, "pcertpw") || undefined,
+              trustFile: val(linkForm, "ptrust") || undefined,
+              insecure: val(linkForm, "pins") || undefined,
+              noPresence: val(linkForm, "pnop") || undefined,
+              area: val(linkForm, "parea") || undefined,
               enabled: p.enabled !== false,
             });
             const peers = (cfg.peers || []).filter((x) => x.name !== next.name);
@@ -4126,22 +6879,36 @@
   }
 
   async function pagePlugins(main) {
-    pageHead(main, "Plugins and profiles", "Run your own programs alongside the server, publish ATAK plugins through the update server, and push settings to devices.");
+    pageHead(
+      main,
+      "Plugins and profiles",
+      "Run your own programs alongside the server, publish ATAK plugins through the update server, and push settings to devices.",
+    );
     const spBox = h("div");
     main.append(
       h("h2", null, "Server plugins"),
-      h("p", null, "Programs that run next to GolangTAKServer and use its API: bots, bridges to other systems, alerting, logging. GolangTAKServer starts them, gives each one an API token, and restarts them if they stop. For safety, plugins are installed only on the server itself, with ", h("span", { class: "mono" }, "golangtakserver plugin install FOLDER, ZIP or URL"), " or ", h("span", { class: "mono" }, "golangtakserver plugin add NAME COMMAND"), ". Plugins with a settings form can be configured here, and plugins with pages appear in the menu."),
-      spBox
+      h(
+        "p",
+        null,
+        "Programs that run next to GolangTAKServer and use its API: bots, bridges to other systems, alerting, logging. GolangTAKServer starts them, gives each one an API token, and restarts them if they stop. For safety, plugins are installed only on the server itself, with ",
+        h("span", { class: "mono" }, "golangtakserver plugin install FOLDER, ZIP or URL"),
+        " or ",
+        h("span", { class: "mono" }, "golangtakserver plugin add NAME COMMAND"),
+        ". Plugins with a settings form can be configured here, and plugins with pages appear in the menu.",
+      ),
+      spBox,
     );
     const showLogs = async (name) => {
       const view = h("div", { class: "log-view", style: "height:50vh" });
       const fill = async () => {
         const lines = await api("GET", "/api/server-plugins/" + enc(name) + "/logs");
-        clear(view).append(...lines.map((l) => h("div", { class: /GolangTAKServer: .*(exited|failed)/.test(l) ? "warn" : "" }, l)));
+        clear(view).append(
+          ...lines.map((l) => h("div", { class: /GolangTAKServer: .*(exited|failed)/.test(l) ? "warn" : "" }, l)),
+        );
         view.scrollTop = view.scrollHeight;
       };
       await fill();
-      const t = setInterval(() => fill().catch(() => {}), 3000);
+      const t = setInterval(() => fill().catch(() => {}), LIVE_REFRESH_MS);
       const close = modal("Output of " + name, view, [{ label: "Close", primary: true }]);
       const obs = new MutationObserver(() => {
         if (!document.body.contains(view)) {
@@ -4164,9 +6931,14 @@
           if (st.type === "bool") el = checkbox(id, v === "true", st.label || st.key);
           else if (st.type === "select") el = select(id, [["", "-"]].concat((st.options || []).map((o) => [o, o])), v);
           else if (st.type === "textarea") el = h("textarea", { id: id, rows: 4 }, v);
-          else el = input(id, v, { type: st.type === "number" ? "number" : st.type === "secret" ? "password" : "text", required: !!st.required, autocomplete: "off" });
+          else
+            el = input(id, v, {
+              type: { number: "number", secret: "password" }[st.type] || "text",
+              required: !!st.required,
+              autocomplete: "off",
+            });
           return field(st.type === "bool" ? "" : st.label || st.key, el, st.help);
-        })
+        }),
       );
       modal("Settings for " + r.name, f, [
         { label: "Cancel" },
@@ -4191,40 +6963,91 @@
       clear(spBox).append(
         table(
           [
-            { title: "Name", render: (r) => h("div", null, h("b", null, r.name), r.version ? h("span", { class: "muted small" }, " " + r.version) : null, r.description ? h("div", { class: "small muted" }, r.description) : null) },
-            { title: "State", render: (r) => h("div", null, r.state === "disabled" ? h("span", { class: "pill" }, "disabled") : pill(r.state), r.lastExit && r.state !== "running" ? h("div", { class: "small muted", style: "margin-top:4px" }, r.lastExit) : null) },
+            {
+              title: "Name",
+              render: (r) =>
+                h(
+                  "div",
+                  null,
+                  h("b", null, r.name),
+                  r.version ? h("span", { class: "muted small" }, " " + r.version) : null,
+                  r.description ? h("div", { class: "small muted" }, r.description) : null,
+                ),
+            },
+            {
+              title: "State",
+              render: (r) =>
+                h(
+                  "div",
+                  null,
+                  r.state === "disabled" ? h("span", { class: "pill" }, "disabled") : pill(r.state),
+                  r.lastExit && r.state !== "running"
+                    ? h("div", { class: "small muted", style: "margin-top:4px" }, r.lastExit)
+                    : null,
+                ),
+            },
             { title: "Process", cls: "num", render: (r) => (r.pid ? String(r.pid) : "-") },
             { title: "Restarts", cls: "num", render: (r) => String(r.restarts) },
-            { title: "Command", render: (r) => h("span", { class: "mono small break" }, [r.command].concat(r.args || []).join(" ")) },
+            {
+              title: "Command",
+              render: (r) => h("span", { class: "mono small break" }, [r.command].concat(r.args || []).join(" ")),
+            },
             {
               title: "",
               cls: "actions",
               render: (r) => [
-                r.url && r.state === "running" ? h("a", { class: "button small primary", href: "#/plugin/" + enc(r.name) }, "Open") : null,
+                r.url && r.state === "running"
+                  ? h("a", { class: "button small primary", href: "#/plugin/" + enc(r.name) }, "Open")
+                  : null,
                 r.schema && r.schema.length ? btn("Settings", () => pluginSettings(r), "small") : null,
                 btn("Output", () => showLogs(r.name).catch(fail), "small"),
-                btn("Restart", async () => {
-                  await api("POST", "/api/server-plugins/" + enc(r.name) + "/restart").catch(fail);
-                  setTimeout(() => loadServerPlugins().catch(() => {}), 800);
-                }, "small"),
-                btn(r.enabled ? "Disable" : "Enable", async () => {
-                  await api("POST", "/api/server-plugins/" + enc(r.name) + "/" + (r.enabled ? "disable" : "enable")).catch(fail);
-                  setTimeout(() => loadServerPlugins().catch(() => {}), 800);
-                }, "small"),
+                btn(
+                  "Restart",
+                  async () => {
+                    await api("POST", "/api/server-plugins/" + enc(r.name) + "/restart").catch(fail);
+                    setTimeout(() => loadServerPlugins().catch(() => {}), PLUGIN_RELOAD_MS);
+                  },
+                  "small",
+                ),
+                btn(
+                  r.enabled ? "Disable" : "Enable",
+                  async () => {
+                    await api(
+                      "POST",
+                      "/api/server-plugins/" + enc(r.name) + "/" + (r.enabled ? "disable" : "enable"),
+                    ).catch(fail);
+                    setTimeout(() => loadServerPlugins().catch(() => {}), PLUGIN_RELOAD_MS);
+                  },
+                  "small",
+                ),
               ],
             },
           ],
           list,
-          h("span", null, "No server plugins. On the server run ", h("span", { class: "mono" }, "golangtakserver plugin add NAME COMMAND"), " to add one.")
-        )
+          h(
+            "span",
+            null,
+            "No server plugins. On the server run ",
+            h("span", { class: "mono" }, "golangtakserver plugin add NAME COMMAND"),
+            " to add one.",
+          ),
+        ),
       );
     };
     await loadServerPlugins();
-    const spTimer = setInterval(() => loadServerPlugins().catch(() => {}), 5000);
+    const spTimer = setInterval(() => loadServerPlugins().catch(() => {}), PAGE_REFRESH_MS);
     main.append(h("h2", null, "ATAK plugins"));
     const cfg = await api("GET", "/api/connect");
-    const url = "https://" + (cfg.host.includes(":") ? "[" + cfg.host + "]" : cfg.host) + ":" + cfg.ports.https + "/api/packages";
-    main.append(h("p", null, "In ATAK: Settings, Plugins (or Tool Preferences, Package Management), Update Server URL: ", h("span", { class: "mono" }, url)));
+    const url =
+      "https://" + (cfg.host.includes(":") ? "[" + cfg.host + "]" : cfg.host) + ":" + cfg.ports.https + "/api/packages";
+    main.append(
+      h(
+        "p",
+        null,
+        "In ATAK: Settings, Plugins (or Tool Preferences, Package Management), Update Server URL: ",
+        h("span", { class: "mono" }, url),
+      ),
+    );
     const apk = h("input", { type: "file", accept: ".apk", id: "apk" });
     const pbox = h("div");
     main.append(
@@ -4232,20 +7055,25 @@
         "form",
         { class: "inline", onsubmit: (e) => e.preventDefault() },
         apk,
-        btn("Upload APK", async () => {
-          if (!apk.files.length) return toast("Choose an APK first", true);
-          try {
-            const f = apk.files[0];
-            const r = await api("POST", "/api/plugins?file=" + enc(f.name), f);
-            toast("Published " + r.name + " " + r.version);
-            apk.value = "";
-            loadPlugins().catch(fail);
-          } catch (e) {
-            fail(e);
-          }
-        }, "primary", "upload")
+        btn(
+          "Upload APK",
+          async () => {
+            if (!apk.files.length) return toast("Choose an APK first", true);
+            try {
+              const f = apk.files[0];
+              const r = await api("POST", "/api/plugins?file=" + enc(f.name), f);
+              toast("Published " + r.name + " " + r.version);
+              apk.value = "";
+              loadPlugins().catch(fail);
+            } catch (e) {
+              fail(e);
+            }
+          },
+          "primary",
+          "upload",
+        ),
       ),
-      pbox
+      pbox,
     );
     const loadPlugins = async () => {
       const list = await api("GET", "/api/plugins");
@@ -4263,20 +7091,38 @@
               cls: "actions",
               render: (r) =>
                 btn("Delete", () =>
-                  confirmAction("Delete plugin", "Remove " + r.name + " from the update server?", "Delete", async () => {
-                    await api("DELETE", "/api/plugins/" + enc(r.id));
-                    loadPlugins().catch(fail);
-                  })
+                  confirmAction(
+                    "Delete plugin",
+                    "Remove " + r.name + " from the update server?",
+                    "Delete",
+                    async () => {
+                      await api("DELETE", "/api/plugins/" + enc(r.id));
+                      loadPlugins().catch(fail);
+                    },
+                  ),
                 ),
             },
           ],
           list,
-          "No plugins published."
-        )
+          "No plugins published.",
+        ),
       );
     };
     const prbox = h("div");
-    main.append(h("h2", null, "Device profile"), h("p", null, "Settings sent to devices as a data package. Choose whether each applies at enrollment, at every connection, or both."), h("div", { class: "toolbar" }, btn("Add setting", () => addPref(), "primary", "plus")), prbox);
+    main.append(
+      h("h2", null, "Device profile"),
+      h(
+        "p",
+        null,
+        "Settings sent to devices as a data package. Choose whether each applies at enrollment, at every connection, or both.",
+      ),
+      h(
+        "div",
+        { class: "toolbar" },
+        btn("Add setting", () => addPref(), "primary", "plus"),
+      ),
+      prbox,
+    );
     const loadProfiles = async () => {
       const list = await api("GET", "/api/profiles");
       clear(prbox).append(
@@ -4284,8 +7130,16 @@
           [
             { title: "Kind", key: "kind" },
             { title: "Setting", render: (r) => h("span", { class: "mono small" }, r.kind === "file" ? r.name : r.key) },
-            { title: "Value", render: (r) => h("span", { class: "mono small break" }, r.kind === "file" ? fmtBytes(r.size || 0) : r.value) },
-            { title: "Applies", render: (r) => [r.enrollment ? "enrollment" : "", r.connection ? "connection" : ""].filter(Boolean).join(", ") || "-" },
+            {
+              title: "Value",
+              render: (r) =>
+                h("span", { class: "mono small break" }, r.kind === "file" ? fmtBytes(r.size || 0) : r.value),
+            },
+            {
+              title: "Applies",
+              render: (r) =>
+                [r.enrollment ? "enrollment" : "", r.connection ? "connection" : ""].filter(Boolean).join(", ") || "-",
+            },
             { title: "Only for", render: (r) => r.group || r.clientUid || "everyone" },
             {
               title: "",
@@ -4295,13 +7149,13 @@
                   confirmAction("Delete setting", "Delete this profile entry?", "Delete", async () => {
                     await api("DELETE", "/api/profiles/" + enc(r.id));
                     loadProfiles().catch(fail);
-                  })
+                  }),
                 ),
             },
           ],
           list,
-          "No profile settings."
-        )
+          "No profile settings.",
+        ),
       );
     };
     const addPref = () => {
@@ -4310,10 +7164,30 @@
         { class: "grid" },
         field("Preference key", input("pkey", "", { placeholder: "locationCallsign" })),
         field("Value", input("pval", "")),
-        field("Type", select("pclass", [["String", "Text"], ["Boolean", "true / false"], ["Integer", "Whole number"], ["Float", "Number"], ["Long", "Long number"]], "String")),
+        field(
+          "Type",
+          select(
+            "pclass",
+            [
+              ["String", "Text"],
+              ["Boolean", "true / false"],
+              ["Integer", "Whole number"],
+              ["Float", "Number"],
+              ["Long", "Long number"],
+            ],
+            "String",
+          ),
+        ),
         field("Group", input("pgroup", ""), "Optional. Only users in this group receive it."),
-        field("Applies", h("div", null, checkbox("penr", true, "At enrollment"), " ", checkbox("pcon", false, "At every connection"))),
-        field("Tool", input("ptool", "", { placeholder: "for example missions" }), "Optional. Only sent when a TAK tool or plugin asks for its own profile by this name.")
+        field(
+          "Applies",
+          h("div", null, checkbox("penr", true, "At enrollment"), " ", checkbox("pcon", false, "At every connection")),
+        ),
+        field(
+          "Tool",
+          input("ptool", "", { placeholder: "for example missions" }),
+          "Optional. Only sent when a TAK tool or plugin asks for its own profile by this name.",
+        ),
       );
       modal("Add profile setting", f, [
         { label: "Cancel" },
@@ -4321,7 +7195,16 @@
           label: "Add",
           primary: true,
           run: async () => {
-            await api("POST", "/api/profiles", { kind: "pref", key: val(f, "pkey"), value: val(f, "pval"), class: val(f, "pclass"), group: val(f, "pgroup"), enrollment: val(f, "penr"), connection: val(f, "pcon"), tool: val(f, "ptool") });
+            await api("POST", "/api/profiles", {
+              kind: "pref",
+              key: val(f, "pkey"),
+              value: val(f, "pval"),
+              class: val(f, "pclass"),
+              group: val(f, "pgroup"),
+              enrollment: val(f, "penr"),
+              connection: val(f, "pcon"),
+              tool: val(f, "ptool"),
+            });
             loadProfiles().catch(fail);
           },
         },
@@ -4333,7 +7216,17 @@
 
   function fmtWhitelist(list) {
     return (list || [])
-      .map((w) => [w.domain || "*", w.token ? "token=" + w.token : "", w.group ? "group=" + w.group : "", (w.groups || []).length ? "groups=" + w.groups.join(",") : "", w.privateGroup ? "private" : ""].filter(Boolean).join(" "))
+      .map((w) =>
+        [
+          w.domain || "*",
+          w.token ? "token=" + w.token : "",
+          w.group ? "group=" + w.group : "",
+          (w.groups || []).length ? "groups=" + w.groups.join(",") : "",
+          w.privateGroup ? "private" : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      )
       .join("\n");
   }
 
@@ -4351,7 +7244,11 @@
           const v = i < 0 ? "" : p.slice(i + 1);
           if (k === "token") w.token = v;
           else if (k === "group") w.group = v;
-          else if (k === "groups") w.groups = v.split(",").map((x) => x.trim()).filter(Boolean);
+          else if (k === "groups")
+            w.groups = v
+              .split(",")
+              .map((x) => x.trim())
+              .filter(Boolean);
           else if (k === "private") w.privateGroup = true;
         }
         return w;
@@ -4361,8 +7258,22 @@
   function inputsEditor(initial) {
     let list = (initial || []).slice();
     const box = h("div", { class: "full" });
-    const protos = [["tls", "TLS (SSL)"], ["quic", "QUIC"], ["tcp", "TCP"], ["stcp", "Streaming TCP"], ["udp", "UDP"], ["mcast", "Multicast UDP"]];
-    const auths = [["", "Default for the protocol"], ["x509", "Client certificate"], ["file", "User name and password"], ["ldap", "Directory (LDAP)"], ["oauth", "Single sign-on token"], ["anonymous", "Anonymous"]];
+    const protos = [
+      ["tls", "TLS (SSL)"],
+      ["quic", "QUIC"],
+      ["tcp", "TCP"],
+      ["stcp", "Streaming TCP"],
+      ["udp", "UDP"],
+      ["mcast", "Multicast UDP"],
+    ];
+    const auths = [
+      ["", "Default for the protocol"],
+      ["x509", "Client certificate"],
+      ["file", "User name and password"],
+      ["ldap", "Directory (LDAP)"],
+      ["oauth", "Single sign-on token"],
+      ["anonymous", "Anonymous"],
+    ];
     const save = async (next) => {
       await api("PUT", "/api/settings", { inputs: next });
       list = next;
@@ -4378,14 +7289,30 @@
         field("Protocol", select("in_proto", protos, r.protocol || "tls")),
         field("Port", input("in_port", r.port, { type: "number", min: 1, max: 65535, required: true })),
         field("Authentication", select("in_auth", auths, r.auth || "")),
-        field("Groups", input("in_groups", (r.filterGroups || []).join(", ")), "Traffic on this input goes to these groups, comma separated. Empty uses each user's own groups."),
-        field("Multicast group", input("in_group", r.group || "", { placeholder: "239.2.3.1" }), "Only for multicast inputs."),
+        field(
+          "Groups",
+          input("in_groups", (r.filterGroups || []).join(", ")),
+          "Traffic on this input goes to these groups, comma separated. Empty uses each user's own groups.",
+        ),
+        field(
+          "Multicast group",
+          input("in_group", r.group || "", { placeholder: "239.2.3.1" }),
+          "Only for multicast inputs.",
+        ),
         field("Interface", input("in_iface", r.iface || "", { placeholder: "all" }), "Only for multicast inputs."),
-        field("QUIC idle timeout (seconds)", input("in_quic", r.quicConnectionTimeoutSeconds || "", { type: "number", min: 0, placeholder: "30" }), "Only for QUIC inputs."),
-        field("Area", input("in_area", r.area || "", { placeholder: "south, west, north, east" }), "Optional. Only accept map items inside this box."),
+        field(
+          "QUIC idle timeout (seconds)",
+          input("in_quic", r.quicConnectionTimeoutSeconds || "", { type: "number", min: 0, placeholder: "30" }),
+          "Only for QUIC inputs.",
+        ),
+        field(
+          "Area",
+          input("in_area", r.area || "", { placeholder: "south, west, north, east" }),
+          "Optional. Only accept map items inside this box.",
+        ),
         field("History", checkbox("in_arch", !r.noArchive, "Keep this input's traffic in history")),
         field("Archive only", checkbox("in_archonly", r.archiveOnly, "Record traffic without sharing it")),
-        field("Enabled", checkbox("in_on", !r.disabled, "Listen on this input"))
+        field("Enabled", checkbox("in_on", !r.disabled, "Listen on this input")),
       );
       modal(idx >= 0 ? "Edit input" : "Add input", f, [
         { label: "Cancel" },
@@ -4419,7 +7346,9 @@
       let metrics = [];
       try {
         metrics = (await api("GET", "/Marti/api/inputs?excludeDataFeeds=true")).data || [];
-      } catch (e) {}
+      } catch (e) {
+        console.warn("could not load the input statistics", e);
+      }
       const stat = (name) => metrics.find((m) => m.id === name) || {};
       clear(box).append(
         table(
@@ -4427,14 +7356,23 @@
             { title: "Name", render: (r) => h("b", null, r.name) },
             { title: "Protocol", render: (r) => h("span", { class: "pill" }, (r.protocol || "tls").toUpperCase()) },
             { title: "Port", key: "port" },
-            { title: "Authentication", render: (r) => (auths.find((a) => a[0] === (r.auth || (["tls", "ssl", "quic"].includes(r.protocol || "tls") ? "x509" : "anonymous"))) || auths[0])[1] },
+            {
+              title: "Authentication",
+              render: (r) =>
+                (auths.find(
+                  (a) =>
+                    a[0] === (r.auth || (["tls", "ssl", "quic"].includes(r.protocol || "tls") ? "x509" : "anonymous")),
+                ) || auths[0])[1],
+            },
             { title: "Groups", render: (r) => ((r.filterGroups || []).length ? r.filterGroups.join(", ") : "-") },
             {
               title: "State",
               render: (r) => {
                 if (r.disabled) return h("span", { class: "pill" }, "disabled");
                 const m = stat(r.name);
-                return m.running ? h("span", null, pill("running"), " ", m.numClients || 0, " ", "clients") : pill("problem");
+                return m.running
+                  ? h("span", null, pill("running"), " ", m.numClients || 0, " ", "clients")
+                  : pill("problem");
               },
             },
             {
@@ -4442,14 +7380,22 @@
               cls: "actions",
               render: (r) => [
                 btn("Edit", () => edit(list.indexOf(r))),
-                btn("Delete", () => confirmAction("Delete input", "Delete the input " + r.name + "?", "Delete", () => save(list.filter((x) => x !== r)))),
+                btn("Delete", () =>
+                  confirmAction("Delete input", "Delete the input " + r.name + "?", "Delete", () =>
+                    save(list.filter((x) => x !== r)),
+                  ),
+                ),
               ],
             },
           ],
           list,
-          "No extra inputs. The ports under Ports are always on."
+          "No extra inputs. The ports under Ports are always on.",
         ),
-        h("div", { class: "cluster-actions" }, btn("Add input", () => edit(-1), "primary", "plus"))
+        h(
+          "div",
+          { class: "cluster-actions" },
+          btn("Add input", () => edit(-1), "primary", "plus"),
+        ),
       );
     };
     render();
@@ -4463,7 +7409,19 @@
       const st = await api("GET", "/api/metrics/cloudwatch");
       if (!st.enabled) return clear(box);
       clear(box).append(
-        st.lastError ? h("p", { class: "small bad" }, "Last attempt failed: ", st.lastError) : st.lastPush ? h("p", { class: "small muted" }, "Last sent ", fmtTime(st.lastPush), ", ", st.metricsSent + " values sent", st.region ? h("span", null, ", ", st.region) : null) : h("p", { class: "small muted" }, "Waiting for the first send.")
+        st.lastError
+          ? h("p", { class: "small bad" }, "Last attempt failed: ", st.lastError)
+          : st.lastPush
+            ? h(
+                "p",
+                { class: "small muted" },
+                "Last sent ",
+                fmtTime(st.lastPush),
+                ", ",
+                st.metricsSent + " values sent",
+                st.region ? h("span", null, ", ", st.region) : null,
+              )
+            : h("p", { class: "small muted" }, "Waiting for the first send."),
       );
     } catch (e) {
       clear(box);
@@ -4475,8 +7433,23 @@
     if (!box) return;
     try {
       const st = await api("GET", "/api/certs/revocation");
-      const rows = (st.crls || []).map((c) => (c.loaded ? h("li", null, c.issuer, ": ", c.revoked + " revoked", c.nextUpdate ? h("span", null, ", ", "next update", " ", fmtTime(c.nextUpdate)) : null) : h("li", null, c.file, ": ", "could not be loaded")));
-      clear(box).append(rows.length ? h("ul", { class: "small muted" }, rows) : h("p", { class: "small muted" }, "No revocation lists loaded."));
+      const rows = (st.crls || []).map((c) =>
+        c.loaded
+          ? h(
+              "li",
+              null,
+              c.issuer,
+              ": ",
+              c.revoked + " revoked",
+              c.nextUpdate ? h("span", null, ", ", "next update", " ", fmtTime(c.nextUpdate)) : null,
+            )
+          : h("li", null, c.file, ": ", "could not be loaded"),
+      );
+      clear(box).append(
+        rows.length
+          ? h("ul", { class: "small muted" }, rows)
+          : h("p", { class: "small muted" }, "No revocation lists loaded."),
+      );
     } catch (e) {
       clear(box);
     }
@@ -4499,9 +7472,14 @@
       let certs = [];
       try {
         certs = (await api("GET", "/Marti/api/federatecertificates")).data || [];
-      } catch (e) {}
+      } catch (e) {
+        console.warn("could not load the federate certificates", e);
+      }
       const cas = ((cfg.federation || {}).federateCAs || []).slice();
-      const norm = (fp) => String(fp || "").replace(/:/g, "").toLowerCase();
+      const norm = (fp) =>
+        String(fp || "")
+          .replace(/:/g, "")
+          .toLowerCase();
       const conf = (fp) => cas.find((c) => norm(c.fingerprint) === norm(fp)) || {};
       const edit = (cert) => {
         const c = conf(cert.fingerprint);
@@ -4510,11 +7488,29 @@
           { class: "grid" },
           h("p", { class: "full small muted" }, cert.subjectDn),
           field("Name", input("ca_name", c.name || "")),
-          field("Inbound groups", input("ca_in", (c.inboundGroups || []).join(", ")), "Traffic from federates with this CA goes to these groups. Empty uses the federation groups."),
-          field("Outbound groups", input("ca_out", (c.outboundGroups || []).join(", ")), "Traffic from these groups is shared with federates with this CA."),
+          field(
+            "Inbound groups",
+            input("ca_in", (c.inboundGroups || []).join(", ")),
+            "Traffic from federates with this CA goes to these groups. Empty uses the federation groups.",
+          ),
+          field(
+            "Outbound groups",
+            input("ca_out", (c.outboundGroups || []).join(", ")),
+            "Traffic from these groups is shared with federates with this CA.",
+          ),
           field("Maximum hops", input("ca_hops", c.maxHops || "", { type: "number", min: 0, placeholder: "default" })),
-          field("Token sign-in", checkbox("ca_tok", c.allowTokenAuth, "Federates with this CA may get a token and connect without mutual TLS")),
-          field("Token valid for (days)", input("ca_days", c.tokenAuthDays || "", { type: "number", min: 0, placeholder: "never expires" }))
+          field(
+            "Token sign-in",
+            checkbox(
+              "ca_tok",
+              c.allowTokenAuth,
+              "Federates with this CA may get a token and connect without mutual TLS",
+            ),
+          ),
+          field(
+            "Token valid for (days)",
+            input("ca_days", c.tokenAuthDays || "", { type: "number", min: 0, placeholder: "never expires" }),
+          ),
         );
         modal("Federation CA", f, [
           { label: "Cancel" },
@@ -4523,7 +7519,15 @@
             primary: true,
             run: async () => {
               const next = cas.filter((x) => norm(x.fingerprint) !== norm(cert.fingerprint));
-              next.push({ fingerprint: norm(cert.fingerprint), name: val(f, "ca_name"), inboundGroups: splitList(val(f, "ca_in")), outboundGroups: splitList(val(f, "ca_out")), maxHops: num(f, "ca_hops"), allowTokenAuth: val(f, "ca_tok"), tokenAuthDays: num(f, "ca_days") });
+              next.push({
+                fingerprint: norm(cert.fingerprint),
+                name: val(f, "ca_name"),
+                inboundGroups: splitList(val(f, "ca_in")),
+                outboundGroups: splitList(val(f, "ca_out")),
+                maxHops: num(f, "ca_hops"),
+                allowTokenAuth: val(f, "ca_tok"),
+                tokenAuthDays: num(f, "ca_days"),
+              });
               await api("PUT", "/api/settings", { federation: { federateCAs: next } });
               cfg.federation = Object.assign({}, cfg.federation, { federateCAs: next });
               toast("Saved");
@@ -4537,14 +7541,17 @@
         table(
           [
             { title: "Name", render: (r) => h("b", null, conf(r.fingerprint).name || r.subjectDn) },
-            { title: "Fingerprint", render: (r) => h("span", { class: "mono small" }, String(r.fingerprint).slice(0, 23) + "...") },
+            {
+              title: "Fingerprint",
+              render: (r) => h("span", { class: "mono small" }, String(r.fingerprint).slice(0, 23) + "..."),
+            },
             { title: "Groups", render: (r) => (conf(r.fingerprint).inboundGroups || []).join(", ") || "-" },
             { title: "Token sign-in", render: (r) => (conf(r.fingerprint).allowTokenAuth ? "Yes" : "No") },
             { title: "", cls: "actions", render: (r) => btn("Edit", () => edit(r)) },
           ],
           certs,
-          "No trusted federation CAs. Add their certificates above."
-        )
+          "No trusted federation CAs. Add their certificates above.",
+        ),
       );
     };
     load().catch(fail);
@@ -4554,8 +7561,18 @@
   function hubGraphPanel(initial) {
     let hub = structuredClone(initial || {});
     const box = h("div", null);
-    const types = [["ca", "CA group"], ["token", "Token group"], ["outgoing", "Outgoing connection"], ["federate", "Single federate"]];
-    const filters = [["", "Allow all messages"], ["allowed", "Allowed groups"], ["disallowed", "Disallowed groups"], ["both", "Allowed and disallowed groups"]];
+    const types = [
+      ["ca", "CA group"],
+      ["token", "Token group"],
+      ["outgoing", "Outgoing connection"],
+      ["federate", "Single federate"],
+    ];
+    const filters = [
+      ["", "Allow all messages"],
+      ["allowed", "Allowed groups"],
+      ["disallowed", "Disallowed groups"],
+      ["both", "Allowed and disallowed groups"],
+    ];
     const typeName = (t) => (types.find((x) => x[0] === t) || [t, t])[1];
     const nodeName = (id) => {
       const n = (hub.nodes || []).find((x) => x.id === id);
@@ -4571,18 +7588,46 @@
       let certs = [];
       try {
         certs = (await api("GET", "/Marti/api/federatecertificates")).data || [];
-      } catch (e) {}
-      const caOpts = [["", "Choose a CA"], ...certs.map((c) => [String(c.fingerprint).replace(/:/g, "").toLowerCase(), c.subjectDn])];
+      } catch (e) {
+        console.warn("could not load the federate certificates", e);
+      }
+      const caOpts = [
+        ["", "Choose a CA"],
+        ...certs.map((c) => [String(c.fingerprint).replace(/:/g, "").toLowerCase(), c.subjectDn]),
+      ];
       const f = h(
         "form",
         { class: "grid" },
         field("Type", select("hn_type", types, n.type)),
         field("Name", input("hn_name", n.name || "", { required: true })),
-        field("Certificate authority", select("hn_ca", caOpts, String(n.caFingerprint || "").replace(/:/g, "").toLowerCase()), "For CA groups: federates whose certificates this CA issued."),
-        field("Federate", input("hn_fed", n.federate || "", { placeholder: "partner-a, partner-* or a certificate fingerprint" }), "For outgoing connections and single federates."),
-        field("Interconnected", checkbox("hn_inter", n.interconnected, "Federates with this CA share everything with each other")),
-        field("Token sign-in", checkbox("hn_tok", n.allowTokenAuth, "Federates with this CA may get a token and connect without mutual TLS")),
-        field("Token valid for (seconds)", input("hn_dur", n.tokenAuthDuration || "", { type: "number", min: -1, placeholder: "never expires" }))
+        field(
+          "Certificate authority",
+          select(
+            "hn_ca",
+            caOpts,
+            String(n.caFingerprint || "")
+              .replace(/:/g, "")
+              .toLowerCase(),
+          ),
+          "For CA groups: federates whose certificates this CA issued.",
+        ),
+        field(
+          "Federate",
+          input("hn_fed", n.federate || "", { placeholder: "partner-a, partner-* or a certificate fingerprint" }),
+          "For outgoing connections and single federates.",
+        ),
+        field(
+          "Interconnected",
+          checkbox("hn_inter", n.interconnected, "Federates with this CA share everything with each other"),
+        ),
+        field(
+          "Token sign-in",
+          checkbox("hn_tok", n.allowTokenAuth, "Federates with this CA may get a token and connect without mutual TLS"),
+        ),
+        field(
+          "Token valid for (seconds)",
+          input("hn_dur", n.tokenAuthDuration || "", { type: "number", min: -1, placeholder: "never expires" }),
+        ),
       );
       modal(idx >= 0 ? "Edit node" : "Add node", f, [
         { label: "Cancel" },
@@ -4590,7 +7635,16 @@
           label: "Save",
           primary: true,
           run: async () => {
-            const next = { ...n, type: val(f, "hn_type"), name: val(f, "hn_name"), caFingerprint: val(f, "hn_ca"), federate: val(f, "hn_fed"), interconnected: val(f, "hn_inter"), allowTokenAuth: val(f, "hn_tok"), tokenAuthDuration: num(f, "hn_dur") };
+            const next = {
+              ...n,
+              type: val(f, "hn_type"),
+              name: val(f, "hn_name"),
+              caFingerprint: val(f, "hn_ca"),
+              federate: val(f, "hn_fed"),
+              interconnected: val(f, "hn_inter"),
+              allowTokenAuth: val(f, "hn_tok"),
+              tokenAuthDuration: num(f, "hn_dur"),
+            };
             const nodes = (hub.nodes || []).slice();
             if (idx >= 0) nodes[idx] = next;
             else nodes.push(next);
@@ -4611,9 +7665,19 @@
         field("Filter", select("he_filter", filters, e.filter || "")),
         field("Allowed groups", input("he_allow", (e.allowedGroups || []).join(", "))),
         field("Disallowed groups", input("he_deny", (e.disallowedGroups || []).join(", "))),
-        field("Allowed group sets", input("he_allows", (e.allowedGroupSets || []).join(", "), { placeholder: sets.join(", ") })),
-        field("Disallowed group sets", input("he_denys", (e.disallowedGroupSets || []).join(", "), { placeholder: sets.join(", ") })),
-        field("Only these types", input("he_types", (e.types || []).join(", "), { placeholder: "a-f-*, b-t-f" }), "Optional CoT types, comma separated.")
+        field(
+          "Allowed group sets",
+          input("he_allows", (e.allowedGroupSets || []).join(", "), { placeholder: sets.join(", ") }),
+        ),
+        field(
+          "Disallowed group sets",
+          input("he_denys", (e.disallowedGroupSets || []).join(", "), { placeholder: sets.join(", ") }),
+        ),
+        field(
+          "Only these types",
+          input("he_types", (e.types || []).join(", "), { placeholder: "a-f-*, b-t-f" }),
+          "Optional CoT types, comma separated.",
+        ),
       );
       modal(idx >= 0 ? "Edit rule" : "Add rule", f, [
         { label: "Cancel" },
@@ -4621,7 +7685,16 @@
           label: "Save",
           primary: true,
           run: async () => {
-            const next = { from: val(f, "he_from"), to: val(f, "he_to"), filter: val(f, "he_filter"), allowedGroups: splitList(val(f, "he_allow")), disallowedGroups: splitList(val(f, "he_deny")), allowedGroupSets: splitList(val(f, "he_allows")), disallowedGroupSets: splitList(val(f, "he_denys")), types: splitList(val(f, "he_types")) };
+            const next = {
+              from: val(f, "he_from"),
+              to: val(f, "he_to"),
+              filter: val(f, "he_filter"),
+              allowedGroups: splitList(val(f, "he_allow")),
+              disallowedGroups: splitList(val(f, "he_deny")),
+              allowedGroupSets: splitList(val(f, "he_allows")),
+              disallowedGroupSets: splitList(val(f, "he_denys")),
+              types: splitList(val(f, "he_types")),
+            };
             const edges = (hub.edges || []).slice();
             if (idx >= 0) edges[idx] = next;
             else edges.push(next);
@@ -4634,7 +7707,11 @@
       const txt = Object.entries(hub.groupSets || {})
         .map(([k, v]) => k + ": " + v.join(", "))
         .join("\n");
-      const f = h("form", { class: "grid" }, field("Group sets", h("textarea", { id: "hs_sets", rows: 6 }, txt), "One set per line: name: group, group"));
+      const f = h(
+        "form",
+        { class: "grid" },
+        field("Group sets", h("textarea", { id: "hs_sets", rows: 6 }, txt), "One set per line: name: group, group"),
+      );
       modal("Group sets", f, [
         { label: "Cancel" },
         {
@@ -4673,21 +7750,40 @@
               },
             ],
             node.tokens || [],
-            "No tokens yet."
-          )
+            "No tokens yet.",
+          ),
         );
       draw();
-      const f = h("form", { class: "grid" }, field("Token name", input("ht_name", "", { placeholder: "partner-west" })), field("Valid for (seconds)", input("ht_exp", "", { type: "number", min: 0, placeholder: "never expires" })));
+      const f = h(
+        "form",
+        { class: "grid" },
+        field("Token name", input("ht_name", "", { placeholder: "partner-west" })),
+        field("Valid for (seconds)", input("ht_exp", "", { type: "number", min: 0, placeholder: "never expires" })),
+      );
       modal("Tokens for " + (node.name || node.id), h("div", null, list, f), [
         { label: "Close" },
         {
           label: "Generate token",
           primary: true,
           run: async () => {
-            const r = await api("POST", "/api/fedhub/nodes/" + enc(node.id) + "/tokens", { name: val(f, "ht_name"), expiration: num(f, "ht_exp") });
-            node.tokens = (node.tokens || []).concat([{ id: r.id, name: r.name, created: new Date().toISOString(), expires: r.expires }]);
+            const r = await api("POST", "/api/fedhub/nodes/" + enc(node.id) + "/tokens", {
+              name: val(f, "ht_name"),
+              expiration: num(f, "ht_exp"),
+            });
+            node.tokens = (node.tokens || []).concat([
+              { id: r.id, name: r.name, created: new Date().toISOString(), expires: r.expires },
+            ]);
             draw();
-            modal("New token", h("div", null, h("p", null, "Give this token to the other server's administrator. It is shown only once."), h("textarea", { readOnly: true, rows: 5, style: "font-size:12px" }, r.token), copyButton(r.token, "Copy token")));
+            modal(
+              "New token",
+              h(
+                "div",
+                null,
+                h("p", null, "Give this token to the other server's administrator. It is shown only once."),
+                h("textarea", { readOnly: true, rows: 5, style: "font-size:12px" }, r.token),
+                copyButton(r.token, "Copy token"),
+              ),
+            );
             return true;
           },
         },
@@ -4697,19 +7793,35 @@
       let conns = [];
       try {
         conns = await api("GET", "/api/fedhub/connections");
-      } catch (e) {}
+      } catch (e) {
+        console.warn("could not load the federation hub connections", e);
+      }
       const live = (id) => conns.filter((c) => (c.nodes || []).includes(id)).length;
       const deny = checkbox("hub_deny", hub.denyUnlisted, "Refuse federates that do not match a node");
-      deny.querySelector("input").addEventListener("change", (ev) => save({ ...hub, denyUnlisted: ev.target.checked }).catch(fail));
+      deny
+        .querySelector("input")
+        .addEventListener("change", (ev) => save({ ...hub, denyUnlisted: ev.target.checked }).catch(fail));
       clear(box).append(
         h("h3", null, "Hub policy"),
-        h("p", { class: "muted" }, "Nodes describe who connects: every federate of a CA, holders of hub tokens, an outgoing connection or one federate. Rules send traffic from one node to another, optionally only messages in certain groups. With nodes defined, the hub follows the policy; the simple rules above still apply too."),
+        h(
+          "p",
+          { class: "muted" },
+          "Nodes describe who connects: every federate of a CA, holders of hub tokens, an outgoing connection or one federate. Rules send traffic from one node to another, optionally only messages in certain groups. With nodes defined, the hub follows the policy; the simple rules above still apply too.",
+        ),
         h("form", { class: "grid" }, field("Unlisted federates", deny)),
         table(
           [
             { title: "Node", render: (n) => h("b", null, n.name || n.id) },
             { title: "Type", render: (n) => typeName(n.type) },
-            { title: "Matches", render: (n) => (n.type === "ca" ? h("span", { class: "mono small" }, String(n.caFingerprint || "").slice(0, 16) + "...") : n.type === "token" ? (n.tokens || []).length + " " + "tokens" : n.federate || "-") },
+            {
+              title: "Matches",
+              render: (n) =>
+                n.type === "ca"
+                  ? h("span", { class: "mono small" }, String(n.caFingerprint || "").slice(0, 16) + "...")
+                  : n.type === "token"
+                    ? (n.tokens || []).length + " " + "tokens"
+                    : n.federate || "-",
+            },
             { title: "Connected", render: (n) => (live(n.id) ? pill("running") : "-") },
             {
               title: "",
@@ -4717,29 +7829,49 @@
               render: (n) => [
                 n.type === "token" ? btn("Tokens", () => tokens(n)) : null,
                 btn("Edit", () => editNode(hub.nodes.indexOf(n)).catch(fail)),
-                btn("Delete", () => confirmAction("Delete node", "Delete " + (n.name || n.id) + " and its rules?", "Delete", () => save({ ...hub, nodes: hub.nodes.filter((x) => x !== n), edges: (hub.edges || []).filter((e) => e.from !== n.id && e.to !== n.id) }))),
+                btn("Delete", () =>
+                  confirmAction("Delete node", "Delete " + (n.name || n.id) + " and its rules?", "Delete", () =>
+                    save({
+                      ...hub,
+                      nodes: hub.nodes.filter((x) => x !== n),
+                      edges: (hub.edges || []).filter((e) => e.from !== n.id && e.to !== n.id),
+                    }),
+                  ),
+                ),
               ],
             },
           ],
           hub.nodes || [],
-          "No nodes yet."
+          "No nodes yet.",
         ),
         table(
           [
             { title: "From", render: (e) => h("b", null, nodeName(e.from)) },
             { title: "To", render: (e) => h("b", null, nodeName(e.to)) },
             { title: "Filter", render: (e) => (filters.find((x) => x[0] === (e.filter || "")) || filters[0])[1] },
-            { title: "Groups", render: (e) => [...(e.allowedGroups || []), ...(e.allowedGroupSets || [])].join(", ") || "-" },
+            {
+              title: "Groups",
+              render: (e) => [...(e.allowedGroups || []), ...(e.allowedGroupSets || [])].join(", ") || "-",
+            },
             {
               title: "",
               cls: "actions",
-              render: (e) => [btn("Edit", () => editEdge(hub.edges.indexOf(e))), btn("Delete", () => save({ ...hub, edges: hub.edges.filter((x) => x !== e) }).catch(fail))],
+              render: (e) => [
+                btn("Edit", () => editEdge(hub.edges.indexOf(e))),
+                btn("Delete", () => save({ ...hub, edges: hub.edges.filter((x) => x !== e) }).catch(fail)),
+              ],
             },
           ],
           hub.edges || [],
-          "No policy rules yet."
+          "No policy rules yet.",
         ),
-        h("div", { class: "cluster-actions" }, btn("Add node", () => editNode(-1).catch(fail), "primary", "plus"), (hub.nodes || []).length ? btn("Add rule", () => editEdge(-1), "", "plus") : null, btn("Group sets", editSets))
+        h(
+          "div",
+          { class: "cluster-actions" },
+          btn("Add node", () => editNode(-1).catch(fail), "primary", "plus"),
+          (hub.nodes || []).length ? btn("Add rule", () => editEdge(-1), "", "plus") : null,
+          btn("Group sets", editSets),
+        ),
       );
     };
     render().catch(fail);
@@ -4748,12 +7880,20 @@
 
   const SETTINGS_SECTIONS = [
     { id: "general", title: "General", keys: "name address dns bind listen map tiles log level" },
-    { id: "access", title: "Access and groups", keys: "anonymous unsigned default group strict channels protobuf replay" },
+    {
+      id: "access",
+      title: "Access and groups",
+      keys: "anonymous unsigned default group strict channels protobuf replay",
+    },
     { id: "ports", title: "Ports", keys: "tcp ssl tls udp http https enrollment websocket" },
     { id: "inputs", title: "Inputs", keys: "input listener quic tls tcp udp multicast port protocol" },
     { id: "mesh", title: "Mesh and alerts", keys: "multicast sa emergency repeater ttl" },
     { id: "filters", title: "Message filters", keys: "filter drop block strip scrub remove detail type" },
-    { id: "missions", title: "Missions", keys: "mission policy create delete owner groups broadcast map items data sync" },
+    {
+      id: "missions",
+      title: "Missions",
+      keys: "mission policy create delete owner groups broadcast map items data sync",
+    },
     { id: "meshtastic", title: "Meshtastic", keys: "lora mqtt broker radio" },
     { id: "feeds", title: "Data feeds", keys: "ads-b adsb aircraft ais ships aishub" },
     { id: "video", title: "Video server", keys: "rtsp rtsps rtp hls streaming camera drone uas" },
@@ -4762,12 +7902,28 @@
     { id: "telegram", title: "Telegram", keys: "telegram bot chat group alerts messaging" },
     { id: "locate", title: "Locate", keys: "location sharing search rescue lost person link" },
     { id: "letsencrypt", title: "Let's Encrypt", keys: "acme certificate https browser trusted domain ssl tls" },
-    { id: "email", title: "Email and accounts", keys: "smtp mail registration sign up password reset two factor 2fa domains" },
+    {
+      id: "email",
+      title: "Email and accounts",
+      keys: "smtp mail registration sign up password reset two factor 2fa domains",
+    },
     { id: "directory", title: "Directory sign-in", keys: "ldap active directory ad nested groups" },
-    { id: "signon", title: "Single sign-on", keys: "oauth oidc openid connect keycloak entra azure okta sso jwt token" },
+    {
+      id: "signon",
+      title: "Single sign-on",
+      keys: "oauth oidc openid connect keycloak entra azure okta sso jwt token",
+    },
     { id: "certs", title: "Certificates", keys: "organization validity p12 password crl ocsp revocation revoked" },
-    { id: "websec", title: "Web and security", keys: "cors hsts tls version cipher headers session audit access log json dashboard" },
-    { id: "storage", title: "Storage and limits", keys: "retention history days limits clients upload rate limit throttle flood archive geochat packages schedule cron" },
+    {
+      id: "websec",
+      title: "Web and security",
+      keys: "cors hsts tls version cipher headers session audit access log json dashboard",
+    },
+    {
+      id: "storage",
+      title: "Storage and limits",
+      keys: "retention history days limits clients upload rate limit throttle flood archive geochat packages schedule cron",
+    },
     { id: "qos", title: "Quality of service", keys: "qos delivery reporting rate dos flood clients" },
     { id: "updates", title: "Updates", keys: "update upgrade version release automatic" },
     { id: "monitoring", title: "Monitoring", keys: "metrics prometheus grafana monitoring alerting" },
@@ -4781,11 +7937,33 @@
     try {
       const st = await api("GET", "/api/letsencrypt");
       const parts = [];
-      if (st.expires) parts.push("Certificate for " + (st.names || []).join(", ") + " from " + st.issuer + ", valid until " + fmtTime(st.expires) + ".");
+      if (st.expires)
+        parts.push(
+          "Certificate for " +
+            (st.names || []).join(", ") +
+            " from " +
+            st.issuer +
+            ", valid until " +
+            fmtTime(st.expires) +
+            ".",
+        );
       else parts.push("No certificate yet.");
       if (st.running) parts.push("Requesting a certificate now.");
       if (st.error) parts.push("Last attempt failed: " + st.error);
-      clear(box).append(h("p", { class: "small" + (st.error ? " bad" : " muted") }, parts.join(" ")), st.enabled ? btn("Request now", async () => { await api("POST", "/api/letsencrypt").catch(fail); toast("Requested"); setTimeout(loadLEStatus, 4000); }, "small") : null);
+      clear(box).append(
+        h("p", { class: "small" + (st.error ? " bad" : " muted") }, parts.join(" ")),
+        st.enabled
+          ? btn(
+              "Request now",
+              async () => {
+                await api("POST", "/api/letsencrypt").catch(fail);
+                toast("Requested");
+                setTimeout(loadLEStatus, CERTIFICATE_RELOAD_MS);
+              },
+              "small",
+            )
+          : null,
+      );
     } catch (e) {
       clear(box);
     }
@@ -4797,19 +7975,33 @@
     try {
       const st = await api(check ? "POST" : "GET", check ? "/api/update/check" : "/api/update");
       const parts = ["This server runs version " + st.current + "."];
-      if (st.latest) parts.push(st.available ? "Version " + st.latest + " is available." : "It is up to date (newest release " + st.latest + ").");
+      if (st.latest)
+        parts.push(
+          st.available
+            ? "Version " + st.latest + " is available."
+            : "It is up to date (newest release " + st.latest + ").",
+        );
       if (st.error) parts.push("Last check failed: " + st.error);
       if (st.blocked) parts.push(st.blocked.charAt(0).toUpperCase() + st.blocked.slice(1) + ".");
       clear(box).append(
         h("p", { class: "small" + (st.error ? " bad" : " muted") }, parts.join(" ")),
         btn("Check now", () => loadUpdStatus(true).catch(fail), "small"),
         st.available && !st.blocked
-          ? btn("Install " + st.latest + " now", () =>
-              confirmAction("Install update", "Install version " + st.latest + "? The server restarts and devices reconnect by themselves.", "Install", async () => {
-                await api("POST", "/api/update/install");
-                toast("Installed. Restarting...");
-              }), "small primary")
-          : null
+          ? btn(
+              "Install " + st.latest + " now",
+              () =>
+                confirmAction(
+                  "Install update",
+                  "Install version " + st.latest + "? The server restarts and devices reconnect by themselves.",
+                  "Install",
+                  async () => {
+                    await api("POST", "/api/update/install");
+                    toast("Installed. Restarting...");
+                  },
+                ),
+              "small primary",
+            )
+          : null,
       );
     } catch (e) {
       clear(box);
@@ -4822,8 +8014,35 @@
     try {
       const st = await api("GET", "/api/telegram");
       if (!st.enabled) return clear(box);
-      const text = st.error ? "Last error: " + st.error : st.running ? "Connected" + (st.bot ? " as @" + st.bot : "") + ". " + (st.received || 0) + " received, " + (st.sent || 0) + " sent." : "Not running. Save and restart to start it.";
-      clear(box).append(h("p", { class: "small" + (st.error ? " bad" : " muted") }, text), st.running ? btn("Send a test message", async () => { try { await api("POST", "/api/telegram"); toast("Sent"); } catch (e) { fail(e); } loadTGStatus(); }, "small") : null);
+      const text = st.error
+        ? "Last error: " + st.error
+        : st.running
+          ? "Connected" +
+            (st.bot ? " as @" + st.bot : "") +
+            ". " +
+            (st.received || 0) +
+            " received, " +
+            (st.sent || 0) +
+            " sent."
+          : "Not running. Save and restart to start it.";
+      clear(box).append(
+        h("p", { class: "small" + (st.error ? " bad" : " muted") }, text),
+        st.running
+          ? btn(
+              "Send a test message",
+              async () => {
+                try {
+                  await api("POST", "/api/telegram");
+                  toast("Sent");
+                } catch (e) {
+                  fail(e);
+                }
+                loadTGStatus();
+              },
+              "small",
+            )
+          : null,
+      );
     } catch (e) {
       clear(box);
     }
@@ -4841,24 +8060,48 @@
     const act = (j, a) => async () => {
       try {
         await api("POST", "/api/jobs/" + enc(j.id) + "/" + a);
-        toast(a === "run" ? "Started" : a === "pause" ? "Paused" : "Resumed");
+        toast({ run: "Started", pause: "Paused" }[a] || "Resumed");
       } catch (e) {
         fail(e);
       }
-      setTimeout(loadJobs, a === "run" ? 1500 : 100);
+      setTimeout(loadJobs, a === "run" ? JOB_RELOAD_MS.started : JOB_RELOAD_MS.other);
     };
     clear(box).append(
       table(
         [
           { title: "Job", render: (r) => h("b", null, r.name) },
           { title: "Runs", render: (r) => r.every },
-          { title: "Last run", render: (r) => (r.runs ? fmtAgo(r.lastRun) + " (" + (r.durationMs < 1000 ? Math.round(r.durationMs) + " ms" : (r.durationMs / 1000).toFixed(1) + " s") + ")" : "-") },
-          { title: "State", render: (r) => (r.error ? h("div", null, pill("problem", "error"), h("div", { class: "small muted" }, r.error)) : pill(r.running ? "running" : r.paused ? "stopped" : "ok", r.running ? "running" : r.paused ? "paused" : "ok")) },
-          { title: "", cls: "actions", render: (r) => [btn("Run now", act(r, "run"), "small"), r.paused ? btn("Resume", act(r, "resume"), "small") : btn("Pause", act(r, "pause"), "small")] },
+          {
+            title: "Last run",
+            render: (r) =>
+              r.runs
+                ? fmtAgo(r.lastRun) +
+                  " (" +
+                  (r.durationMs < 1000 ? Math.round(r.durationMs) + " ms" : (r.durationMs / 1000).toFixed(1) + " s") +
+                  ")"
+                : "-",
+          },
+          {
+            title: "State",
+            render: (r) => {
+              if (r.error) return h("div", null, pill("problem", "error"), h("div", { class: "small muted" }, r.error));
+              if (r.running) return pill("running", "running");
+              if (r.paused) return pill("stopped", "paused");
+              return pill("ok", "ok");
+            },
+          },
+          {
+            title: "",
+            cls: "actions",
+            render: (r) => [
+              btn("Run now", act(r, "run"), "small"),
+              r.paused ? btn("Resume", act(r, "resume"), "small") : btn("Pause", act(r, "pause"), "small"),
+            ],
+          },
         ],
         jobs,
-        "No background jobs."
-      )
+        "No background jobs.",
+      ),
     );
   }
 
@@ -4868,44 +8111,116 @@
     setTimeout(loadRevStatus, 300);
     setTimeout(loadCWStatus, 300);
     setTimeout(() => loadUpdStatus(false), 200);
-    setTimeout(loadJobs, 250);
+    setTimeout(loadJobs, JOB_RELOAD_MS.quick);
     const cfg = await api("GET", "/api/settings");
-    pageHead(main, "Settings", "Changes to ports, the listen address, mesh or federation take effect after a restart, which is offered when you save.");
-    const p = cfg.ports, m = cfg.mesh, c = cfg.certificates, r = cfg.retention, l = cfg.limits, rl = cfg.rateLimits || {}, met = cfg.metrics || {}, up = cfg.updates || {}, flt = cfg.filters || {}, vbm = cfg.vbm || {}, cl = cfg.calls || {}, xca = (cfg.certificates && cfg.certificates.external) || {};
-    const fa = (cfg.feeds && cfg.feeds.adsb) || {}, fs = (cfg.feeds && cfg.feeds.ais) || {}, ld = cfg.ldap || {}, mt = cfg.meshtastic || {}, vs = cfg.videoServer || {}, vo = cfg.voice || {}, lo = cfg.locate || {}, em = cfg.email || {}, le = cfg.letsEncrypt || {}, tg = cfg.telegram || {};
-    const oa = cfg.oauth || {}, wb = cfg.web || {}, qos = cfg.qos || {}, mp = cfg.missionPolicy || {}, rv = (c && c.revocation) || {}, ar = (r && r.missionArchive) || {};
-    const n = (id, v) => input(id, v, { type: "number", min: 0 });
-    const sub = (title) => h("h3", { class: "full", style: "margin-top:12px" }, title);
+    pageHead(
+      main,
+      "Settings",
+      "Changes to ports, the listen address, mesh or federation take effect after a restart, which is offered when you save.",
+    );
+    const ports = cfg.ports,
+      mesh = cfg.mesh,
+      certs = cfg.certificates,
+      retention = cfg.retention,
+      limits = cfg.limits,
+      rateLimits = cfg.rateLimits || {},
+      metrics = cfg.metrics || {},
+      updates = cfg.updates || {},
+      filters = cfg.filters || {},
+      vbm = cfg.vbm || {},
+      calls = cfg.calls || {},
+      externalCa = (cfg.certificates && cfg.certificates.external) || {};
+    const adsb = (cfg.feeds && cfg.feeds.adsb) || {},
+      ais = (cfg.feeds && cfg.feeds.ais) || {},
+      ldap = cfg.ldap || {},
+      meshtastic = cfg.meshtastic || {},
+      videoServer = cfg.videoServer || {},
+      voice = cfg.voice || {},
+      locate = cfg.locate || {},
+      email = cfg.email || {},
+      letsEncrypt = cfg.letsEncrypt || {},
+      telegram = cfg.telegram || {};
+    const oauth = cfg.oauth || {},
+      web = cfg.web || {},
+      qos = cfg.qos || {},
+      missionPolicy = cfg.missionPolicy || {},
+      revocation = (certs && certs.revocation) || {},
+      missionArchive = (retention && retention.missionArchive) || {};
+    const numberInput = (id, v) => input(id, v, { type: "number", min: 0 });
+    const subhead = (title) => h("h3", { class: "full", style: "margin-top:12px" }, title);
     const content = {
       general: [
         "The basics devices and people see.",
         field("Server name", input("name", cfg.name), "Shown in TAK clients and connection packages."),
-        field("Public address", input("address", cfg.address), "Address devices use. Used in QR codes, packages and the server certificate."),
-        field("Other names", input("extra", (cfg.extraNames || []).join(", ")), "More DNS names or IP addresses for the server certificate, comma separated."),
-        field("Listen on", input("bind", cfg.bind, { placeholder: "all addresses" }), "Leave empty to accept connections on every network interface."),
-        field("Map tiles", input("tile", cfg.tileUrl), "Tile URL with {z}, {x} and {y}. Point it at a local tile server for networks without internet."),
-        field("Log level", select("loglevel", [["debug", "Debug (everything)"], ["info", "Info"], ["warn", "Warnings and errors"], ["error", "Errors only"]], cfg.logLevel)),
+        field(
+          "Public address",
+          input("address", cfg.address),
+          "Address devices use. Used in QR codes, packages and the server certificate.",
+        ),
+        field(
+          "Other names",
+          input("extra", (cfg.extraNames || []).join(", ")),
+          "More DNS names or IP addresses for the server certificate, comma separated.",
+        ),
+        field(
+          "Listen on",
+          input("bind", cfg.bind, { placeholder: "all addresses" }),
+          "Leave empty to accept connections on every network interface.",
+        ),
+        field(
+          "Map tiles",
+          input("tile", cfg.tileUrl),
+          "Tile URL with {z}, {x} and {y}. Point it at a local tile server for networks without internet.",
+        ),
+        field(
+          "Log level",
+          select(
+            "loglevel",
+            [
+              ["debug", "Debug (everything)"],
+              ["info", "Info"],
+              ["warn", "Warnings and errors"],
+              ["error", "Errors only"],
+            ],
+            cfg.logLevel,
+          ),
+        ),
       ],
       access: [
         "Who can connect and who sees whose traffic.",
-        field("Unsigned clients", checkbox("anon", cfg.allowAnonymous, "Allow plain TCP, UDP and anonymous connections")),
+        field(
+          "Unsigned clients",
+          checkbox("anon", cfg.allowAnonymous, "Allow plain TCP, UDP and anonymous connections"),
+        ),
         field("Default group", input("anongroup", cfg.anonymousGroup), "Group for connections without an account."),
         field("Strict groups", checkbox("strict", cfg.strictGroups, "Never deliver traffic outside a client's groups")),
         field("Channels", checkbox("channels", cfg.channels, "Let devices choose their active groups")),
         field("TAK protocol", checkbox("proto", cfg.protobuf, "Offer TAK Protocol version 1 (protobuf) to clients")),
-        field("Replay to new clients", select("replay", [["all", "All current items"], ["sa", "Positions only"], ["none", "Nothing"]], cfg.replay), "What a device receives when it connects."),
+        field(
+          "Replay to new clients",
+          select(
+            "replay",
+            [
+              ["all", "All current items"],
+              ["sa", "Positions only"],
+              ["none", "Nothing"],
+            ],
+            cfg.replay,
+          ),
+          "What a device receives when it connects.",
+        ),
       ],
       ports: [
         "Set a port to 0 to turn that service off.",
-        field("TAK SSL (TLS)", n("p_tls", p.tls)),
-        field("TAK TCP", n("p_tcp", p.tcp)),
-        field("TAK TCP second port", n("p_tcpalt", p.tcpAlt)),
-        field("UDP", n("p_udp", p.udp)),
-        field("Certificate enrollment", n("p_enroll", p.enroll)),
-        field("HTTPS", n("p_https", p.https)),
-        field("HTTP", n("p_http", p.http)),
-        field("WebSocket", n("p_ws", p.websocket)),
-        field("FreeTAKServer API", n("p_api", p.api)),
+        field("TAK SSL (TLS)", numberInput("p_tls", ports.tls)),
+        field("TAK TCP", numberInput("p_tcp", ports.tcp)),
+        field("TAK TCP second port", numberInput("p_tcpalt", ports.tcpAlt)),
+        field("UDP", numberInput("p_udp", ports.udp)),
+        field("Certificate enrollment", numberInput("p_enroll", ports.enroll)),
+        field("HTTPS", numberInput("p_https", ports.https)),
+        field("HTTP", numberInput("p_http", ports.http)),
+        field("WebSocket", numberInput("p_ws", ports.websocket)),
+        field("FreeTAKServer API", numberInput("p_api", ports.api)),
       ],
       inputs: [
         "More listeners, like the inputs of TAK Server: extra streaming ports with their own groups and sign-in, QUIC for newer ATAK versions, and UDP or multicast.",
@@ -4913,330 +8228,951 @@
       ],
       missions: [
         "Rules for creating and changing missions (data sync).",
-        field("Who can create missions", input("mp_regex", mp.createGroupsRegex || "", { placeholder: "everyone" }), "A regular expression. Only members of a matching group can create missions. Empty lets everyone create them."),
-        field("Deleting", checkbox("mp_owner", mp.deleteRequiresOwner, "Only a mission's owner or an administrator can delete it")),
-        field("Changing groups", checkbox("mp_groups", mp.allowGroupChange, "Let a mission's groups be changed after it is created")),
-        field("Adding map items", checkbox("mp_uid", mp.strictUidMembership, "Only subscribers can add map items to a mission")),
-        field("Sharing map items", checkbox("mp_bcast", mp.disableBroadcastMapItems, "Share map items from devices only through missions, not with everyone")),
+        field(
+          "Who can create missions",
+          input("mp_regex", missionPolicy.createGroupsRegex || "", { placeholder: "everyone" }),
+          "A regular expression. Only members of a matching group can create missions. Empty lets everyone create them.",
+        ),
+        field(
+          "Deleting",
+          checkbox(
+            "mp_owner",
+            missionPolicy.deleteRequiresOwner,
+            "Only a mission's owner or an administrator can delete it",
+          ),
+        ),
+        field(
+          "Changing groups",
+          checkbox(
+            "mp_groups",
+            missionPolicy.allowGroupChange,
+            "Let a mission's groups be changed after it is created",
+          ),
+        ),
+        field(
+          "Adding map items",
+          checkbox("mp_uid", missionPolicy.strictUidMembership, "Only subscribers can add map items to a mission"),
+        ),
+        field(
+          "Sharing map items",
+          checkbox(
+            "mp_bcast",
+            missionPolicy.disableBroadcastMapItems,
+            "Share map items from devices only through missions, not with everyone",
+          ),
+        ),
       ],
       signon: [
         "Let people sign in with an OpenID Connect provider such as Keycloak, Microsoft Entra ID or Okta, and accept the provider's tokens from TAK clients and the API.",
-        field("Enabled", checkbox("oa_on", oa.enabled, "Accept sign-in through the provider")),
-        field("Sign-in button", checkbox("oa_btn", oa.loginButton, "Show a sign-in button on the dashboard sign-in page")),
-        field("Button label", input("oa_name", oa.name || "", { placeholder: "Keycloak" })),
-        field("Issuer", input("oa_iss", oa.issuer || "", { placeholder: "https://sso.example.org/realms/tak" }), "The other settings are read from the issuer's discovery document."),
-        field("Discovery URL", input("oa_disc", oa.discoveryUrl || ""), "Optional. Defaults to the issuer's /.well-known/openid-configuration."),
-        field("Authorization endpoint", input("oa_auth", oa.authEndpoint || ""), "Only needed without discovery."),
-        field("Token endpoint", input("oa_tokep", oa.tokenEndpoint || ""), "Only needed without discovery."),
-        field("Key set URL", input("oa_jwks", oa.jwksUrl || ""), "Only needed without discovery."),
-        field("Client ID", input("oa_cid", oa.clientId || "")),
-        field("Client secret", input("oa_csec", oa.clientSecret || "", { type: "password", autocomplete: "new-password" })),
-        field("Redirect URL", input("oa_redir", oa.redirectUri || "", { placeholder: location.origin + "/login/redirect" }), "Register this URL with the provider. Empty uses the address the request came to."),
-        field("Scope", input("oa_scope", oa.scope || "", { placeholder: "openid profile email" })),
-        field("Audience", input("oa_aud", oa.audience || ""), "Tokens must be issued for this audience. Empty accepts tokens issued for the client ID."),
-        field("User name claim", input("oa_ucl", oa.usernameClaim || "", { placeholder: "preferred_username" })),
-        field("Groups claim", input("oa_gcl", oa.groupsClaim || "", { placeholder: "groups" })),
-        field("Callsign claim", input("oa_ccl", oa.callsignClaim || "")),
-        field("Group prefix", input("oa_gpre", oa.groupPrefix || ""), "Only groups starting with this become TAK groups, with the prefix removed."),
-        field("Group name pattern", input("oa_grx", oa.groupNameRegex || ""), "Optional regular expression that group names must match."),
-        field("Administrator group", input("oa_admin", oa.adminGroup || "")),
-        field("Administrator claim", input("oa_acn", oa.adminClaimName || "", { placeholder: "roles" })),
-        field("Administrator claim value", input("oa_acv", oa.adminClaimValue || "", { placeholder: "tak-admin" })),
-        field("Default group", checkbox("oa_anon", oa.addAnonymous, "Also put people who sign in this way in the default group")),
-        field("Signing keys", h("textarea", { id: "oa_keys", rows: 3, style: "font-size:12px", placeholder: "-----BEGIN PUBLIC KEY-----" }, (oa.publicKeys || []).join("\n")), "Optional PEM public keys, for providers without a key set URL."),
-        field("Trusted CA file", input("oa_trust", oa.trustFile || ""), "Path on this server to the provider's CA certificate (PEM), if it uses a private CA."),
-        field("Skip certificate check", checkbox("oa_ins", oa.insecure, "Do not verify the provider's HTTPS certificate")),
+        field("Enabled", checkbox("oa_on", oauth.enabled, "Accept sign-in through the provider")),
+        field(
+          "Sign-in button",
+          checkbox("oa_btn", oauth.loginButton, "Show a sign-in button on the dashboard sign-in page"),
+        ),
+        field("Button label", input("oa_name", oauth.name || "", { placeholder: "Keycloak" })),
+        field(
+          "Issuer",
+          input("oa_iss", oauth.issuer || "", { placeholder: "https://sso.example.org/realms/tak" }),
+          "The other settings are read from the issuer's discovery document.",
+        ),
+        field(
+          "Discovery URL",
+          input("oa_disc", oauth.discoveryUrl || ""),
+          "Optional. Defaults to the issuer's /.well-known/openid-configuration.",
+        ),
+        field("Authorization endpoint", input("oa_auth", oauth.authEndpoint || ""), "Only needed without discovery."),
+        field("Token endpoint", input("oa_tokep", oauth.tokenEndpoint || ""), "Only needed without discovery."),
+        field("Key set URL", input("oa_jwks", oauth.jwksUrl || ""), "Only needed without discovery."),
+        field("Client ID", input("oa_cid", oauth.clientId || "")),
+        field(
+          "Client secret",
+          input("oa_csec", oauth.clientSecret || "", { type: "password", autocomplete: "new-password" }),
+        ),
+        field(
+          "Redirect URL",
+          input("oa_redir", oauth.redirectUri || "", { placeholder: location.origin + "/login/redirect" }),
+          "Register this URL with the provider. Empty uses the address the request came to.",
+        ),
+        field("Scope", input("oa_scope", oauth.scope || "", { placeholder: "openid profile email" })),
+        field(
+          "Audience",
+          input("oa_aud", oauth.audience || ""),
+          "Tokens must be issued for this audience. Empty accepts tokens issued for the client ID.",
+        ),
+        field("User name claim", input("oa_ucl", oauth.usernameClaim || "", { placeholder: "preferred_username" })),
+        field("Groups claim", input("oa_gcl", oauth.groupsClaim || "", { placeholder: "groups" })),
+        field("Callsign claim", input("oa_ccl", oauth.callsignClaim || "")),
+        field(
+          "Group prefix",
+          input("oa_gpre", oauth.groupPrefix || ""),
+          "Only groups starting with this become TAK groups, with the prefix removed.",
+        ),
+        field(
+          "Group name pattern",
+          input("oa_grx", oauth.groupNameRegex || ""),
+          "Optional regular expression that group names must match.",
+        ),
+        field("Administrator group", input("oa_admin", oauth.adminGroup || "")),
+        field("Administrator claim", input("oa_acn", oauth.adminClaimName || "", { placeholder: "roles" })),
+        field("Administrator claim value", input("oa_acv", oauth.adminClaimValue || "", { placeholder: "tak-admin" })),
+        field(
+          "Default group",
+          checkbox("oa_anon", oauth.addAnonymous, "Also put people who sign in this way in the default group"),
+        ),
+        field(
+          "Signing keys",
+          h(
+            "textarea",
+            { id: "oa_keys", rows: 3, style: "font-size:12px", placeholder: "-----BEGIN PUBLIC KEY-----" },
+            (oauth.publicKeys || []).join("\n"),
+          ),
+          "Optional PEM public keys, for providers without a key set URL.",
+        ),
+        field(
+          "Trusted CA file",
+          input("oa_trust", oauth.trustFile || ""),
+          "Path on this server to the provider's CA certificate (PEM), if it uses a private CA.",
+        ),
+        field(
+          "Skip certificate check",
+          checkbox("oa_ins", oauth.insecure, "Do not verify the provider's HTTPS certificate"),
+        ),
       ],
       websec: [
         "Web server, TLS and logging options.",
-        field("Minimum TLS version", select("wb_tls", [["", "TLS 1.2 (default)"], ["1.3", "TLS 1.3"]], wb.tlsMinVersion || ""), "For TAK streaming, the dashboard and the API."),
-        field("TLS 1.2 cipher suites", input("wb_ciphers", (wb.tlsCiphers || []).join(", "), { placeholder: "default" }), "Cipher suite names, comma separated, for example TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384."),
-        field("HSTS", checkbox("wb_hsts", wb.hsts, "Tell browsers to always use HTTPS for this server")),
-        field("Allowed origins (CORS)", input("wb_cors", (wb.corsOrigins || []).join(", "), { placeholder: "https://webtak.example.org" }), "Web apps on these origins may call the API, comma separated. * allows any."),
-        field("CORS credentials", checkbox("wb_corsc", wb.corsCredentials, "Let those origins send cookies")),
-        field("Extra headers", h("textarea", { id: "wb_headers", rows: 3, style: "font-size:12px", placeholder: "X-Frame-Options: DENY" }, (wb.customHeaders || []).join("\n")), "One header per line, added to every web response."),
-        field("Largest request header (KB)", n("wb_hdr", wb.maxHttpHeaderKb || ""), "Empty means 1024 KB."),
-        field("Session length (minutes)", n("wb_sess", wb.sessionMinutes || ""), "How long a dashboard sign-in lasts. Empty keeps the default."),
-        field("Logs as JSON", checkbox("wb_json", wb.jsonLogs, "Write the server log as JSON lines")),
-        field("Access log", checkbox("wb_access", wb.accessLog, "Log every web request")),
-        field("Audit log", checkbox("wb_audit", wb.auditLog, "Log every change made through the API")),
-        field("Dashboard", checkbox("wb_nodash", wb.disableDashboard, "Turn the dashboard off; the API and TAK services keep running"), "Turn it back on in the config file or with the command line."),
-        field("Web content folder", input("wb_cdir", wb.contentDir || "", { placeholder: "webcontent" }), "Files in this folder are served from the web root, for example WebTAK or your own pages. A relative path is inside the data folder."),
-        field("Protected folders", h("textarea", { id: "wb_cacc", rows: 3, style: "font-size:12px", placeholder: "/secure: Red, Blue\n/members" }, (wb.contentAccess || []).map((a) => a.folder + ((a.groups || []).length ? ": " + a.groups.join(", ") : "")).join("\n")), "One folder per line. Only signed-in people can open it, and only members of the groups after the colon when there are any."),
+        field(
+          "Minimum TLS version",
+          select(
+            "wb_tls",
+            [
+              ["", "TLS 1.2 (default)"],
+              ["1.3", "TLS 1.3"],
+            ],
+            web.tlsMinVersion || "",
+          ),
+          "For TAK streaming, the dashboard and the API.",
+        ),
+        field(
+          "TLS 1.2 cipher suites",
+          input("wb_ciphers", (web.tlsCiphers || []).join(", "), { placeholder: "default" }),
+          "Cipher suite names, comma separated, for example TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384.",
+        ),
+        field("HSTS", checkbox("wb_hsts", web.hsts, "Tell browsers to always use HTTPS for this server")),
+        field(
+          "Allowed origins (CORS)",
+          input("wb_cors", (web.corsOrigins || []).join(", "), { placeholder: "https://webtak.example.org" }),
+          "Web apps on these origins may call the API, comma separated. * allows any.",
+        ),
+        field("CORS credentials", checkbox("wb_corsc", web.corsCredentials, "Let those origins send cookies")),
+        field(
+          "Extra headers",
+          h(
+            "textarea",
+            { id: "wb_headers", rows: 3, style: "font-size:12px", placeholder: "X-Frame-Options: DENY" },
+            (web.customHeaders || []).join("\n"),
+          ),
+          "One header per line, added to every web response.",
+        ),
+        field("Largest request header (KB)", numberInput("wb_hdr", web.maxHttpHeaderKb || ""), "Empty means 1024 KB."),
+        field(
+          "Session length (minutes)",
+          numberInput("wb_sess", web.sessionMinutes || ""),
+          "How long a dashboard sign-in lasts. Empty keeps the default.",
+        ),
+        field("Logs as JSON", checkbox("wb_json", web.jsonLogs, "Write the server log as JSON lines")),
+        field("Access log", checkbox("wb_access", web.accessLog, "Log every web request")),
+        field("Audit log", checkbox("wb_audit", web.auditLog, "Log every change made through the API")),
+        field(
+          "Dashboard",
+          checkbox("wb_nodash", web.disableDashboard, "Turn the dashboard off; the API and TAK services keep running"),
+          "Turn it back on in the config file or with the command line.",
+        ),
+        field(
+          "Web content folder",
+          input("wb_cdir", web.contentDir || "", { placeholder: "webcontent" }),
+          "Files in this folder are served from the web root, for example WebTAK or your own pages. A relative path is inside the data folder.",
+        ),
+        field(
+          "Protected folders",
+          h(
+            "textarea",
+            { id: "wb_cacc", rows: 3, style: "font-size:12px", placeholder: "/secure: Red, Blue\n/members" },
+            (web.contentAccess || [])
+              .map((a) => a.folder + ((a.groups || []).length ? ": " + a.groups.join(", ") : ""))
+              .join("\n"),
+          ),
+          "One folder per line. Only signed-in people can open it, and only members of the groups after the colon when there are any.",
+        ),
       ],
       qos: [
         "Slow down position reports when many devices are connected, like the quality of service rules of TAK Server. Each rule is clients=value, and the rule with the highest client count at or below the number of connected devices applies.",
-        field("Delivery limits", checkbox("qos_del", qos.deliveryEnabled, "Limit how often each device receives position reports from the same sender")),
-        field("Delivery rules", input("qos_delr", fmtRules(qos.deliveryRules, "clientThresholdCount", "reportingRateLimitSeconds"), { placeholder: "500=1, 1000=2, 2000=5" }), "clients=seconds between reports."),
-        field("Read limits", checkbox("qos_read", qos.readEnabled, "Limit how often each device's position reports are accepted")),
-        field("Read rules", input("qos_readr", fmtRules(qos.readRules, "clientThresholdCount", "reportingRateLimitSeconds"), { placeholder: "500=1, 1000=2" }), "clients=seconds between accepted reports."),
+        field(
+          "Delivery limits",
+          checkbox(
+            "qos_del",
+            qos.deliveryEnabled,
+            "Limit how often each device receives position reports from the same sender",
+          ),
+        ),
+        field(
+          "Delivery rules",
+          input("qos_delr", fmtRules(qos.deliveryRules, "clientThresholdCount", "reportingRateLimitSeconds"), {
+            placeholder: "500=1, 1000=2, 2000=5",
+          }),
+          "clients=seconds between reports.",
+        ),
+        field(
+          "Read limits",
+          checkbox("qos_read", qos.readEnabled, "Limit how often each device's position reports are accepted"),
+        ),
+        field(
+          "Read rules",
+          input("qos_readr", fmtRules(qos.readRules, "clientThresholdCount", "reportingRateLimitSeconds"), {
+            placeholder: "500=1, 1000=2",
+          }),
+          "clients=seconds between accepted reports.",
+        ),
         field("Flood protection", checkbox("qos_dos", qos.dosEnabled, "Drop messages from devices that send too many")),
-        field("Interval (seconds)", n("qos_dosi", qos.dosIntervalSeconds || ""), "Messages are counted over this interval."),
-        field("Flood rules", input("qos_dosr", fmtRules(qos.dosRules, "clientThresholdCount", "messageLimitPerInterval"), { placeholder: "0=1000, 1000=500" }), "clients=messages allowed per interval."),
+        field(
+          "Interval (seconds)",
+          numberInput("qos_dosi", qos.dosIntervalSeconds || ""),
+          "Messages are counted over this interval.",
+        ),
+        field(
+          "Flood rules",
+          input("qos_dosr", fmtRules(qos.dosRules, "clientThresholdCount", "messageLimitPerInterval"), {
+            placeholder: "0=1000, 1000=500",
+          }),
+          "clients=messages allowed per interval.",
+        ),
       ],
       filters: [
         "Rules applied to every message from devices, feeds and server links before it is shared. To limit a server link to a map area, edit the link under Server links.",
-        field("Drop these message types", input("flt_drop", (flt.dropTypes || []).join(", "), { placeholder: "b-m-p-s-p-i, a-u-*" }), "CoT types, comma separated. End with * to match a prefix. Control messages and deletions always pass."),
-        field("Remove these detail elements", input("flt_strip", (flt.stripDetails || []).join(", "), { placeholder: "takv, uid" }), "Detail element names removed before sharing, for example takv to hide device versions."),
-        field("Out-of-date messages", checkbox("flt_stale", flt.ignoreStaleMessages, "Drop messages that are already stale when they arrive")),
-        field("Message checks", checkbox("flt_valid", flt.validateXml, "Drop messages that lack what CoT requires"), "Version, uid, type, how, time, start and stale, and a point inside valid ranges."),
-        field("Device identity", checkbox("flt_uid", flt.validateClientUid, "Disconnect devices whose position report uses another uid than their certificate was enrolled for"), "Stops one device's certificate from being used to impersonate another device."),
-        sub("Restricted sharing"),
-        field("Restricted sharing", checkbox("vbm_on", vbm.vbmEnabled, "Turn on the rules below (TAK VBM mode)"), "Devices still share through missions and server links."),
-        field("Positions", checkbox("vbm_sa", vbm.saDisabled, "Do not share device positions directly between devices")),
+        field(
+          "Drop these message types",
+          input("flt_drop", (filters.dropTypes || []).join(", "), { placeholder: "b-m-p-s-p-i, a-u-*" }),
+          "CoT types, comma separated. End with * to match a prefix. Control messages and deletions always pass.",
+        ),
+        field(
+          "Remove these detail elements",
+          input("flt_strip", (filters.stripDetails || []).join(", "), { placeholder: "takv, uid" }),
+          "Detail element names removed before sharing, for example takv to hide device versions.",
+        ),
+        field(
+          "Out-of-date messages",
+          checkbox("flt_stale", filters.ignoreStaleMessages, "Drop messages that are already stale when they arrive"),
+        ),
+        field(
+          "Message checks",
+          checkbox("flt_valid", filters.validateXml, "Drop messages that lack what CoT requires"),
+          "Version, uid, type, how, time, start and stale, and a point inside valid ranges.",
+        ),
+        field(
+          "Device identity",
+          checkbox(
+            "flt_uid",
+            filters.validateClientUid,
+            "Disconnect devices whose position report uses another uid than their certificate was enrolled for",
+          ),
+          "Stops one device's certificate from being used to impersonate another device.",
+        ),
+        subhead("Restricted sharing"),
+        field(
+          "Restricted sharing",
+          checkbox("vbm_on", vbm.vbmEnabled, "Turn on the rules below (TAK VBM mode)"),
+          "Devices still share through missions and server links.",
+        ),
+        field(
+          "Positions",
+          checkbox("vbm_sa", vbm.saDisabled, "Do not share device positions directly between devices"),
+        ),
         field("Chat", checkbox("vbm_chat", vbm.chatDisabled, "Do not share chat directly between devices")),
-        field("Classification banner", input("vbm_class", vbm.networkClassification || "", { placeholder: "for example UNCLASSIFIED" }), "Shown at the top of the dashboard and returned to TAK clients that ask for it. Empty shows no banner."),
-        field("Common operating picture missions", input("vbm_tool", vbm.copTool || "", { placeholder: "vbm" }), "Missions with this tool are listed as COP views."),
+        field(
+          "Classification banner",
+          input("vbm_class", vbm.networkClassification || "", { placeholder: "for example UNCLASSIFIED" }),
+          "Shown at the top of the dashboard and returned to TAK clients that ask for it. Empty shows no banner.",
+        ),
+        field(
+          "Common operating picture missions",
+          input("vbm_tool", vbm.copTool || "", { placeholder: "vbm" }),
+          "Missions with this tool are listed as COP views.",
+        ),
       ],
       mesh: [
         "Multicast situational awareness for radios and devices on the same network, and the emergency repeater.",
-        sub("Multicast mesh"),
-        field("Receive", checkbox("mesh", m.enabled, "Listen to multicast situational awareness")),
-        field("Send", checkbox("meshsend", m.send, "Repeat server traffic to multicast")),
-        field("Groups", input("meshgroups", (m.groups || []).join(", ")), "Multicast addresses as address:port, comma separated."),
-        field("Interface", input("meshif", m.interface, { placeholder: "all" })),
-        field("TTL", n("meshttl", m.ttl)),
-        sub("Emergency repeater"),
+        subhead("Multicast mesh"),
+        field("Receive", checkbox("mesh", mesh.enabled, "Listen to multicast situational awareness")),
+        field("Send", checkbox("meshsend", mesh.send, "Repeat server traffic to multicast")),
+        field(
+          "Groups",
+          input("meshgroups", (mesh.groups || []).join(", ")),
+          "Multicast addresses as address:port, comma separated.",
+        ),
+        field("Interface", input("meshif", mesh.interface, { placeholder: "all" })),
+        field("TTL", numberInput("meshttl", mesh.ttl)),
+        subhead("Emergency repeater"),
         field("Repeat alerts", checkbox("rep", cfg.repeater.enabled, "Resend active emergencies to everyone")),
-        field("Every (seconds)", n("repint", cfg.repeater.intervalSec)),
-        sub("Repeated objects"),
+        field("Every (seconds)", numberInput("repint", cfg.repeater.intervalSec)),
+        subhead("Repeated objects"),
         repeatedList(),
       ],
       meshtastic: [
         "Bridge Meshtastic LoRa radios and TAK in both directions through MQTT.",
-        field("Enabled", checkbox("mt_on", mt.enabled, "Bridge Meshtastic nodes and TAK")),
-        field("Built-in MQTT port", n("mt_port", mt.brokerPort), "Point each gateway node's MQTT setting at this server and port. 0 turns the built-in broker off."),
-        field("Open broker", checkbox("mt_anon", mt.brokerAnonymous, "Accept nodes without a GolangTAKServer user name and password")),
-        field("Upstream broker", input("mt_up", mt.upstream, { placeholder: "mqtt://user:password@mqtt.example.org:1883" }), "Optional. Also exchange traffic through another MQTT broker."),
-        field("Topic root", input("mt_root", mt.root), "Must match the nodes' MQTT root topic, for example msh/US or msh/EU_868."),
-        field("Channels", input("mt_ch", (mt.channels || []).map((c) => c.name + "=" + c.key).join(", ")), ["name=key pairs. The default channel is LongFast=AQ==. ", btn("Add a channel with a new key", () => {
-          const el = document.getElementById("mt_ch");
-          const b = new Uint8Array(32);
-          crypto.getRandomValues(b);
-          const key = btoa(String.fromCharCode(...b));
-          const names = el.value.split(",").map((x) => x.split("=")[0].trim());
-          let i = 1;
-          while (names.includes("Private" + (i > 1 ? i : ""))) i++;
-          el.value = (el.value.trim() ? el.value.trim() + ", " : "") + "Private" + (i > 1 ? i : "") + "=" + key;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          toast("Added. Use the same name and key on the radios.");
-        }, "small")]),
-        field("Send TAK traffic to the mesh", checkbox("mt_down", mt.downlink, "Positions and All Chat Rooms messages (nodes need downlink enabled)")),
-        field("Downlink channel", input("mt_dch", mt.downlinkChannel, { placeholder: "first channel" })),
-        field("Seconds between positions", n("mt_int", mt.intervalSec), "Per TAK user, to protect the mesh's airtime."),
-        field("Group", input("mt_group", mt.group, { placeholder: "everyone" }), "Mesh traffic goes to this group, and only its traffic goes to the mesh. Empty means everyone."),
+        field("Enabled", checkbox("mt_on", meshtastic.enabled, "Bridge Meshtastic nodes and TAK")),
+        field(
+          "Built-in MQTT port",
+          numberInput("mt_port", meshtastic.brokerPort),
+          "Point each gateway node's MQTT setting at this server and port. 0 turns the built-in broker off.",
+        ),
+        field(
+          "Open broker",
+          checkbox(
+            "mt_anon",
+            meshtastic.brokerAnonymous,
+            "Accept nodes without a GolangTAKServer user name and password",
+          ),
+        ),
+        field(
+          "Upstream broker",
+          input("mt_up", meshtastic.upstream, { placeholder: "mqtt://user:password@mqtt.example.org:1883" }),
+          "Optional. Also exchange traffic through another MQTT broker.",
+        ),
+        field(
+          "Topic root",
+          input("mt_root", meshtastic.root),
+          "Must match the nodes' MQTT root topic, for example msh/US or msh/EU_868.",
+        ),
+        field("Channels", input("mt_ch", (meshtastic.channels || []).map((c) => c.name + "=" + c.key).join(", ")), [
+          "name=key pairs. The default channel is LongFast=AQ==. ",
+          btn(
+            "Add a channel with a new key",
+            () => {
+              const el = document.getElementById("mt_ch");
+              const b = new Uint8Array(32);
+              crypto.getRandomValues(b);
+              const key = btoa(String.fromCharCode(...b));
+              const names = el.value.split(",").map((x) => x.split("=")[0].trim());
+              let i = 1;
+              while (names.includes("Private" + (i > 1 ? i : ""))) i++;
+              el.value = (el.value.trim() ? el.value.trim() + ", " : "") + "Private" + (i > 1 ? i : "") + "=" + key;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+              toast("Added. Use the same name and key on the radios.");
+            },
+            "small",
+          ),
+        ]),
+        field(
+          "Send TAK traffic to the mesh",
+          checkbox(
+            "mt_down",
+            meshtastic.downlink,
+            "Positions and All Chat Rooms messages (nodes need downlink enabled)",
+          ),
+        ),
+        field("Downlink channel", input("mt_dch", meshtastic.downlinkChannel, { placeholder: "first channel" })),
+        field(
+          "Seconds between positions",
+          numberInput("mt_int", meshtastic.intervalSec),
+          "Per TAK user, to protect the mesh's airtime.",
+        ),
+        field(
+          "Group",
+          input("mt_group", meshtastic.group, { placeholder: "everyone" }),
+          "Mesh traffic goes to this group, and only its traffic goes to the mesh. Empty means everyone.",
+        ),
       ],
       video: [
         "The built-in video server. Cameras, drones, ATAK and ffmpeg publish to it over RTSP, TAK clients play from it, and the dashboard plays H.264 streams in the browser.",
-        field("Enabled", checkbox("vs_on", vs.enabled, "Run the video server")),
-        field("RTSP port", n("vs_rtsp", vs.rtspPort), "Publish and play at rtsp://ADDRESS:PORT/live/NAME."),
-        field("RTSPS port", n("vs_rtsps", vs.rtspsPort), "Encrypted RTSP with this server's certificate. 0 turns it off."),
-        field("RTMP port", n("vs_rtmp", vs.rtmpPort), "For drone apps, OBS and encoders that only send RTMP: rtmp://ADDRESS:PORT/live/NAME?user=USER&pass=PASSWORD. 0 turns it off."),
-        field("RTP port", n("vs_rtp", vs.rtpPort), "UDP transport uses this even port and the next one. 0 allows TCP only."),
-        field("Viewing", checkbox("vs_ar", vs.anonymousRead, "Anyone can watch without signing in")),
-        field("Publishing", checkbox("vs_ap", vs.anonymousPublish, "Anyone can publish without signing in")),
-        field("Maximum streams", n("vs_max", vs.maxStreams), "0 means no limit."),
-        field("Recording", checkbox("vs_rec", vs.record, "Record every stream")),
-        field("Record these paths", input("vs_recp", (vs.recordPaths || []).join(", "), { placeholder: "live/uas, cameras" }), "Streams at or under these paths are always recorded. Comma separated."),
-        field("Minutes per file", n("vs_recm", vs.recordMinutes), "Long recordings are split into files of this length."),
-        field("Keep recordings for (days)", n("vs_recd", vs.recordDays), "0 keeps them forever."),
-        field("Drone telemetry", checkbox("vs_uas", !vs.hideUAS, "Show drones from video telemetry on the map"), "Reads MISB 0601 KLV in the video and shows the drone, where its camera points and the ground it sees."),
+        field("Enabled", checkbox("vs_on", videoServer.enabled, "Run the video server")),
+        field(
+          "RTSP port",
+          numberInput("vs_rtsp", videoServer.rtspPort),
+          "Publish and play at rtsp://ADDRESS:PORT/live/NAME.",
+        ),
+        field(
+          "RTSPS port",
+          numberInput("vs_rtsps", videoServer.rtspsPort),
+          "Encrypted RTSP with this server's certificate. 0 turns it off.",
+        ),
+        field(
+          "RTMP port",
+          numberInput("vs_rtmp", videoServer.rtmpPort),
+          "For drone apps, OBS and encoders that only send RTMP: rtmp://ADDRESS:PORT/live/NAME?user=USER&pass=PASSWORD. 0 turns it off.",
+        ),
+        field(
+          "RTP port",
+          numberInput("vs_rtp", videoServer.rtpPort),
+          "UDP transport uses this even port and the next one. 0 allows TCP only.",
+        ),
+        field("Viewing", checkbox("vs_ar", videoServer.anonymousRead, "Anyone can watch without signing in")),
+        field("Publishing", checkbox("vs_ap", videoServer.anonymousPublish, "Anyone can publish without signing in")),
+        field("Maximum streams", numberInput("vs_max", videoServer.maxStreams), "0 means no limit."),
+        field("Recording", checkbox("vs_rec", videoServer.record, "Record every stream")),
+        field(
+          "Record these paths",
+          input("vs_recp", (videoServer.recordPaths || []).join(", "), { placeholder: "live/uas, cameras" }),
+          "Streams at or under these paths are always recorded. Comma separated.",
+        ),
+        field(
+          "Minutes per file",
+          numberInput("vs_recm", videoServer.recordMinutes),
+          "Long recordings are split into files of this length.",
+        ),
+        field("Keep recordings for (days)", numberInput("vs_recd", videoServer.recordDays), "0 keeps them forever."),
+        field(
+          "Drone telemetry",
+          checkbox("vs_uas", !videoServer.hideUAS, "Show drones from video telemetry on the map"),
+          "Reads MISB 0601 KLV in the video and shows the drone, where its camera points and the ground it sees.",
+        ),
       ],
       telegram: [
         "Connect a Telegram group with TAK. Create a bot with @BotFather, add it to the group, and send /start there. The group's ID is shown by bots such as @getidsbot, and starts with -100 for groups.",
-        field("Enabled", checkbox("tg_on", tg.enabled, "Bridge a Telegram group and TAK")),
-        field("Bot token", input("tg_token", tg.token || "", { type: "password", autocomplete: "off", placeholder: "123456:ABC..." })),
-        field("Chat ID", input("tg_chat", tg.chatId || "", { placeholder: "-1001234567890" }), "Only messages from this chat are accepted."),
-        field("Share", h("div", null, checkbox("tg_msg", tg.chat !== false, "Chat in both directions with All Chat Rooms"), h("br"), checkbox("tg_alert", tg.alerts !== false, "Send emergencies to Telegram"), h("br"), checkbox("tg_loc", tg.locations !== false, "Show locations shared in Telegram on the map"))),
-        field("Group", input("tg_group", tg.group || "", { placeholder: "everyone" }), "Telegram traffic goes to this group, and only its traffic goes to Telegram. Empty means everyone."),
+        field("Enabled", checkbox("tg_on", telegram.enabled, "Bridge a Telegram group and TAK")),
+        field(
+          "Bot token",
+          input("tg_token", telegram.token || "", {
+            type: "password",
+            autocomplete: "off",
+            placeholder: "123456:ABC...",
+          }),
+        ),
+        field(
+          "Chat ID",
+          input("tg_chat", telegram.chatId || "", { placeholder: "-1001234567890" }),
+          "Only messages from this chat are accepted.",
+        ),
+        field(
+          "Share",
+          h(
+            "div",
+            null,
+            checkbox("tg_msg", telegram.chat !== false, "Chat in both directions with All Chat Rooms"),
+            h("br"),
+            checkbox("tg_alert", telegram.alerts !== false, "Send emergencies to Telegram"),
+            h("br"),
+            checkbox("tg_loc", telegram.locations !== false, "Show locations shared in Telegram on the map"),
+          ),
+        ),
+        field(
+          "Group",
+          input("tg_group", telegram.group || "", { placeholder: "everyone" }),
+          "Telegram traffic goes to this group, and only its traffic goes to Telegram. Empty means everyone.",
+        ),
         h("div", { class: "full", id: "tg_status" }),
       ],
       letsencrypt: [
         "A free certificate browsers and phones trust, used on the dashboard and enrollment port when it is opened by name. TAK streaming keeps this server's own certificate authority. Each name must point at this server and port 80 must be reachable from the internet.",
-        field("Enabled", checkbox("le_on", le.enabled, "Get and renew a certificate from Let's Encrypt")),
-        field("Domain names", input("le_dom", (le.domains || []).join(", "), { placeholder: "tak.example.org" }), "Comma separated."),
-        field("Email", input("le_mail", le.email || "", { type: "email" }), "Let's Encrypt writes here before a certificate expires."),
-        field("Challenge port", n("le_port", le.challengePort || ""), "Port 80 unless a router forwards another port to it."),
+        field("Enabled", checkbox("le_on", letsEncrypt.enabled, "Get and renew a certificate from Let's Encrypt")),
+        field(
+          "Domain names",
+          input("le_dom", (letsEncrypt.domains || []).join(", "), { placeholder: "tak.example.org" }),
+          "Comma separated.",
+        ),
+        field(
+          "Email",
+          input("le_mail", letsEncrypt.email || "", { type: "email" }),
+          "Let's Encrypt writes here before a certificate expires.",
+        ),
+        field(
+          "Challenge port",
+          numberInput("le_port", letsEncrypt.challengePort || ""),
+          "Port 80 unless a router forwards another port to it.",
+        ),
         h("div", { class: "full", id: "le_status" }, "Checking..."),
       ],
       email: [
         "Email lets people reset forgotten passwords, receive sign-in codes and, if you allow it, create their own accounts.",
-        field("Enabled", checkbox("em_on", em.enabled, "Send email")),
-        field("Mail server", input("em_host", em.host || "", { placeholder: "smtp.example.org" })),
-        field("Port", n("em_port", em.port || ""), "587 for STARTTLS, 465 for TLS."),
-        field("Security", select("em_sec", [["starttls", "STARTTLS"], ["tls", "TLS"], ["none", "None (trusted networks only)"]], em.security || "starttls")),
-        field("User name", input("em_user", em.username || "", { autocomplete: "off" })),
-        field("Password", input("em_pw", em.password || "", { type: "password", autocomplete: "new-password" })),
-        field("From", input("em_from", em.from || "", { placeholder: "TAK Server <tak@example.org>" })),
-        field("Dashboard address", input("em_url", em.publicUrl || "", { placeholder: location.origin }), "Used in links in emails. Empty uses the address the request came to."),
-        field("Self-registration", checkbox("em_reg", em.allowRegistration, "Let people create accounts by confirming an email address")),
-        field("Approval", checkbox("em_appr", em.approveRegistrations, "An administrator approves new accounts")),
-        field("Allowed domains", input("em_allow", (em.allowedDomains || []).join(", "), { placeholder: "any" }), "Only these can register, for example example.org or .mil. Empty allows any."),
-        field("Blocked domains", input("em_block", (em.blockedDomains || []).join(", "))),
-        field("Groups for new accounts", input("em_groups", (em.registrationGroups || []).join(", "), { placeholder: "default group" })),
-        field("Registration whitelist", h("textarea", { id: "em_wl", rows: 4, style: "font-size:12px", placeholder: "partner.org private groups=Shared\nagency.gov token=CODE group=Agency" }, fmtWhitelist(em.whitelist)), "Like the whitelist of TAK Server: one email domain per line (* for any). token= only lets people with that registration code use the line, group= and groups= set the new account's groups, and private gives the domain a group of its own. With lines here, only listed domains can register."),
-        h("div", { class: "full" }, btn("Send a test email", async () => {
-          const tf = h("form", { class: "grid" }, field("Send to", input("em_to", "", { type: "email", required: true })));
-          modal("Test email", tf, [{ label: "Cancel" }, { label: "Send", primary: true, run: async () => { await api("POST", "/api/settings/email/test", { to: tf.querySelector("#em_to").value }); toast("Sent. Save the settings first if you changed them."); } }]);
-        })),
+        field("Enabled", checkbox("em_on", email.enabled, "Send email")),
+        field("Mail server", input("em_host", email.host || "", { placeholder: "smtp.example.org" })),
+        field("Port", numberInput("em_port", email.port || ""), "587 for STARTTLS, 465 for TLS."),
+        field(
+          "Security",
+          select(
+            "em_sec",
+            [
+              ["starttls", "STARTTLS"],
+              ["tls", "TLS"],
+              ["none", "None (trusted networks only)"],
+            ],
+            email.security || "starttls",
+          ),
+        ),
+        field("User name", input("em_user", email.username || "", { autocomplete: "off" })),
+        field("Password", input("em_pw", email.password || "", { type: "password", autocomplete: "new-password" })),
+        field("From", input("em_from", email.from || "", { placeholder: "TAK Server <tak@example.org>" })),
+        field(
+          "Dashboard address",
+          input("em_url", email.publicUrl || "", { placeholder: location.origin }),
+          "Used in links in emails. Empty uses the address the request came to.",
+        ),
+        field(
+          "Self-registration",
+          checkbox("em_reg", email.allowRegistration, "Let people create accounts by confirming an email address"),
+        ),
+        field("Approval", checkbox("em_appr", email.approveRegistrations, "An administrator approves new accounts")),
+        field(
+          "Allowed domains",
+          input("em_allow", (email.allowedDomains || []).join(", "), { placeholder: "any" }),
+          "Only these can register, for example example.org or .mil. Empty allows any.",
+        ),
+        field("Blocked domains", input("em_block", (email.blockedDomains || []).join(", "))),
+        field(
+          "Groups for new accounts",
+          input("em_groups", (email.registrationGroups || []).join(", "), { placeholder: "default group" }),
+        ),
+        field(
+          "Registration whitelist",
+          h(
+            "textarea",
+            {
+              id: "em_wl",
+              rows: 4,
+              style: "font-size:12px",
+              placeholder: "partner.org private groups=Shared\nagency.gov token=CODE group=Agency",
+            },
+            fmtWhitelist(email.whitelist),
+          ),
+          "Like the whitelist of TAK Server: one email domain per line (* for any). token= only lets people with that registration code use the line, group= and groups= set the new account's groups, and private gives the domain a group of its own. With lines here, only listed domains can register.",
+        ),
+        h(
+          "div",
+          { class: "full" },
+          btn("Send a test email", async () => {
+            const tf = h(
+              "form",
+              { class: "grid" },
+              field("Send to", input("em_to", "", { type: "email", required: true })),
+            );
+            modal("Test email", tf, [
+              { label: "Cancel" },
+              {
+                label: "Send",
+                primary: true,
+                run: async () => {
+                  await api("POST", "/api/settings/email/test", { to: tf.querySelector("#em_to").value });
+                  toast("Sent. Save the settings first if you changed them.");
+                },
+              },
+            ]);
+          }),
+        ),
       ],
       locate: [
-        h("span", null, "A web page where anyone you send the link to can share their position onto the map, for search and rescue or people without a TAK client. The page is ", h("a", { href: "/locate", target: "_blank", rel: "noopener" }, location.origin + "/locate"), "."),
-        field("Enabled", checkbox("lo_on", lo.enabled, "Turn on the locate page and API")),
-        field("Without signing in", checkbox("lo_pub", lo.public, "Anyone with the link can send a location")),
-        field("Group", input("lo_group", lo.group || "", { placeholder: "everyone" }), "Locations go to this group. Empty sends them to everyone."),
-        field("Mission", input("lo_mis", lo.mission || "", { placeholder: "none" }), "Also add every location to this mission."),
-        field("Marker type", input("lo_type", lo.cotType || "", { placeholder: "a-f-G" }), "CoT type of the marker."),
+        h(
+          "span",
+          null,
+          "A web page where anyone you send the link to can share their position onto the map, for search and rescue or people without a TAK client. The page is ",
+          h("a", { href: "/locate", target: "_blank", rel: "noopener" }, location.origin + "/locate"),
+          ".",
+        ),
+        field("Enabled", checkbox("lo_on", locate.enabled, "Turn on the locate page and API")),
+        field("Without signing in", checkbox("lo_pub", locate.public, "Anyone with the link can send a location")),
+        field(
+          "Group",
+          input("lo_group", locate.group || "", { placeholder: "everyone" }),
+          "Locations go to this group. Empty sends them to everyone.",
+        ),
+        field(
+          "Mission",
+          input("lo_mis", locate.mission || "", { placeholder: "none" }),
+          "Also add every location to this mission.",
+        ),
+        field(
+          "Marker type",
+          input("lo_type", locate.cotType || "", { placeholder: "a-f-G" }),
+          "CoT type of the marker.",
+        ),
       ],
       voice: [
         "The built-in voice server. Mumble, Mumla and the TAK voice plugins connect with TAK user names and passwords, and each group is a channel its members can join.",
-        field("Enabled", checkbox("vo_on", vo.enabled, "Run the voice server")),
-        field("Port", n("vo_port", vo.port), "TCP and UDP. Mumble's standard port is 64738."),
-        field("Guests", checkbox("vo_anon", vo.anonymous, "Allow people without an account to join the root channel")),
-        field("Maximum users", n("vo_max", vo.maxUsers)),
-        field("Welcome message", input("vo_welcome", vo.welcome || "")),
+        field("Enabled", checkbox("vo_on", voice.enabled, "Run the voice server")),
+        field("Port", numberInput("vo_port", voice.port), "TCP and UDP. Mumble's standard port is 64738."),
+        field(
+          "Guests",
+          checkbox("vo_anon", voice.anonymous, "Allow people without an account to join the root channel"),
+        ),
+        field("Maximum users", numberInput("vo_max", voice.maxUsers)),
+        field("Welcome message", input("vo_welcome", voice.welcome || "")),
       ],
       feeds: [
         "Live aircraft and ships shown on every device's map.",
-        sub("ADS-B aircraft"),
-        field("Enabled", checkbox("fa_on", fa.enabled, "Show aircraft from an ADS-B exchange")),
-        field("Center latitude", input("fa_lat", fa.lat)),
-        field("Center longitude", input("fa_lon", fa.lon)),
-        field("Radius (nautical miles)", n("fa_rad", fa.radiusNm)),
-        field("Update every (seconds)", n("fa_int", fa.intervalSec)),
-        field("Group", input("fa_group", fa.group, { placeholder: "everyone" }), "Only members of this group see the aircraft. Empty sends to everyone."),
-        field("Source URL", input("fa_url", fa.url), "adsb.lol by default. Any service with the same /point/lat/lon/radius API works."),
-        field("API key", input("fa_key", fa.apiKey, { autocomplete: "off" })),
-        sub("AIS ships (AISHub)"),
-        field("Enabled", checkbox("fs_on", fs.enabled, "Show ships from AISHub")),
-        field("AISHub user name", input("fs_user", fs.username, { autocomplete: "off" })),
-        field("South", input("fs_s", fs.south)),
-        field("West", input("fs_w", fs.west)),
-        field("North", input("fs_n", fs.north)),
-        field("East", input("fs_e", fs.east)),
-        field("MMSI list", input("fs_mmsi", fs.mmsi), "Optional, comma separated."),
-        field("Update every (seconds)", n("fs_int", fs.intervalSec), "AISHub allows one request per minute."),
-        field("Group", input("fs_group", fs.group, { placeholder: "everyone" })),
+        subhead("ADS-B aircraft"),
+        field("Enabled", checkbox("fa_on", adsb.enabled, "Show aircraft from an ADS-B exchange")),
+        field("Center latitude", input("fa_lat", adsb.lat)),
+        field("Center longitude", input("fa_lon", adsb.lon)),
+        field("Radius (nautical miles)", numberInput("fa_rad", adsb.radiusNm)),
+        field("Update every (seconds)", numberInput("fa_int", adsb.intervalSec)),
+        field(
+          "Group",
+          input("fa_group", adsb.group, { placeholder: "everyone" }),
+          "Only members of this group see the aircraft. Empty sends to everyone.",
+        ),
+        field(
+          "Source URL",
+          input("fa_url", adsb.url),
+          "adsb.lol by default. Any service with the same /point/lat/lon/radius API works.",
+        ),
+        field("API key", input("fa_key", adsb.apiKey, { autocomplete: "off" })),
+        subhead("AIS ships (AISHub)"),
+        field("Enabled", checkbox("fs_on", ais.enabled, "Show ships from AISHub")),
+        field("AISHub user name", input("fs_user", ais.username, { autocomplete: "off" })),
+        field("South", input("fs_s", ais.south)),
+        field("West", input("fs_w", ais.west)),
+        field("North", input("fs_n", ais.north)),
+        field("East", input("fs_e", ais.east)),
+        field("MMSI list", input("fs_mmsi", ais.mmsi), "Optional, comma separated."),
+        field(
+          "Update every (seconds)",
+          numberInput("fs_int", ais.intervalSec),
+          "AISHub allows one request per minute.",
+        ),
+        field("Group", input("fs_group", ais.group, { placeholder: "everyone" })),
       ],
       directory: [
         "Let people sign in with LDAP or Active Directory accounts. Directory groups become TAK groups.",
-        field("Enabled", checkbox("ld_on", ld.enabled, "Let directory users sign in with their directory password")),
-        field("Server URL", input("ld_url", ld.url, { placeholder: "ldaps://dc.example.org" })),
-        field("StartTLS", checkbox("ld_tls", ld.startTls, "Upgrade ldap:// connections to TLS")),
-        field("Skip certificate check", checkbox("ld_ins", ld.insecure, "Do not verify the directory server certificate")),
-        field("Trusted CA file", input("ld_ca", ld.trustFile), "Path on this server to the directory's CA certificate (PEM)."),
-        field("Service account DN", input("ld_bind", ld.bindDn, { autocomplete: "off" })),
-        field("Service account password", input("ld_bpw", ld.bindPassword, { type: "password", autocomplete: "new-password" })),
-        field("Base DN", input("ld_base", ld.baseDn, { placeholder: "dc=example,dc=org" })),
-        field("User filter", input("ld_filter", ld.userFilter), "{user} is replaced by the sign-in name."),
-        field("User DN template", input("ld_udn", ld.userDn, { placeholder: "uid={user},ou=people,dc=example,dc=org" }), "Optional. Signs in directly without a service account."),
-        field("Group filter", input("ld_gfilter", ld.groupFilter, { placeholder: "(&(objectClass=groupOfNames)(member={dn}))" }), "Optional. Without it the memberOf attribute is used."),
-        field("Group base DN", input("ld_gbase", ld.groupBaseDn)),
-        field("Group prefix", input("ld_gprefix", ld.groupPrefix, { placeholder: "tak_" }), "Only directory groups starting with this become TAK groups, with the prefix removed."),
-        field("Administrator group", input("ld_admin", ld.adminGroup)),
-        field("Callsign attribute", input("ld_cs", ld.callsignAttribute)),
-        field("Directory type", select("ld_style", [["", "Generic LDAP"], ["DS", "Directory server (OpenLDAP, 389)"], ["AD", "Active Directory"]], ld.style || "")),
-        field("Nested groups", checkbox("ld_nest", ld.nestedGroups, "Include groups that are members of other groups")),
-        field("Nesting depth", n("ld_depth", ld.nestedMaxDepth || "")),
-        field("Sign in with email", checkbox("ld_mail", ld.loginWithEmail, "Let people sign in with their email address")),
-        field("Read-only group", input("ld_ro", ld.readOnlyGroup || ""), "Members of this group can only receive, not send."),
-        field("Read group suffix", input("ld_rs", ld.readGroupSuffix || "", { placeholder: "_READ" }), "Directory groups ending with this give receive-only access to the group without the suffix."),
-        field("Write group suffix", input("ld_ws", ld.writeGroupSuffix || "", { placeholder: "_WRITE" }), "Directory groups ending with this give send-only access to the group without the suffix."),
-        field("Color attribute", input("ld_color", ld.colorAttribute || "", { placeholder: "takColor" })),
-        field("Role attribute", input("ld_role", ld.roleAttribute || "", { placeholder: "takRole" })),
-        field("Group name pattern", input("ld_grx", ld.groupNameRegex || ""), "Optional regular expression that group names must match."),
-        field("User management", checkbox("ld_bulk", ld.bulkImport, "Allow creating and importing directory users from this server")),
-        h("div", { class: "full" }, btn("Test directory sign-in", () => testLdap())),
+        field("Enabled", checkbox("ld_on", ldap.enabled, "Let directory users sign in with their directory password")),
+        field("Server URL", input("ld_url", ldap.url, { placeholder: "ldaps://dc.example.org" })),
+        field("StartTLS", checkbox("ld_tls", ldap.startTls, "Upgrade ldap:// connections to TLS")),
+        field(
+          "Skip certificate check",
+          checkbox("ld_ins", ldap.insecure, "Do not verify the directory server certificate"),
+        ),
+        field(
+          "Trusted CA file",
+          input("ld_ca", ldap.trustFile),
+          "Path on this server to the directory's CA certificate (PEM).",
+        ),
+        field("Service account DN", input("ld_bind", ldap.bindDn, { autocomplete: "off" })),
+        field(
+          "Service account password",
+          input("ld_bpw", ldap.bindPassword, { type: "password", autocomplete: "new-password" }),
+        ),
+        field("Base DN", input("ld_base", ldap.baseDn, { placeholder: "dc=example,dc=org" })),
+        field("User filter", input("ld_filter", ldap.userFilter), "{user} is replaced by the sign-in name."),
+        field(
+          "User DN template",
+          input("ld_udn", ldap.userDn, { placeholder: "uid={user},ou=people,dc=example,dc=org" }),
+          "Optional. Signs in directly without a service account.",
+        ),
+        field(
+          "Group filter",
+          input("ld_gfilter", ldap.groupFilter, { placeholder: "(&(objectClass=groupOfNames)(member={dn}))" }),
+          "Optional. Without it the memberOf attribute is used.",
+        ),
+        field("Group base DN", input("ld_gbase", ldap.groupBaseDn)),
+        field(
+          "Group prefix",
+          input("ld_gprefix", ldap.groupPrefix, { placeholder: "tak_" }),
+          "Only directory groups starting with this become TAK groups, with the prefix removed.",
+        ),
+        field("Administrator group", input("ld_admin", ldap.adminGroup)),
+        field("Callsign attribute", input("ld_cs", ldap.callsignAttribute)),
+        field(
+          "Directory type",
+          select(
+            "ld_style",
+            [
+              ["", "Generic LDAP"],
+              ["DS", "Directory server (OpenLDAP, 389)"],
+              ["AD", "Active Directory"],
+            ],
+            ldap.style || "",
+          ),
+        ),
+        field(
+          "Nested groups",
+          checkbox("ld_nest", ldap.nestedGroups, "Include groups that are members of other groups"),
+        ),
+        field("Nesting depth", numberInput("ld_depth", ldap.nestedMaxDepth || "")),
+        field(
+          "Sign in with email",
+          checkbox("ld_mail", ldap.loginWithEmail, "Let people sign in with their email address"),
+        ),
+        field(
+          "Read-only group",
+          input("ld_ro", ldap.readOnlyGroup || ""),
+          "Members of this group can only receive, not send.",
+        ),
+        field(
+          "Read group suffix",
+          input("ld_rs", ldap.readGroupSuffix || "", { placeholder: "_READ" }),
+          "Directory groups ending with this give receive-only access to the group without the suffix.",
+        ),
+        field(
+          "Write group suffix",
+          input("ld_ws", ldap.writeGroupSuffix || "", { placeholder: "_WRITE" }),
+          "Directory groups ending with this give send-only access to the group without the suffix.",
+        ),
+        field("Color attribute", input("ld_color", ldap.colorAttribute || "", { placeholder: "takColor" })),
+        field("Role attribute", input("ld_role", ldap.roleAttribute || "", { placeholder: "takRole" })),
+        field(
+          "Group name pattern",
+          input("ld_grx", ldap.groupNameRegex || ""),
+          "Optional regular expression that group names must match.",
+        ),
+        field(
+          "User management",
+          checkbox("ld_bulk", ldap.bulkImport, "Allow creating and importing directory users from this server"),
+        ),
+        h(
+          "div",
+          { class: "full" },
+          btn("Test directory sign-in", () => testLdap()),
+        ),
       ],
       certs: [
         "Values used for new client certificates and connection packages.",
-        field("Organization", input("corg", c.organization)),
-        field("Unit", input("cunit", c.unit)),
-        field("Package password", input("cpw", c.password), "Password of the .p12 files in connection packages."),
-        field("Client validity (days)", n("cdays", c.clientDays)),
-        field("Server validity (days)", n("sdays", c.serverDays)),
-        sub("External certificate authority"),
-        field("Sign device certificates with", select("xca_mode", [["", "This server's own CA"], ["certsrv", "Microsoft AD CS web enrollment (certsrv)"], ["command", "A command (certreq, step-ca, Vault...)"]], xca.mode || ""), "The server's own certificate and server links always use this server's CA."),
-        field("certsrv address", input("xca_url", xca.url || "", { placeholder: "https://ca.corp.example/certsrv" }), "Basic authentication must be enabled on the certsrv site."),
-        field("Certificate template", input("xca_tpl", xca.template || "", { placeholder: "User" })),
-        field("User name", input("xca_user", xca.username || "", { placeholder: "CORP\\takserver" })),
-        field("Password", input("xca_pw", xca.password || "", { type: "password" })),
-        field("Skip certificate check", checkbox("xca_ins", xca.insecure, "Do not verify the certsrv HTTPS certificate")),
-        field("Signing command", input("xca_cmd", [xca.command || "", ...(xca.args || [])].filter(Boolean).join(" "), { placeholder: "/usr/local/bin/sign-csr --profile tak" }), "Gets the request (PEM) on standard input and GOLANGTAKSERVER_CN, and prints the certificate and its chain as PEM."),
-        field("CA chain to trust", h("textarea", { id: "xca_chain", rows: 4, style: "font-size:12px", placeholder: "-----BEGIN CERTIFICATE-----" }, xca.chainPem || ""), "Optional. Fetched from certsrv or taken from the command output when empty."),
-        sub("Certificate revocation"),
-        field("Revocation lists", input("rv_crl", (rv.crlFiles || []).join(", "), { placeholder: "certs/ca.crl" }), "CRL files (PEM or DER), comma separated. Relative paths are in the data folder. Listed certificates are refused on every TLS port and on federation."),
-        field("OCSP", checkbox("rv_ocsp", rv.ocsp, "Ask each certificate's OCSP responder whether it is revoked")),
-        field("OCSP responder", input("rv_resp", rv.ocspResponder || "", { placeholder: "from the certificate" }), "Optional. Ask this responder instead."),
-        field("Strict", checkbox("rv_strict", rv.strict, "Refuse certificates whose status cannot be determined"), "Certificates from this server's own CA are always checked against its own list."),
+        field("Organization", input("corg", certs.organization)),
+        field("Unit", input("cunit", certs.unit)),
+        field("Package password", input("cpw", certs.password), "Password of the .p12 files in connection packages."),
+        field("Client validity (days)", numberInput("cdays", certs.clientDays)),
+        field("Server validity (days)", numberInput("sdays", certs.serverDays)),
+        subhead("External certificate authority"),
+        field(
+          "Sign device certificates with",
+          select(
+            "xca_mode",
+            [
+              ["", "This server's own CA"],
+              ["certsrv", "Microsoft AD CS web enrollment (certsrv)"],
+              ["command", "A command (certreq, step-ca, Vault...)"],
+            ],
+            externalCa.mode || "",
+          ),
+          "The server's own certificate and server links always use this server's CA.",
+        ),
+        field(
+          "certsrv address",
+          input("xca_url", externalCa.url || "", { placeholder: "https://ca.corp.example/certsrv" }),
+          "Basic authentication must be enabled on the certsrv site.",
+        ),
+        field("Certificate template", input("xca_tpl", externalCa.template || "", { placeholder: "User" })),
+        field("User name", input("xca_user", externalCa.username || "", { placeholder: "CORP\\takserver" })),
+        field("Password", input("xca_pw", externalCa.password || "", { type: "password" })),
+        field(
+          "Skip certificate check",
+          checkbox("xca_ins", externalCa.insecure, "Do not verify the certsrv HTTPS certificate"),
+        ),
+        field(
+          "Signing command",
+          input("xca_cmd", [externalCa.command || "", ...(externalCa.args || [])].filter(Boolean).join(" "), {
+            placeholder: "/usr/local/bin/sign-csr --profile tak",
+          }),
+          "Gets the request (PEM) on standard input and GOLANGTAKSERVER_CN, and prints the certificate and its chain as PEM.",
+        ),
+        field(
+          "CA chain to trust",
+          h(
+            "textarea",
+            { id: "xca_chain", rows: 4, style: "font-size:12px", placeholder: "-----BEGIN CERTIFICATE-----" },
+            externalCa.chainPem || "",
+          ),
+          "Optional. Fetched from certsrv or taken from the command output when empty.",
+        ),
+        subhead("Certificate revocation"),
+        field(
+          "Revocation lists",
+          input("rv_crl", (revocation.crlFiles || []).join(", "), { placeholder: "certs/ca.crl" }),
+          "CRL files (PEM or DER), comma separated. Relative paths are in the data folder. Listed certificates are refused on every TLS port and on federation.",
+        ),
+        field(
+          "OCSP",
+          checkbox("rv_ocsp", revocation.ocsp, "Ask each certificate's OCSP responder whether it is revoked"),
+        ),
+        field(
+          "OCSP responder",
+          input("rv_resp", revocation.ocspResponder || "", { placeholder: "from the certificate" }),
+          "Optional. Ask this responder instead.",
+        ),
+        field(
+          "Strict",
+          checkbox("rv_strict", revocation.strict, "Refuse certificates whose status cannot be determined"),
+          "Certificates from this server's own CA are always checked against its own list.",
+        ),
         h("div", { class: "full", id: "rev_status" }),
       ],
       updates: [
         "New releases are published on GitHub. Installing one keeps all settings and data.",
-        field("Automatic updates", checkbox("upd_auto", up.auto, "Install new releases by themselves"), "The server checks every hour and installs at the hour below, then restarts. Devices reconnect by themselves."),
-        field("Install at (hour, 0 to 23, server time)", n("upd_hour", up.hour)),
+        field(
+          "Automatic updates",
+          checkbox("upd_auto", updates.auto, "Install new releases by themselves"),
+          "The server checks every hour and installs at the hour below, then restarts. Devices reconnect by themselves.",
+        ),
+        field("Install at (hour, 0 to 23, server time)", numberInput("upd_hour", updates.hour)),
         h("div", { class: "full", id: "upd_status" }, "Checking..."),
       ],
       calls: [
         "Voice and video calls between people signed in to the dashboard. A built-in relay (STUN and TURN) connects calls through firewalls and mobile networks.",
-        field("Calls", checkbox("cl_on", !cl.disabled, "Allow calls from the dashboard")),
-        field("Relay port (UDP)", n("cl_port", cl.turnPort < 0 ? 0 : cl.turnPort || 3478), "0 turns the relay off; calls then only work when devices can reach each other directly."),
-        field("Relay media ports (UDP)", input("cl_range", cl.relayPorts || "49160-49200"), "One port per person using the relay. Open this range in cloud firewalls."),
-        field("Relay public address", input("cl_addr", cl.relayAddress || "", { placeholder: "same as the public address" }), "Only needed when the server is behind NAT and its public IP differs from the public address."),
+        field("Calls", checkbox("cl_on", !calls.disabled, "Allow calls from the dashboard")),
+        field(
+          "Relay port (UDP)",
+          numberInput("cl_port", turnPortForForm(calls.turnPort)),
+          "0 turns the relay off; calls then only work when devices can reach each other directly.",
+        ),
+        field(
+          "Relay media ports (UDP)",
+          input("cl_range", calls.relayPorts || "49160-49200"),
+          "One port per person using the relay. Open this range in cloud firewalls.",
+        ),
+        field(
+          "Relay public address",
+          input("cl_addr", calls.relayAddress || "", { placeholder: "same as the public address" }),
+          "Only needed when the server is behind NAT and its public IP differs from the public address.",
+        ),
       ],
       monitoring: [
         "Expose server metrics to Prometheus, Grafana Agent, Zabbix or any tool that reads the Prometheus format.",
-        field("Metrics", checkbox("met_on", met.enabled, "Serve metrics at /metrics"), "On the web ports, for example http://SERVER:8080/metrics."),
-        field("Access token", input("met_tok", met.token || "", { placeholder: "only administrators can read metrics" }), ["Scrapers send it as a bearer token. Administrators can also sign in with their user name and password. ", btn("Generate a token", () => {
-          const b = new Uint8Array(24);
-          crypto.getRandomValues(b);
-          const el = document.getElementById("met_tok");
-          el.value = btoa(String.fromCharCode(...b)).replace(/[+/=]/g, "");
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          toast("Copy the token now. After saving it is hidden.");
-        }, "small")]),
-        sub("Amazon CloudWatch"),
-        field("CloudWatch", checkbox("cw_on", (met.cloudwatch || {}).enabled, "Send metrics to Amazon CloudWatch"), "Credentials come from the keys below, the AWS environment variables, the shared credentials file, or the instance or task role."),
-        field("Namespace", input("cw_ns", (met.cloudwatch || {}).namespace || "", { placeholder: "takserver" })),
-        field("Server name dimension", input("cw_name", (met.cloudwatch || {}).name || ""), "Optional. Added to every metric as the Name dimension, to tell servers apart."),
-        field("Region", input("cw_region", (met.cloudwatch || {}).region || "", { placeholder: "from the environment or instance" })),
-        field("Every (seconds)", n("cw_step", (met.cloudwatch || {}).stepSeconds || ""), "Empty means 60."),
-        field("Metrics per request", n("cw_batch", (met.cloudwatch || {}).batchSize || ""), "Empty means 20."),
-        field("Endpoint", input("cw_ep", (met.cloudwatch || {}).endpoint || "", { placeholder: "https://monitoring.REGION.amazonaws.com/" }), "Only for GovCloud endpoints, VPC endpoints or compatible services."),
-        field("Access key ID", input("cw_key", (met.cloudwatch || {}).accessKeyId || "", { autocomplete: "off" })),
-        field("Secret access key", input("cw_secret", (met.cloudwatch || {}).secretAccessKey || "", { type: "password", autocomplete: "new-password" })),
+        field(
+          "Metrics",
+          checkbox("met_on", metrics.enabled, "Serve metrics at /metrics"),
+          "On the web ports, for example http://SERVER:8080/metrics.",
+        ),
+        field(
+          "Access token",
+          input("met_tok", metrics.token || "", { placeholder: "only administrators can read metrics" }),
+          [
+            "Scrapers send it as a bearer token. Administrators can also sign in with their user name and password. ",
+            btn(
+              "Generate a token",
+              () => {
+                const b = new Uint8Array(24);
+                crypto.getRandomValues(b);
+                const el = document.getElementById("met_tok");
+                el.value = btoa(String.fromCharCode(...b)).replace(/[+/=]/g, "");
+                el.dispatchEvent(new Event("input", { bubbles: true }));
+                toast("Copy the token now. After saving it is hidden.");
+              },
+              "small",
+            ),
+          ],
+        ),
+        subhead("Amazon CloudWatch"),
+        field(
+          "CloudWatch",
+          checkbox("cw_on", (metrics.cloudwatch || {}).enabled, "Send metrics to Amazon CloudWatch"),
+          "Credentials come from the keys below, the AWS environment variables, the shared credentials file, or the instance or task role.",
+        ),
+        field("Namespace", input("cw_ns", (metrics.cloudwatch || {}).namespace || "", { placeholder: "takserver" })),
+        field(
+          "Server name dimension",
+          input("cw_name", (metrics.cloudwatch || {}).name || ""),
+          "Optional. Added to every metric as the Name dimension, to tell servers apart.",
+        ),
+        field(
+          "Region",
+          input("cw_region", (metrics.cloudwatch || {}).region || "", {
+            placeholder: "from the environment or instance",
+          }),
+        ),
+        field(
+          "Every (seconds)",
+          numberInput("cw_step", (metrics.cloudwatch || {}).stepSeconds || ""),
+          "Empty means 60.",
+        ),
+        field(
+          "Metrics per request",
+          numberInput("cw_batch", (metrics.cloudwatch || {}).batchSize || ""),
+          "Empty means 20.",
+        ),
+        field(
+          "Endpoint",
+          input("cw_ep", (metrics.cloudwatch || {}).endpoint || "", {
+            placeholder: "https://monitoring.REGION.amazonaws.com/",
+          }),
+          "Only for GovCloud endpoints, VPC endpoints or compatible services.",
+        ),
+        field("Access key ID", input("cw_key", (metrics.cloudwatch || {}).accessKeyId || "", { autocomplete: "off" })),
+        field(
+          "Secret access key",
+          input("cw_secret", (metrics.cloudwatch || {}).secretAccessKey || "", {
+            type: "password",
+            autocomplete: "new-password",
+          }),
+        ),
         h("div", { class: "full", id: "cw_status" }),
       ],
       storage: [
         "How long data is kept, and limits that protect the server.",
-        sub("Keep for (days, 0 keeps forever)"),
-        field("History", n("rhist", r.historyDays)),
-        field("Offline chat", n("rchat", r.chatDays)),
-        field("Files", n("rfile", r.fileDays)),
-        field("Missions", n("rmis", r.missionDays)),
-        field("Geo chat", n("rgeo", r.geochatDays || ""), "Chat messages in the history. Empty keeps them as long as the history."),
-        field("Data packages", n("rpkg", r.packageDays || ""), "Mission packages sent to devices. Empty keeps them as long as files."),
-        field("Never delete", input("rkeep", (r.exemptKeywords || []).join(", ")), "Files and missions with one of these keywords are kept, comma separated."),
-        field("Cleanup schedule", input("rsched", r.schedule || "", { placeholder: "0 3 * * *" }), "Cron schedule (minute hour day month weekday). Empty runs the cleanup every hour."),
-        sub("Mission archive"),
-        field("Archive schedule", input("rarch", ar.schedule || "", { placeholder: "off" }), "Cron schedule for archiving inactive missions. Empty turns archiving off."),
-        field("Archive after (days without activity)", input("rarchd", ar.afterNoActivityDays || "", { type: "number", min: 0, step: "any" })),
-        field("Delete archives after (days)", input("rarchx", ar.removeAfterDays || "", { type: "number", min: 0, step: "any" }), "Empty keeps archives forever."),
-        field("Activity means", h("div", null, checkbox("rarchc", ar.byNoContentActivity, "Changes to the mission's content"), h("br"), checkbox("rarchs", ar.byNoSubscriptionActivity, "New subscriptions to the mission"))),
-        sub("Limits"),
-        field("Clients", n("lmax", l.maxClients)),
-        field("Clients per address", n("lip", l.maxPerIP)),
-        field("Largest message (bytes)", n("lmsg", l.maxMessageBytes)),
-        field("Largest upload (MB)", n("lup", l.maxUploadMB)),
-        field("Idle timeout (seconds)", n("lidle", l.idleTimeoutSec)),
-        field("Items replayed", n("lrep", l.replayLimit)),
-        sub("Rate limits"),
-        field("Rate limits", checkbox("rl_on", rl.enabled, "Limit how fast each device sends and receives"), "Chat, alerts, deletions, direct messages and server links are never limited."),
-        field("Messages a device can send per second", input("rl_read", rl.readPerSec, { type: "number", min: 0, step: "any" }), "Extra position updates are dropped. 0 means no limit."),
-        field("Send burst", n("rl_rb", rl.readBurst)),
-        field("Messages delivered to a device per second", input("rl_del", rl.deliveryPerSec, { type: "number", min: 0, step: "any" }), "Protects slow links such as radios and satellite. 0 means no limit."),
-        field("Delivery burst", n("rl_db", rl.deliveryBurst)),
-        field("New connections per address per minute", n("rl_conn", rl.connectPerMinute), "Stops reconnect storms and connection floods. 0 means no limit."),
+        subhead("Keep for (days, 0 keeps forever)"),
+        field("History", numberInput("rhist", retention.historyDays)),
+        field("Offline chat", numberInput("rchat", retention.chatDays)),
+        field("Files", numberInput("rfile", retention.fileDays)),
+        field("Missions", numberInput("rmis", retention.missionDays)),
+        field(
+          "Geo chat",
+          numberInput("rgeo", retention.geochatDays || ""),
+          "Chat messages in the history. Empty keeps them as long as the history.",
+        ),
+        field(
+          "Data packages",
+          numberInput("rpkg", retention.packageDays || ""),
+          "Mission packages sent to devices. Empty keeps them as long as files.",
+        ),
+        field(
+          "Never delete",
+          input("rkeep", (retention.exemptKeywords || []).join(", ")),
+          "Files and missions with one of these keywords are kept, comma separated.",
+        ),
+        field(
+          "Cleanup schedule",
+          input("rsched", retention.schedule || "", { placeholder: "0 3 * * *" }),
+          "Cron schedule (minute hour day month weekday). Empty runs the cleanup every hour.",
+        ),
+        subhead("Mission archive"),
+        field(
+          "Archive schedule",
+          input("rarch", missionArchive.schedule || "", { placeholder: "off" }),
+          "Cron schedule for archiving inactive missions. Empty turns archiving off.",
+        ),
+        field(
+          "Archive after (days without activity)",
+          input("rarchd", missionArchive.afterNoActivityDays || "", { type: "number", min: 0, step: "any" }),
+        ),
+        field(
+          "Delete archives after (days)",
+          input("rarchx", missionArchive.removeAfterDays || "", { type: "number", min: 0, step: "any" }),
+          "Empty keeps archives forever.",
+        ),
+        field(
+          "Activity means",
+          h(
+            "div",
+            null,
+            checkbox("rarchc", missionArchive.byNoContentActivity, "Changes to the mission's content"),
+            h("br"),
+            checkbox("rarchs", missionArchive.byNoSubscriptionActivity, "New subscriptions to the mission"),
+          ),
+        ),
+        subhead("Limits"),
+        field("Clients", numberInput("lmax", limits.maxClients)),
+        field("Clients per address", numberInput("lip", limits.maxPerIP)),
+        field("Largest message (bytes)", numberInput("lmsg", limits.maxMessageBytes)),
+        field("Largest upload (MB)", numberInput("lup", limits.maxUploadMB)),
+        field("Idle timeout (seconds)", numberInput("lidle", limits.idleTimeoutSec)),
+        field("Items replayed", numberInput("lrep", limits.replayLimit)),
+        subhead("Rate limits"),
+        field(
+          "Rate limits",
+          checkbox("rl_on", rateLimits.enabled, "Limit how fast each device sends and receives"),
+          "Chat, alerts, deletions, direct messages and server links are never limited.",
+        ),
+        field(
+          "Messages a device can send per second",
+          input("rl_read", rateLimits.readPerSec, { type: "number", min: 0, step: "any" }),
+          "Extra position updates are dropped. 0 means no limit.",
+        ),
+        field("Send burst", numberInput("rl_rb", rateLimits.readBurst)),
+        field(
+          "Messages delivered to a device per second",
+          input("rl_del", rateLimits.deliveryPerSec, { type: "number", min: 0, step: "any" }),
+          "Protects slow links such as radios and satellite. 0 means no limit.",
+        ),
+        field("Delivery burst", numberInput("rl_db", rateLimits.deliveryBurst)),
+        field(
+          "New connections per address per minute",
+          numberInput("rl_conn", rateLimits.connectPerMinute),
+          "Stops reconnect storms and connection floods. 0 means no limit.",
+        ),
       ],
     };
     const form = h("form", { novalidate: true });
@@ -5245,10 +9181,17 @@
       let el;
       if (content[s.id]) {
         const [intro, ...fields] = content[s.id];
-        el = h("div", { class: "section", "data-sec": s.id }, h("h2", null, s.title), h("p", { class: "intro" }, intro), h("div", { class: "grid" }, fields));
+        el = h(
+          "div",
+          { class: "section", "data-sec": s.id },
+          h("h2", null, s.title),
+          h("p", { class: "intro" }, intro),
+          h("div", { class: "grid" }, fields),
+        );
         form.append(el);
       } else if (s.id === "maintenance") {
-        const row = (title, text, action) => h("div", { class: "row" }, h("div", null, h("b", null, title), h("p", null, text)), action);
+        const row = (title, text, action) =>
+          h("div", { class: "row" }, h("div", null, h("b", null, title), h("p", null, text)), action);
         el = h(
           "div",
           { class: "section", "data-sec": s.id },
@@ -5256,21 +9199,52 @@
           h(
             "div",
             { class: "action-list" },
-            row("Restart the server", "Applies changes that need a restart. Devices reconnect by themselves.", btn("Restart", () => confirmAction("Restart", "Restart the server now? Devices reconnect automatically.", "Restart", restart), "", "restart")),
-            row("Renew the server certificate", "Issues a new certificate for the current address and names.", btn("Renew certificate", async () => {
-              try {
-                await api("POST", "/api/certs/server/renew");
-                toast("Server certificate renewed");
-              } catch (e) {
-                fail(e);
-              }
-            })),
-            row("Download a backup", "Settings, users, certificates, missions and the certificate authority. Keep it somewhere safe.", linkBtn("Download backup", "/api/backup", "", "download")),
-            row("Download a full backup", "Everything above plus all stored files. Can be large.", linkBtn("Download with files", "/api/backup?files=1", "", "download"))
+            row(
+              "Restart the server",
+              "Applies changes that need a restart. Devices reconnect by themselves.",
+              btn(
+                "Restart",
+                () =>
+                  confirmAction(
+                    "Restart",
+                    "Restart the server now? Devices reconnect automatically.",
+                    "Restart",
+                    restart,
+                  ),
+                "",
+                "restart",
+              ),
+            ),
+            row(
+              "Renew the server certificate",
+              "Issues a new certificate for the current address and names.",
+              btn("Renew certificate", async () => {
+                try {
+                  await api("POST", "/api/certs/server/renew");
+                  toast("Server certificate renewed");
+                } catch (e) {
+                  fail(e);
+                }
+              }),
+            ),
+            row(
+              "Download a backup",
+              "Settings, users, certificates, missions and the certificate authority. Keep it somewhere safe.",
+              linkBtn("Download backup", "/api/backup", "", "download"),
+            ),
+            row(
+              "Download a full backup",
+              "Everything above plus all stored files. Can be large.",
+              linkBtn("Download with files", "/api/backup?files=1", "", "download"),
+            ),
           ),
           h("h3", { style: "margin-top:24px" }, "Background jobs"),
-          h("p", { class: "intro" }, "Work the server does on a schedule. Run one now, or pause it until the next restart."),
-          h("div", { id: "jobs_box" }, "Loading...")
+          h(
+            "p",
+            { class: "intro" },
+            "Work the server does on a schedule. Run one now, or pause it until the next restart.",
+          ),
+          h("div", { id: "jobs_box" }, "Loading..."),
         );
       } else {
         const raw = h("textarea", { id: "raw", style: "min-height:420px", "aria-label": "All settings as JSON" });
@@ -5279,27 +9253,36 @@
           "div",
           { class: "section", "data-sec": s.id },
           h("h2", null, s.title),
-          h("p", { class: "intro" }, "Every option in config.json. Peer passwords are shown as ********; leave them as they are to keep them."),
+          h(
+            "p",
+            { class: "intro" },
+            "Every option in config.json. Peer passwords are shown as ********; leave them as they are to keep them.",
+          ),
           raw,
           h(
             "div",
             { class: "toolbar" },
-            btn("Save JSON", async () => {
-              let obj;
-              try {
-                obj = JSON.parse(raw.value);
-              } catch (e) {
-                return toast("Not valid JSON: " + e.message, true);
-              }
-              try {
-                const res = await api("PUT", "/api/settings", obj);
-                if (res.restartRequired) confirmAction("Restart required", "Restart now to apply?", "Restart", restart);
-                else toast("Settings saved");
-              } catch (e) {
-                fail(e);
-              }
-            }, "primary")
-          )
+            btn(
+              "Save JSON",
+              async () => {
+                let obj;
+                try {
+                  obj = JSON.parse(raw.value);
+                } catch (e) {
+                  return toast("Not valid JSON: " + e.message, true);
+                }
+                try {
+                  const res = await api("PUT", "/api/settings", obj);
+                  if (res.restartRequired)
+                    confirmAction("Restart required", "Restart now to apply?", "Restart", restart);
+                  else toast("Settings saved");
+                } catch (e) {
+                  fail(e);
+                }
+              },
+              "primary",
+            ),
+          ),
         );
       }
       sectionEls.set(s.id, el);
@@ -5341,14 +9324,29 @@
     };
     for (const s of SETTINGS_SECTIONS) {
       nav.append(
-        h("a", { href: "#/settings/" + s.id, "data-sec": s.id, onclick: (ev) => (ev.preventDefault(), show(s.id), window.scrollTo(0, 0)) }, s.title)
+        h(
+          "a",
+          {
+            href: "#/settings/" + s.id,
+            "data-sec": s.id,
+            onclick: (ev) => (ev.preventDefault(), show(s.id), window.scrollTo(0, 0)),
+          },
+          s.title,
+        ),
       );
     }
-    main.append(h("div", { class: "settings" }, nav, h("div", null, form, sectionEls.get("maintenance"), sectionEls.get("advanced"))));
+    main.append(
+      h(
+        "div",
+        { class: "settings" },
+        nav,
+        h("div", null, form, sectionEls.get("maintenance"), sectionEls.get("advanced")),
+      ),
+    );
     show(params[0] || "general");
 
     const ldapFromForm = () =>
-      Object.assign({}, ld, {
+      Object.assign({}, ldap, {
         enabled: val(form, "ld_on"),
         url: val(form, "ld_url"),
         startTls: val(form, "ld_tls"),
@@ -5377,15 +9375,29 @@
         bulkImport: val(form, "ld_bulk"),
       });
     const testLdap = () => {
-      const f = h("form", { class: "grid" }, field("User name", input("tu", "", { autocomplete: "off" })), field("Password", input("tp", "", { type: "password", autocomplete: "off" })));
+      const f = h(
+        "form",
+        { class: "grid" },
+        field("User name", input("tu", "", { autocomplete: "off" })),
+        field("Password", input("tp", "", { type: "password", autocomplete: "off" })),
+      );
       modal("Test directory sign-in", f, [
         { label: "Cancel" },
         {
           label: "Test",
           primary: true,
           run: async () => {
-            const r = await api("POST", "/api/ldap/test", { username: val(f, "tu"), password: f.querySelector("#tp").value, config: ldapFromForm() });
-            toast("Signed in. Groups: " + (r.groups.join(", ") || "none") + (r.admin ? ". Administrator." : ".") + (r.callsign ? " Callsign " + r.callsign + "." : ""));
+            const r = await api("POST", "/api/ldap/test", {
+              username: val(f, "tu"),
+              password: f.querySelector("#tp").value,
+              config: ldapFromForm(),
+            });
+            toast(
+              "Signed in. Groups: " +
+                (r.groups.join(", ") || "none") +
+                (r.admin ? ". Administrator." : ".") +
+                (r.callsign ? " Callsign " + r.callsign + "." : ""),
+            );
             return true;
           },
         },
@@ -5406,8 +9418,24 @@
         channels: val(form, "channels"),
         protobuf: val(form, "proto"),
         replay: val(form, "replay"),
-        ports: Object.assign({}, p, { tcp: num(form, "p_tcp"), tcpAlt: num(form, "p_tcpalt"), tls: num(form, "p_tls"), udp: num(form, "p_udp"), http: num(form, "p_http"), https: num(form, "p_https"), enroll: num(form, "p_enroll"), websocket: num(form, "p_ws"), api: num(form, "p_api") }),
-        mesh: Object.assign({}, m, { enabled: val(form, "mesh"), send: val(form, "meshsend"), groups: splitList(val(form, "meshgroups")), interface: val(form, "meshif"), ttl: num(form, "meshttl") }),
+        ports: Object.assign({}, ports, {
+          tcp: num(form, "p_tcp"),
+          tcpAlt: num(form, "p_tcpalt"),
+          tls: num(form, "p_tls"),
+          udp: num(form, "p_udp"),
+          http: num(form, "p_http"),
+          https: num(form, "p_https"),
+          enroll: num(form, "p_enroll"),
+          websocket: num(form, "p_ws"),
+          api: num(form, "p_api"),
+        }),
+        mesh: Object.assign({}, mesh, {
+          enabled: val(form, "mesh"),
+          send: val(form, "meshsend"),
+          groups: splitList(val(form, "meshgroups")),
+          interface: val(form, "meshif"),
+          ttl: num(form, "meshttl"),
+        }),
         repeater: { enabled: val(form, "rep"), intervalSec: num(form, "repint") },
         retention: {
           historyDays: num(form, "rhist"),
@@ -5418,10 +9446,22 @@
           packageDays: num(form, "rpkg"),
           exemptKeywords: splitList(val(form, "rkeep")),
           schedule: val(form, "rsched"),
-          missionArchive: { schedule: val(form, "rarch"), afterNoActivityDays: num(form, "rarchd"), removeAfterDays: num(form, "rarchx"), byNoContentActivity: val(form, "rarchc"), byNoSubscriptionActivity: val(form, "rarchs") },
+          missionArchive: {
+            schedule: val(form, "rarch"),
+            afterNoActivityDays: num(form, "rarchd"),
+            removeAfterDays: num(form, "rarchx"),
+            byNoContentActivity: val(form, "rarchc"),
+            byNoSubscriptionActivity: val(form, "rarchs"),
+          },
         },
-        missionPolicy: { createGroupsRegex: val(form, "mp_regex"), deleteRequiresOwner: val(form, "mp_owner"), allowGroupChange: val(form, "mp_groups"), strictUidMembership: val(form, "mp_uid"), disableBroadcastMapItems: val(form, "mp_bcast") },
-        oauth: Object.assign({}, oa, {
+        missionPolicy: {
+          createGroupsRegex: val(form, "mp_regex"),
+          deleteRequiresOwner: val(form, "mp_owner"),
+          allowGroupChange: val(form, "mp_groups"),
+          strictUidMembership: val(form, "mp_uid"),
+          disableBroadcastMapItems: val(form, "mp_bcast"),
+        },
+        oauth: Object.assign({}, oauth, {
           enabled: val(form, "oa_on"),
           loginButton: val(form, "oa_btn"),
           name: val(form, "oa_name"),
@@ -5448,13 +9488,16 @@
           trustFile: val(form, "oa_trust"),
           insecure: val(form, "oa_ins"),
         }),
-        web: Object.assign({}, wb, {
+        web: Object.assign({}, web, {
           tlsMinVersion: val(form, "wb_tls"),
           tlsCiphers: splitList(val(form, "wb_ciphers")),
           hsts: val(form, "wb_hsts"),
           corsOrigins: splitList(val(form, "wb_cors")),
           corsCredentials: val(form, "wb_corsc"),
-          customHeaders: val(form, "wb_headers").split("\n").map((x) => x.trim()).filter(Boolean),
+          customHeaders: val(form, "wb_headers")
+            .split("\n")
+            .map((x) => x.trim())
+            .filter(Boolean),
           maxHttpHeaderKb: num(form, "wb_hdr"),
           sessionMinutes: num(form, "wb_sess"),
           jsonLogs: val(form, "wb_json"),
@@ -5480,31 +9523,87 @@
           dosIntervalSeconds: num(form, "qos_dosi"),
           dosRules: parseRules(val(form, "qos_dosr"), "clientThresholdCount", "messageLimitPerInterval"),
         }),
-        limits: Object.assign({}, l, { maxClients: num(form, "lmax"), maxPerIP: num(form, "lip"), maxMessageBytes: num(form, "lmsg"), maxUploadMB: num(form, "lup"), idleTimeoutSec: num(form, "lidle"), replayLimit: num(form, "lrep") }),
+        limits: Object.assign({}, limits, {
+          maxClients: num(form, "lmax"),
+          maxPerIP: num(form, "lip"),
+          maxMessageBytes: num(form, "lmsg"),
+          maxUploadMB: num(form, "lup"),
+          idleTimeoutSec: num(form, "lidle"),
+          replayLimit: num(form, "lrep"),
+        }),
         metrics: {
           enabled: val(form, "met_on"),
           token: val(form, "met_tok"),
-          cloudwatch: { enabled: val(form, "cw_on"), namespace: val(form, "cw_ns"), name: val(form, "cw_name"), region: val(form, "cw_region"), stepSeconds: num(form, "cw_step"), batchSize: num(form, "cw_batch"), endpoint: val(form, "cw_ep"), accessKeyId: val(form, "cw_key"), secretAccessKey: form.querySelector("#cw_secret").value },
+          cloudwatch: {
+            enabled: val(form, "cw_on"),
+            namespace: val(form, "cw_ns"),
+            name: val(form, "cw_name"),
+            region: val(form, "cw_region"),
+            stepSeconds: num(form, "cw_step"),
+            batchSize: num(form, "cw_batch"),
+            endpoint: val(form, "cw_ep"),
+            accessKeyId: val(form, "cw_key"),
+            secretAccessKey: form.querySelector("#cw_secret").value,
+          },
         },
-        filters: { dropTypes: splitList(val(form, "flt_drop")), stripDetails: splitList(val(form, "flt_strip")), ignoreStaleMessages: val(form, "flt_stale"), validateXml: val(form, "flt_valid"), validateClientUid: val(form, "flt_uid") },
-        calls: { disabled: !val(form, "cl_on"), turnPort: num(form, "cl_port") === 0 ? -1 : num(form, "cl_port") === 3478 ? 0 : num(form, "cl_port"), relayPorts: val(form, "cl_range") === "49160-49200" ? "" : val(form, "cl_range"), relayAddress: val(form, "cl_addr") },
-        vbm: { vbmEnabled: val(form, "vbm_on"), saDisabled: val(form, "vbm_sa"), chatDisabled: val(form, "vbm_chat"), networkClassification: val(form, "vbm_class"), copTool: val(form, "vbm_tool") },
-        updates: { auto: val(form, "upd_auto"), hour: Math.min(23, num(form, "upd_hour")) },
-        rateLimits: { enabled: val(form, "rl_on"), readPerSec: num(form, "rl_read"), readBurst: num(form, "rl_rb"), deliveryPerSec: num(form, "rl_del"), deliveryBurst: num(form, "rl_db"), connectPerMinute: num(form, "rl_conn") },
-        certificates: Object.assign({}, c, {
+        filters: {
+          dropTypes: splitList(val(form, "flt_drop")),
+          stripDetails: splitList(val(form, "flt_strip")),
+          ignoreStaleMessages: val(form, "flt_stale"),
+          validateXml: val(form, "flt_valid"),
+          validateClientUid: val(form, "flt_uid"),
+        },
+        calls: {
+          disabled: !val(form, "cl_on"),
+          turnPort: turnPortFromForm(num(form, "cl_port")),
+          relayPorts: val(form, "cl_range") === "49160-49200" ? "" : val(form, "cl_range"),
+          relayAddress: val(form, "cl_addr"),
+        },
+        vbm: {
+          vbmEnabled: val(form, "vbm_on"),
+          saDisabled: val(form, "vbm_sa"),
+          chatDisabled: val(form, "vbm_chat"),
+          networkClassification: val(form, "vbm_class"),
+          copTool: val(form, "vbm_tool"),
+        },
+        updates: { auto: val(form, "upd_auto"), hour: Math.min(LAST_HOUR, num(form, "upd_hour")) },
+        rateLimits: {
+          enabled: val(form, "rl_on"),
+          readPerSec: num(form, "rl_read"),
+          readBurst: num(form, "rl_rb"),
+          deliveryPerSec: num(form, "rl_del"),
+          deliveryBurst: num(form, "rl_db"),
+          connectPerMinute: num(form, "rl_conn"),
+        },
+        certificates: Object.assign({}, certs, {
           organization: val(form, "corg"),
           unit: val(form, "cunit"),
           password: val(form, "cpw"),
           clientDays: num(form, "cdays"),
           serverDays: num(form, "sdays"),
-          revocation: { crlFiles: splitList(val(form, "rv_crl")), ocsp: val(form, "rv_ocsp"), ocspResponder: val(form, "rv_resp"), strict: val(form, "rv_strict") },
+          revocation: {
+            crlFiles: splitList(val(form, "rv_crl")),
+            ocsp: val(form, "rv_ocsp"),
+            ocspResponder: val(form, "rv_resp"),
+            strict: val(form, "rv_strict"),
+          },
           external: (() => {
             const parts = val(form, "xca_cmd").split(/\s+/).filter(Boolean);
-            return { mode: val(form, "xca_mode"), url: val(form, "xca_url"), template: val(form, "xca_tpl"), username: val(form, "xca_user"), password: val(form, "xca_pw"), insecure: val(form, "xca_ins"), command: parts[0] || "", args: parts.slice(1), chainPem: form.querySelector("#xca_chain").value.trim() };
+            return {
+              mode: val(form, "xca_mode"),
+              url: val(form, "xca_url"),
+              template: val(form, "xca_tpl"),
+              username: val(form, "xca_user"),
+              password: val(form, "xca_pw"),
+              insecure: val(form, "xca_ins"),
+              command: parts[0] || "",
+              args: parts.slice(1),
+              chainPem: form.querySelector("#xca_chain").value.trim(),
+            };
           })(),
         }),
         ldap: ldapFromForm(),
-        meshtastic: Object.assign({}, mt, {
+        meshtastic: Object.assign({}, meshtastic, {
           enabled: val(form, "mt_on"),
           brokerPort: num(form, "mt_port"),
           brokerAnonymous: val(form, "mt_anon"),
@@ -5519,22 +9618,100 @@
           intervalSec: num(form, "mt_int"),
           group: val(form, "mt_group"),
         }),
-        telegram: Object.assign({}, tg, { enabled: val(form, "tg_on"), token: val(form, "tg_token"), chatId: val(form, "tg_chat"), chat: val(form, "tg_msg"), alerts: val(form, "tg_alert"), locations: val(form, "tg_loc"), group: val(form, "tg_group") }),
-        letsEncrypt: Object.assign({}, le, { enabled: val(form, "le_on"), domains: splitList(val(form, "le_dom")), email: val(form, "le_mail"), challengePort: num(form, "le_port") }),
-        email: Object.assign({}, em, { enabled: val(form, "em_on"), host: val(form, "em_host"), port: num(form, "em_port"), security: val(form, "em_sec"), username: val(form, "em_user"), password: val(form, "em_pw"), from: val(form, "em_from"), publicUrl: val(form, "em_url"), allowRegistration: val(form, "em_reg"), approveRegistrations: val(form, "em_appr"), allowedDomains: splitList(val(form, "em_allow")), blockedDomains: splitList(val(form, "em_block")), registrationGroups: splitList(val(form, "em_groups")), whitelist: parseWhitelist(val(form, "em_wl")) }),
-        locate: Object.assign({}, lo, { enabled: val(form, "lo_on"), public: val(form, "lo_pub"), group: val(form, "lo_group"), mission: val(form, "lo_mis"), cotType: val(form, "lo_type") }),
-        voice: Object.assign({}, vo, { enabled: val(form, "vo_on"), port: num(form, "vo_port"), anonymous: val(form, "vo_anon"), maxUsers: num(form, "vo_max"), welcome: val(form, "vo_welcome") }),
-        videoServer: Object.assign({}, vs, { enabled: val(form, "vs_on"), rtspPort: num(form, "vs_rtsp"), rtspsPort: num(form, "vs_rtsps"), rtmpPort: num(form, "vs_rtmp"), rtpPort: num(form, "vs_rtp"), anonymousRead: val(form, "vs_ar"), anonymousPublish: val(form, "vs_ap"), maxStreams: num(form, "vs_max"), record: val(form, "vs_rec"), recordPaths: splitList(val(form, "vs_recp")), recordMinutes: num(form, "vs_recm"), recordDays: num(form, "vs_recd"), hideUAS: !val(form, "vs_uas") }),
+        telegram: Object.assign({}, telegram, {
+          enabled: val(form, "tg_on"),
+          token: val(form, "tg_token"),
+          chatId: val(form, "tg_chat"),
+          chat: val(form, "tg_msg"),
+          alerts: val(form, "tg_alert"),
+          locations: val(form, "tg_loc"),
+          group: val(form, "tg_group"),
+        }),
+        letsEncrypt: Object.assign({}, letsEncrypt, {
+          enabled: val(form, "le_on"),
+          domains: splitList(val(form, "le_dom")),
+          email: val(form, "le_mail"),
+          challengePort: num(form, "le_port"),
+        }),
+        email: Object.assign({}, email, {
+          enabled: val(form, "em_on"),
+          host: val(form, "em_host"),
+          port: num(form, "em_port"),
+          security: val(form, "em_sec"),
+          username: val(form, "em_user"),
+          password: val(form, "em_pw"),
+          from: val(form, "em_from"),
+          publicUrl: val(form, "em_url"),
+          allowRegistration: val(form, "em_reg"),
+          approveRegistrations: val(form, "em_appr"),
+          allowedDomains: splitList(val(form, "em_allow")),
+          blockedDomains: splitList(val(form, "em_block")),
+          registrationGroups: splitList(val(form, "em_groups")),
+          whitelist: parseWhitelist(val(form, "em_wl")),
+        }),
+        locate: Object.assign({}, locate, {
+          enabled: val(form, "lo_on"),
+          public: val(form, "lo_pub"),
+          group: val(form, "lo_group"),
+          mission: val(form, "lo_mis"),
+          cotType: val(form, "lo_type"),
+        }),
+        voice: Object.assign({}, voice, {
+          enabled: val(form, "vo_on"),
+          port: num(form, "vo_port"),
+          anonymous: val(form, "vo_anon"),
+          maxUsers: num(form, "vo_max"),
+          welcome: val(form, "vo_welcome"),
+        }),
+        videoServer: Object.assign({}, videoServer, {
+          enabled: val(form, "vs_on"),
+          rtspPort: num(form, "vs_rtsp"),
+          rtspsPort: num(form, "vs_rtsps"),
+          rtmpPort: num(form, "vs_rtmp"),
+          rtpPort: num(form, "vs_rtp"),
+          anonymousRead: val(form, "vs_ar"),
+          anonymousPublish: val(form, "vs_ap"),
+          maxStreams: num(form, "vs_max"),
+          record: val(form, "vs_rec"),
+          recordPaths: splitList(val(form, "vs_recp")),
+          recordMinutes: num(form, "vs_recm"),
+          recordDays: num(form, "vs_recd"),
+          hideUAS: !val(form, "vs_uas"),
+        }),
         feeds: {
-          adsb: Object.assign({}, fa, { enabled: val(form, "fa_on"), lat: num(form, "fa_lat"), lon: num(form, "fa_lon"), radiusNm: num(form, "fa_rad"), intervalSec: num(form, "fa_int"), group: val(form, "fa_group"), url: val(form, "fa_url"), apiKey: val(form, "fa_key") }),
-          ais: Object.assign({}, fs, { enabled: val(form, "fs_on"), username: val(form, "fs_user"), south: num(form, "fs_s"), west: num(form, "fs_w"), north: num(form, "fs_n"), east: num(form, "fs_e"), mmsi: val(form, "fs_mmsi"), intervalSec: num(form, "fs_int"), group: val(form, "fs_group") }),
+          adsb: Object.assign({}, adsb, {
+            enabled: val(form, "fa_on"),
+            lat: num(form, "fa_lat"),
+            lon: num(form, "fa_lon"),
+            radiusNm: num(form, "fa_rad"),
+            intervalSec: num(form, "fa_int"),
+            group: val(form, "fa_group"),
+            url: val(form, "fa_url"),
+            apiKey: val(form, "fa_key"),
+          }),
+          ais: Object.assign({}, ais, {
+            enabled: val(form, "fs_on"),
+            username: val(form, "fs_user"),
+            south: num(form, "fs_s"),
+            west: num(form, "fs_w"),
+            north: num(form, "fs_n"),
+            east: num(form, "fs_e"),
+            mmsi: val(form, "fs_mmsi"),
+            intervalSec: num(form, "fs_int"),
+            group: val(form, "fs_group"),
+          }),
         },
       };
       try {
         const res = await api("PUT", "/api/settings", next);
         setDirty(false);
         if (res.restartRequired) {
-          confirmAction("Restart required", "The new settings take effect after a restart. Restart now?", "Restart", restart);
+          confirmAction(
+            "Restart required",
+            "The new settings take effect after a restart. Restart now?",
+            "Restart",
+            restart,
+          );
         } else {
           toast("Settings saved");
         }
@@ -5550,13 +9727,13 @@
     toast("Restarting...");
     disconnectStream();
     const started = Date.now();
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, RESTART_POLL_MS));
     for (;;) {
       try {
         await api("GET", "/api/me");
         break;
       } catch (e) {
-        if (Date.now() - started > 60000) {
+        if (Date.now() - started > RESTART_WAIT_MS) {
           toast("The server has not come back yet. Reload the page in a moment.", true);
           return;
         }
@@ -5571,21 +9748,38 @@
   async function pageLogs(main) {
     pageHead(main, "Logs", "The server log, live. Warnings are bold and errors are highlighted.");
     const view = h("div", { class: "log-view", role: "log" });
-    const filter = h("input", { type: "search", id: "lfilter", placeholder: "Filter the log", "aria-label": "Filter the log" });
+    const filter = h("input", {
+      type: "search",
+      id: "lfilter",
+      placeholder: "Filter the log",
+      "aria-label": "Filter the log",
+    });
     let paused = false;
     const pauseBtn = btn("Pause", () => {
       paused = !paused;
       pauseBtn.textContent = TR(paused ? "Resume" : "Pause");
     });
-    main.append(h("div", { class: "toolbar" }, filter, pauseBtn, btn("Clear", () => clear(view)), h("span", { class: "grow" })), view);
+    main.append(
+      h(
+        "div",
+        { class: "toolbar" },
+        filter,
+        pauseBtn,
+        btn("Clear", () => clear(view)),
+        h("span", { class: "grow" }),
+      ),
+      view,
+    );
     const add = (line) => {
-      const cls = / ERROR /.test(line) ? "error" : / WARN /.test(line) ? "warn" : "";
+      let cls = "";
+      if (/ ERROR /.test(line)) cls = "error";
+      else if (/ WARN /.test(line)) cls = "warn";
       const el = h("div", { class: cls }, line);
       const f = filter.value.trim().toLowerCase();
       if (f && !line.toLowerCase().includes(f)) el.style.display = "none";
-      const atBottom = view.scrollTop + view.clientHeight >= view.scrollHeight - 30;
+      const atBottom = view.scrollTop + view.clientHeight >= view.scrollHeight - SCROLL_SLACK_PX;
       view.append(el);
-      while (view.childNodes.length > 3000) view.firstChild.remove();
+      while (view.childNodes.length > MAX_LOG_LINES) view.firstChild.remove();
       if (atBottom && !paused) view.scrollTop = view.scrollHeight;
     };
     filter.addEventListener("input", () => {
@@ -5596,13 +9790,15 @@
     (lines || []).forEach(add);
     view.scrollTop = view.scrollHeight;
     const proto = location.protocol === "https:" ? "wss://" : "ws://"; // nosemgrep -- follows the scheme the page was loaded with
-    let ws = null, closed = false, buffer = [];
+    let ws = null,
+      closed = false,
+      buffer = [];
     const open = () => {
       ws = new WebSocket(proto + location.host + "/api/logs/stream");
       ws.onmessage = (ev) => {
         if (paused) {
           buffer.push(ev.data);
-          if (buffer.length > 3000) buffer.shift();
+          if (buffer.length > MAX_LOG_LINES) buffer.shift();
         } else {
           buffer.forEach(add);
           buffer = [];
@@ -5610,7 +9806,7 @@
         }
       };
       ws.onclose = () => {
-        if (!closed) setTimeout(open, 2000);
+        if (!closed) setTimeout(open, LOG_RECONNECT_MS);
       };
     };
     open();
@@ -5621,7 +9817,12 @@
   }
 
   async function pageTokens(main) {
-    pageHead(main, "API tokens", "Tokens let scripts and other software use the API without a password. Send them as \"Authorization: Bearer TOKEN\".", btn("New token", () => create(), "primary", "plus"));
+    pageHead(
+      main,
+      "API tokens",
+      'Tokens let scripts and other software use the API without a password. Send them as "Authorization: Bearer TOKEN".',
+      btn("New token", () => create(), "primary", "plus"),
+    );
     const box = h("div");
     main.append(box);
     const load = async () => {
@@ -5633,7 +9834,11 @@
             { title: "User", key: "user" },
             { title: "Kind", key: "kind" },
             { title: "Created", render: (r) => fmtDate(r.created) },
-            { title: "Expires", render: (r) => (r.expires && new Date(r.expires).getFullYear() > 1971 ? fmtTime(r.expires) : "never") },
+            {
+              title: "Expires",
+              render: (r) =>
+                r.expires && new Date(r.expires).getFullYear() >= FIRST_REAL_YEAR ? fmtTime(r.expires) : "never",
+            },
             { title: "Uses", render: (r) => (r.uses || 0) + (r.maxUses ? " of " + r.maxUses : "") },
             { title: "Last used", render: (r) => fmtAgo(r.lastUsed) },
             {
@@ -5641,29 +9846,56 @@
               cls: "actions",
               render: (r) =>
                 btn("Delete", () =>
-                  confirmAction("Delete token", "Delete this token? Software using it stops working.", "Delete", async () => {
-                    await api("DELETE", "/api/tokens/" + enc(r.id));
-                    load().catch(fail);
-                  })
+                  confirmAction(
+                    "Delete token",
+                    "Delete this token? Software using it stops working.",
+                    "Delete",
+                    async () => {
+                      await api("DELETE", "/api/tokens/" + enc(r.id));
+                      load().catch(fail);
+                    },
+                  ),
                 ),
             },
           ],
           list,
-          "No tokens yet."
-        )
+          "No tokens yet.",
+        ),
       );
     };
     const create = () => {
-      const f = h("form", { class: "grid" }, field("Name", input("tname", "", { required: true })), field("Valid for (days)", input("tdays", "365", { type: "number", min: 0 }), "0 means it never expires."), S.me.admin ? field("For user", input("tuser", S.me.user)) : null);
+      const f = h(
+        "form",
+        { class: "grid" },
+        field("Name", input("tname", "", { required: true })),
+        field("Valid for (days)", input("tdays", "365", { type: "number", min: 0 }), "0 means it never expires."),
+        S.me.admin ? field("For user", input("tuser", S.me.user)) : null,
+      );
       modal("New API token", f, [
         { label: "Cancel" },
         {
           label: "Create",
           primary: true,
           run: async () => {
-            const r = await api("POST", "/api/tokens", { name: val(f, "tname"), days: num(f, "tdays"), user: S.me.admin ? val(f, "tuser") : undefined });
+            const r = await api("POST", "/api/tokens", {
+              name: val(f, "tname"),
+              days: num(f, "tdays"),
+              user: S.me.admin ? val(f, "tuser") : undefined,
+            });
             load().catch(fail);
-            modal("Token created", h("div", null, h("p", null, "Copy the token now. It is not shown again."), h("p", { class: "mono break" }, h("b", null, r.token))), [{ label: "Copy", run: () => (copy(r.token), true) }, { label: "Done", primary: true }]);
+            modal(
+              "Token created",
+              h(
+                "div",
+                null,
+                h("p", null, "Copy the token now. It is not shown again."),
+                h("p", { class: "mono break" }, h("b", null, r.token)),
+              ),
+              [
+                { label: "Copy", run: () => (copy(r.token), true) },
+                { label: "Done", primary: true },
+              ],
+            );
           },
         },
       ]);
@@ -5673,22 +9905,45 @@
 
   async function pageAccount(main) {
     pageHead(main, "My account", null, btn("Sign out", signOut, "", "signout"));
-    if (S.me.initialPassword) main.append(h("div", { class: "notice inv" }, "You are signed in with the generated password. Choose your own below."));
-    main.append(h("h2", null, "Account"), kv([["User", S.me.user], ["Role", S.me.admin ? "administrator" : "user"], ["Groups", joined(S.me.groups)], ["Server", S.me.server + " " + (S.me.version || "")]]));
+    if (S.me.initialPassword)
+      main.append(
+        h("div", { class: "notice inv" }, "You are signed in with the generated password. Choose your own below."),
+      );
+    main.append(
+      h("h2", null, "Account"),
+      kv([
+        ["User", S.me.user],
+        ["Role", S.me.admin ? "administrator" : "user"],
+        ["Groups", joined(S.me.groups)],
+        ["Server", S.me.server + " " + (S.me.version || "")],
+      ]),
+    );
     const f = h(
       "form",
       { class: "grid" },
       h("h2", { class: "full" }, "Change password"),
-      field("Current password", input("cur", "", { type: "password", autocomplete: "current-password", required: true })),
-      field("New password", input("npw", "", { type: "password", autocomplete: "new-password", required: true, minlength: 8 })),
-      field("Repeat new password", input("npw2", "", { type: "password", autocomplete: "new-password", required: true, minlength: 8 })),
-      h("div", { class: "full" }, h("button", { type: "submit", class: "primary" }, "Change password"))
+      field(
+        "Current password",
+        input("cur", "", { type: "password", autocomplete: "current-password", required: true }),
+      ),
+      field(
+        "New password",
+        input("npw", "", { type: "password", autocomplete: "new-password", required: true, minlength: 8 }),
+      ),
+      field(
+        "Repeat new password",
+        input("npw2", "", { type: "password", autocomplete: "new-password", required: true, minlength: 8 }),
+      ),
+      h("div", { class: "full" }, h("button", { type: "submit", class: "primary" }, "Change password")),
     );
     f.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       if (val(f, "npw") !== val(f, "npw2")) return toast("The new passwords do not match", true);
       try {
-        await api("PUT", "/api/me/password", { current: f.querySelector("#cur").value, password: f.querySelector("#npw").value });
+        await api("PUT", "/api/me/password", {
+          current: f.querySelector("#cur").value,
+          password: f.querySelector("#npw").value,
+        });
         S.me.initialPassword = false;
         f.reset();
         toast("Password changed");
@@ -5699,65 +9954,207 @@
     const sec = h("div");
     main.append(f, h("h2", null, "Email and two-step sign-in"), sec);
     const loadSec = async () => {
-      const a = await api("GET", "/api/account");
-      const ef = h("form", { class: "grid" }, field("Email", input("aemail", a.email || "", { type: "email", autocomplete: "email" }), "Used for password resets" + (a.emailEnabled ? " and sign-in codes." : ". Email is not set up on this server yet.")), field("Password", input("apw", "", { type: "password", autocomplete: "current-password", required: true }), "Confirm with your password."), h("div", { class: "full" }, h("button", { type: "submit" }, "Save email")));
-      ef.addEventListener("submit", async (ev) => {
+      const account = await api("GET", "/api/account");
+      const emailForm = h(
+        "form",
+        { class: "grid" },
+        field(
+          "Email",
+          input("aemail", account.email || "", { type: "email", autocomplete: "email" }),
+          "Used for password resets" +
+            (account.emailEnabled ? " and sign-in codes." : ". Email is not set up on this server yet."),
+        ),
+        field(
+          "Password",
+          input("apw", "", { type: "password", autocomplete: "current-password", required: true }),
+          "Confirm with your password.",
+        ),
+        h("div", { class: "full" }, h("button", { type: "submit" }, "Save email")),
+      );
+      emailForm.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         try {
-          await api("PUT", "/api/account/email", { email: val(ef, "aemail"), password: ef.querySelector("#apw").value });
+          await api("PUT", "/api/account/email", {
+            email: val(emailForm, "aemail"),
+            password: emailForm.querySelector("#apw").value,
+          });
           toast("Email saved");
           loadSec().catch(fail);
         } catch (e) {
           fail(e);
         }
       });
-      const showCodes = (codes) => modal("Save your recovery codes", h("div", null, h("p", null, "Each code signs you in once if you lose your phone or email. Keep them somewhere safe; they are not shown again."), h("pre", { class: "mono codes" }, codes.join("\n")), copyButton(codes.join("\n"), "Copy codes")), [{ label: "I saved them", primary: true }]);
+      const showCodes = (codes) =>
+        modal(
+          "Save your recovery codes",
+          h(
+            "div",
+            null,
+            h(
+              "p",
+              null,
+              "Each code signs you in once if you lose your phone or email. Keep them somewhere safe; they are not shown again.",
+            ),
+            h("pre", { class: "mono codes" }, codes.join("\n")),
+            copyButton(codes.join("\n"), "Copy codes"),
+          ),
+          [{ label: "I saved them", primary: true }],
+        );
       const twoStep = h("div", { class: "grid" });
-      if (a.twoFactor) {
+      if (account.twoFactor) {
         twoStep.append(
-          h("p", { class: "full" }, "Two-step sign-in is on with " + (a.twoFactor === "totp" ? "an authenticator app" : "email codes") + ". " + a.recoveryCodes + " recovery codes left."),
-          h("div", { class: "full" }, btn("Turn off", () => {
-            const pf = h("form", { class: "grid" }, field("Password", input("offpw", "", { type: "password", autocomplete: "current-password", required: true })));
-            modal("Turn off two-step sign-in", pf, [{ label: "Cancel" }, { label: "Turn off", primary: true, run: async () => { await api("DELETE", "/api/account/2fa", { password: pf.querySelector("#offpw").value }); toast("Two-step sign-in is off"); loadSec().catch(fail); } }]);
-          }))
+          h(
+            "p",
+            { class: "full" },
+            "Two-step sign-in is on with " +
+              (account.twoFactor === "totp" ? "an authenticator app" : "email codes") +
+              ". " +
+              account.recoveryCodes +
+              " recovery codes left.",
+          ),
+          h(
+            "div",
+            { class: "full" },
+            btn("Turn off", () => {
+              const pf = h(
+                "form",
+                { class: "grid" },
+                field(
+                  "Password",
+                  input("offpw", "", { type: "password", autocomplete: "current-password", required: true }),
+                ),
+              );
+              modal("Turn off two-step sign-in", pf, [
+                { label: "Cancel" },
+                {
+                  label: "Turn off",
+                  primary: true,
+                  run: async () => {
+                    await api("DELETE", "/api/account/2fa", { password: pf.querySelector("#offpw").value });
+                    toast("Two-step sign-in is off");
+                    loadSec().catch(fail);
+                  },
+                },
+              ]);
+            }),
+          ),
         );
       } else {
         twoStep.append(
-          h("p", { class: "full" }, "Ask for a code from your phone or email after your password when you sign in to this dashboard. TAK apps keep using the password or certificate alone."),
+          h(
+            "p",
+            { class: "full" },
+            "Ask for a code from your phone or email after your password when you sign in to this dashboard. TAK apps keep using the password or certificate alone.",
+          ),
           h(
             "div",
             { class: "full toolbar" },
-            btn("Use an authenticator app", async () => {
-              try {
-                const st = await api("POST", "/api/account/2fa/totp");
-                const qr = h("div", { class: "qr" }, h("img", { src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(st.qr), alt: "QR code", width: 240, height: 240 }));
-                const cf = h("form", { class: "grid" }, h("div", { class: "full" }, qr), h("p", { class: "full small" }, "Scan this in Google Authenticator, Microsoft Authenticator or a similar app, or enter the key ", h("span", { class: "mono" }, st.secret.replace(/(.{4})/g, "$1 ").trim()), "."), field("Code from the app", input("tcode", "", { inputmode: "numeric", autocomplete: "one-time-code", required: true })));
-                modal("Set up an authenticator app", cf, [{ label: "Cancel" }, { label: "Turn on", primary: true, run: async () => { const r = await api("POST", "/api/account/2fa/enable", { method: "totp", code: cf.querySelector("#tcode").value }); loadSec().catch(fail); setTimeout(() => showCodes(r.recoveryCodes), 50); } }]);
-              } catch (e) {
-                fail(e);
-              }
-            }, "primary"),
-            a.emailEnabled && a.email
+            btn(
+              "Use an authenticator app",
+              async () => {
+                try {
+                  const st = await api("POST", "/api/account/2fa/totp");
+                  const qr = h(
+                    "div",
+                    { class: "qr" },
+                    h("img", {
+                      src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(st.qr),
+                      alt: "QR code",
+                      width: 240,
+                      height: 240,
+                    }),
+                  );
+                  const cf = h(
+                    "form",
+                    { class: "grid" },
+                    h("div", { class: "full" }, qr),
+                    h(
+                      "p",
+                      { class: "full small" },
+                      "Scan this in Google Authenticator, Microsoft Authenticator or a similar app, or enter the key ",
+                      h("span", { class: "mono" }, st.secret.replace(/(.{4})/g, "$1 ").trim()),
+                      ".",
+                    ),
+                    field(
+                      "Code from the app",
+                      input("tcode", "", { inputmode: "numeric", autocomplete: "one-time-code", required: true }),
+                    ),
+                  );
+                  modal("Set up an authenticator app", cf, [
+                    { label: "Cancel" },
+                    {
+                      label: "Turn on",
+                      primary: true,
+                      run: async () => {
+                        const r = await api("POST", "/api/account/2fa/enable", {
+                          method: "totp",
+                          code: cf.querySelector("#tcode").value,
+                        });
+                        loadSec().catch(fail);
+                        setTimeout(() => showCodes(r.recoveryCodes), SHOW_CODES_DELAY_MS);
+                      },
+                    },
+                  ]);
+                } catch (e) {
+                  fail(e);
+                }
+              },
+              "primary",
+            ),
+            account.emailEnabled && account.email
               ? btn("Use email codes", async () => {
                   try {
                     await api("POST", "/api/account/2fa/enable", { method: "email" });
-                    const cf = h("form", { class: "grid" }, h("p", { class: "full" }, "We sent a code to " + a.email + "."), field("Code", input("ecode", "", { inputmode: "numeric", autocomplete: "one-time-code", required: true })));
-                    modal("Confirm email codes", cf, [{ label: "Cancel" }, { label: "Turn on", primary: true, run: async () => { const r = await api("POST", "/api/account/2fa/enable", { method: "email", code: cf.querySelector("#ecode").value }); loadSec().catch(fail); setTimeout(() => showCodes(r.recoveryCodes), 50); } }]);
+                    const cf = h(
+                      "form",
+                      { class: "grid" },
+                      h("p", { class: "full" }, "We sent a code to " + account.email + "."),
+                      field(
+                        "Code",
+                        input("ecode", "", { inputmode: "numeric", autocomplete: "one-time-code", required: true }),
+                      ),
+                    );
+                    modal("Confirm email codes", cf, [
+                      { label: "Cancel" },
+                      {
+                        label: "Turn on",
+                        primary: true,
+                        run: async () => {
+                          const r = await api("POST", "/api/account/2fa/enable", {
+                            method: "email",
+                            code: cf.querySelector("#ecode").value,
+                          });
+                          loadSec().catch(fail);
+                          setTimeout(() => showCodes(r.recoveryCodes), SHOW_CODES_DELAY_MS);
+                        },
+                      },
+                    ]);
                   } catch (e) {
                     fail(e);
                   }
                 })
-              : null
-          )
+              : null,
+          ),
         );
       }
-      clear(sec).append(ef, twoStep);
+      clear(sec).append(emailForm, twoStep);
     };
     loadSec().catch(fail);
     const t = theme();
-    const themeSel = select("theme", [["auto", "Follow the system"], ["light", "Light"], ["dark", "Dark"]], t);
+    const themeSel = select(
+      "theme",
+      [
+        ["auto", "Follow the system"],
+        ["light", "Light"],
+        ["dark", "Dark"],
+      ],
+      t,
+    );
     themeSel.addEventListener("change", () => setTheme(themeSel.value));
-    main.append(h("h2", null, "Display"), h("form", { class: "grid" }, field("Theme", themeSel), field("Language", langSelect("lang"))));
+    main.append(
+      h("h2", null, "Display"),
+      h("form", { class: "grid" }, field("Theme", themeSel), field("Language", langSelect("lang"))),
+    );
   }
 
   window.addEventListener("hashchange", route);

@@ -105,7 +105,14 @@ func (a *Admin) Modify(dn string, changes []Change) error {
 		for _, v := range ch.Values {
 			vals = append(vals, encStr(tagOctetString, v))
 		}
-		parts = append(parts, seq(tagSequence, encInt(tagEnumerated, int64(ch.Op)), seq(tagSequence, encStr(tagOctetString, ch.Attr), seq(tagSet, vals...))))
+		parts = append(
+			parts,
+			seq(
+				tagSequence,
+				encInt(tagEnumerated, int64(ch.Op)),
+				seq(tagSequence, encStr(tagOctetString, ch.Attr), seq(tagSet, vals...)),
+			),
+		)
 	}
 	return a.roundTrip(seq(opModifyRequest, encStr(tagOctetString, dn), seq(tagSequence, parts...)), opModifyResponse)
 }

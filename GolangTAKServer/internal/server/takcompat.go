@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -12,6 +13,12 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+)
+
+const (
+	minUpdateIntervalMs = 1000
+	maxUpdateIntervalMs = 3600000
+	maxPageSize         = 500
 )
 
 func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
@@ -120,8 +127,15 @@ func (s *Server) martiUserManagement(w http.ResponseWriter, r *http.Request) {
 		out := []map[string]string{}
 		for i := m.StartN; i <= m.EndN; i++ {
 			name := strings.ReplaceAll(m.UsernameExpression, "[N]", strconv.Itoa(i))
-			pw := NewSecret(12)
-			if err := s.umCreate(takUserModel{Username: name, Password: pw, GroupList: m.GroupList, GroupListIN: m.GroupListIN, GroupListOUT: m.GroupListOUT}); err == nil {
+			pw := NewSecret(tokenIDBytes)
+			user := takUserModel{
+				Username:     name,
+				Password:     pw,
+				GroupList:    m.GroupList,
+				GroupListIN:  m.GroupListIN,
+				GroupListOUT: m.GroupListOUT,
+			}
+			if err := s.umCreate(user); err == nil {
 				out = append(out, map[string]string{"username": name, "password": pw})
 			}
 		}
@@ -144,7 +158,11 @@ func (s *Server) martiUserManagement(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		both, in, out := splitTAKGroups(u.In, u.Out)
-		writeJSON(w, http.StatusOK, takUserModel{Username: u.Name, GroupList: both, GroupListIN: in, GroupListOUT: out})
+		writeJSON(
+			w,
+			http.StatusOK,
+			takUserModel{Username: u.Name, GroupList: both, GroupListIN: in, GroupListOUT: out},
+		)
 	case action == "change-user-password" && r.Method == http.MethodPut:
 		var m takUserModel
 		if err := readJSON(r, &m); err != nil {
@@ -198,11 +216,15 @@ func (s *Server) martiUserManagement(w http.ResponseWriter, r *http.Request) {
 			if wantIn == hasIn && wantOut == hasOut {
 				continue
 			}
-			s.dir.UpdateUser(u.Name, func(x *User) error {
+			_, err := s.dir.UpdateUser(u.Name, func(x *User) error {
 				x.In = setMember(x.In, m.GroupName, wantIn)
 				x.Out = setMember(x.Out, m.GroupName, wantOut)
 				return nil
 			})
+			if err != nil {
+				s.umError(w, fmt.Errorf("could not save the groups of user %s: %w", u.Name, err))
+				return
+			}
 			s.refreshUserIdentity(u.Name)
 		}
 		w.WriteHeader(http.StatusOK)
@@ -236,7 +258,11 @@ func (s *Server) martiUserManagement(w http.ResponseWriter, r *http.Request) {
 				out = append(out, u.Name)
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"groupname": arg, "usersInGroup": both, "usersInGroupIN": in, "usersInGroupOUT": out})
+		writeJSON(
+			w,
+			http.StatusOK,
+			map[string]any{"groupname": arg, "usersInGroup": both, "usersInGroupIN": in, "usersInGroupOUT": out},
+		)
 	default:
 		s.martiUnknown(w, r)
 	}
@@ -287,13 +313,33 @@ func (s *Server) martiRepeaterList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		e := m.Event
-		out = append(out, repeatable{UID: e.UID, RepeatTyp: "Emergency", CotType: e.Type, Activated: m.Received.UnixMilli(), XML: string(m.XML()), Callsign: e.Callsign()})
+		out = append(
+			out,
+			repeatable{
+				UID:       e.UID,
+				RepeatTyp: "Emergency",
+				CotType:   e.Type,
+				Activated: m.Received.UnixMilli(),
+				XML:       string(m.XML()),
+				Callsign:  e.Callsign(),
+			},
+		)
 	}
 	for _, rm := range s.repeatedList() {
 		if len(rm.Groups) > 0 && !id.Admin && !s.visibleTo(id, s.dir.Mask(rm.Groups)) {
 			continue
 		}
-		out = append(out, repeatable{UID: rm.UID, RepeatTyp: "Repeated", CotType: rm.Type, Activated: rm.Created.UnixMilli(), XML: rm.XML, Callsign: rm.Callsign})
+		out = append(
+			out,
+			repeatable{
+				UID:       rm.UID,
+				RepeatTyp: "Repeated",
+				CotType:   rm.Type,
+				Activated: rm.Created.UnixMilli(),
+				XML:       rm.XML,
+				Callsign:  rm.Callsign,
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, s.envelope("java.lang.String", out))
 }
@@ -308,8 +354,12 @@ func (s *Server) martiRepeaterPeriod(w http.ResponseWriter, r *http.Request) {
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 64))
 	ms, err := strconv.Atoi(strings.TrimSpace(string(body)))
-	if err != nil || ms < 1000 || ms > 3600000 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "period is milliseconds between 1000 and 3600000"})
+	if err != nil || ms < minUpdateIntervalMs || ms > maxUpdateIntervalMs {
+		writeJSON(
+			w,
+			http.StatusBadRequest,
+			map[string]string{"error": "period is milliseconds between 1000 and 3600000"},
+		)
 		return
 	}
 	if _, err := s.UpdateConfig(func(c *Config) error {
@@ -378,7 +428,11 @@ func (s *Server) martiVerifyConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pki.ServerCert() == nil {
-		writeJSON(w, http.StatusBadRequest, s.envelope("verifyConfig?", "Failed to verify config - no server certificate"))
+		writeJSON(
+			w,
+			http.StatusBadRequest,
+			s.envelope("verifyConfig?", "Failed to verify config - no server certificate"),
+		)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.envelope("verifyConfig?", "Successfully verified config"))
@@ -398,7 +452,7 @@ func (s *Server) martiPagedMissions(w http.ResponseWriter, r *http.Request) {
 		if !s.missionVisible(id, m) || (m.PasswordHash != "" && !includePw) {
 			continue
 		}
-		if tool != "" && !strings.EqualFold(firstNonEmpty(m.Tool, "public"), tool) {
+		if !missionHasTool(m.Tool, tool) {
 			continue
 		}
 		if nameFilter != "" && !strings.Contains(strings.ToLower(m.Name), nameFilter) {
@@ -407,10 +461,12 @@ func (s *Server) martiPagedMissions(w http.ResponseWriter, r *http.Request) {
 		if uidFilter != "" && m.GUID != uidFilter && m.CreatorUID != uidFilter {
 			continue
 		}
-		if len(keywords) > 0 && !slices.ContainsFunc(keywords, func(k string) bool { return slices.Contains(m.Keywords, k) }) {
+		if len(keywords) > 0 &&
+			!slices.ContainsFunc(keywords, func(k string) bool { return slices.Contains(m.Keywords, k) }) {
 			continue
 		}
-		if len(groups) > 0 && !slices.ContainsFunc(groups, func(g string) bool { return slices.Contains(m.Groups, g) }) {
+		if len(groups) > 0 &&
+			!slices.ContainsFunc(groups, func(g string) bool { return slices.Contains(m.Groups, g) }) {
 			continue
 		}
 		list = append(list, m)
@@ -437,7 +493,7 @@ func (s *Server) martiPagedMissions(w http.ResponseWriter, r *http.Request) {
 	if size <= 0 {
 		size = 10
 	}
-	size = min(size, 500)
+	size = min(size, maxPageSize)
 	page = max(page, 0)
 	start := min(page*size, len(list))
 	end := min(start+size, len(list))
@@ -487,8 +543,13 @@ func (s *Server) missionProperties(w http.ResponseWriter, r *http.Request, key s
 			Key   string `json:"key"`
 			Value string `json:"value"`
 		}
-		if err := readJSON(r, &body); err != nil || body.Key == "" || len(body.Key) > 255 || len(body.Value) > 64<<10 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected a key up to 255 characters and a value up to 64 KB"})
+		if err := readJSON(r, &body); err != nil || body.Key == "" || len(body.Key) > maxNameChars ||
+			len(body.Value) > 64<<10 {
+			writeJSON(
+				w,
+				http.StatusBadRequest,
+				map[string]string{"error": "expected a key up to 255 characters and a value up to 64 KB"},
+			)
 			return
 		}
 		creator := firstNonEmpty(r.URL.Query().Get("creatorUid"), s.callerUID(r))
@@ -508,13 +569,17 @@ func (s *Server) missionProperties(w http.ResponseWriter, r *http.Request, key s
 			return
 		}
 		s.sendToSubscribers(m, s.missionEvent(m, "t-x-m-c", "CHANGE", creator), "")
-		writeJSON(w, http.StatusOK, s.envelope("MissionProperty", map[string]string{"key": body.Key, "value": body.Value}))
+		writeJSON(
+			w,
+			http.StatusOK,
+			s.envelope("MissionProperty", map[string]string{"key": body.Key, "value": body.Value}),
+		)
 	case http.MethodDelete:
 		if !s.requirePermission(w, r, m, "MISSION_WRITE") {
 			return
 		}
 		creator := firstNonEmpty(r.URL.Query().Get("creatorUid"), s.callerUID(r))
-		s.missions.Update(m.Name, func(x *Mission) error {
+		_, err := s.missions.Update(m.Name, func(x *Mission) error {
 			if key == "" {
 				x.Properties = nil
 			} else {
@@ -523,6 +588,9 @@ func (s *Server) missionProperties(w http.ResponseWriter, r *http.Request, key s
 			x.addChange(MissionChange{Type: "CHANGE", CreatorUID: creator, ContentUID: key})
 			return nil
 		})
+		if s.saveFailed(w, "mission property", err) {
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	default:
 		s.martiUnknown(w, r)
@@ -534,7 +602,11 @@ func (s *Server) videoPut(w http.ResponseWriter, r *http.Request) {
 	old, exists := s.videos.Get(uid)
 	id := identityOf(r)
 	if exists && !id.Admin && old.Creator != id.Name {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the creator or an administrator can change this video"})
+		writeJSON(
+			w,
+			http.StatusForbidden,
+			map[string]string{"error": "only the creator or an administrator can change this video"},
+		)
 		return
 	}
 	var vc struct {
@@ -559,7 +631,11 @@ func (s *Server) videoPut(w http.ResponseWriter, r *http.Request) {
 		} `json:"feeds"`
 	}
 	if err := readJSON(r, &vc); err != nil || len(vc.Feeds) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected a video connection with at least one feed"})
+		writeJSON(
+			w,
+			http.StatusBadRequest,
+			map[string]string{"error": "expected a video connection with at least one feed"},
+		)
 		return
 	}
 	fd := vc.Feeds[0]

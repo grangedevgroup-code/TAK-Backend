@@ -49,7 +49,7 @@ func cmdRun(a *args) error {
 		if underJournal() && !a.on("quiet") {
 			console = os.Stderr
 		}
-		return serve(dir, console, stopSignals(), false, 90*time.Second)
+		return serve(dir, console, stopSignals(), false, previousServerWait)
 	}
 	var console io.Writer = os.Stderr
 	if a.on("quiet") {
@@ -61,7 +61,7 @@ func cmdRun(a *args) error {
 func cmdService(a *args) error {
 	dir := dataDir(a)
 	ran, err := service.RunAsService(serviceName(), func(stop <-chan struct{}) error {
-		return serve(dir, nil, stop, false, 90*time.Second)
+		return serve(dir, nil, stop, false, previousServerWait)
 	})
 	if ran {
 		return err
@@ -79,7 +79,11 @@ func openServer(dir string, console io.Writer, stop <-chan struct{}, wait time.D
 		if !errors.Is(err, server.ErrRunning) || time.Now().After(deadline) {
 			if errors.Is(err, server.ErrRunning) {
 				pid := flock.Owner(server.LockPath(dir))
-				return nil, fmt.Errorf("GolangTAKServer is already running with data directory %s (process %d); see 'golangtakserver status'", dir, pid)
+				return nil, fmt.Errorf(
+					"GolangTAKServer is already running with data directory %s (process %d); see 'golangtakserver status'",
+					dir,
+					pid,
+				)
 			}
 			return nil, err
 		}
@@ -136,7 +140,7 @@ func serve(dir string, console io.Writer, stop <-chan struct{}, banner bool, wai
 		case <-s.RestartRequested():
 			s.Log().Info("restarting")
 			s.Stop()
-			wait = 30 * time.Second
+			wait = restartWait
 		case <-s.UpdateExit():
 			s.Stop()
 			return errUpdated
@@ -179,10 +183,20 @@ func printConnection(w io.Writer, cfg server.Config, user, pw, dir string) {
 		row("Password", pw+"   (saved in "+server.InitialPasswordPath(dir)+" until you change it)")
 	}
 	if cfg.Ports.TLS > 0 {
-		row("TAK (SSL)", fmt.Sprintf("%s:%d  - ATAK, WinTAK, iTAK: sign in with a user name and password, or scan a QR code from the dashboard", cfg.Address, cfg.Ports.TLS))
+		row(
+			"TAK (SSL)",
+			fmt.Sprintf(
+				"%s:%d  - ATAK, WinTAK, iTAK: sign in with a user name and password, or scan a QR code from the dashboard",
+				cfg.Address,
+				cfg.Ports.TLS,
+			),
+		)
 	}
 	if cfg.Ports.TCP > 0 && cfg.AllowAnonymous {
-		row("TAK (TCP)", fmt.Sprintf("%s:%d  - unencrypted, for trusted networks and simple clients", cfg.Address, cfg.Ports.TCP))
+		row(
+			"TAK (TCP)",
+			fmt.Sprintf("%s:%d  - unencrypted, for trusted networks and simple clients", cfg.Address, cfg.Ports.TCP),
+		)
 	}
 	row("Data", dir)
 }
@@ -235,7 +249,8 @@ func reapplyFirewall(dir string) {
 		return
 	}
 	var rec firewallRecord
-	if json.Unmarshal(b, &rec) != nil || !strings.Contains(rec.Method, "iptables") && !strings.Contains(rec.Method, "nftables") {
+	if json.Unmarshal(b, &rec) != nil ||
+		!strings.Contains(rec.Method, "iptables") && !strings.Contains(rec.Method, "nftables") {
 		return
 	}
 	firewall.Reapply(parseRules(rec.Rules))
@@ -267,7 +282,7 @@ func cmdSupervise(a *args) error {
 				}
 				select {
 				case <-done:
-				case <-time.After(25 * time.Second):
+				case <-time.After(childStopTimeout):
 					cmd.Process.Kill()
 					<-done
 				}
@@ -284,7 +299,7 @@ func cmdSupervise(a *args) error {
 			return nil
 		case <-time.After(backoff):
 		}
-		if backoff < 30*time.Second {
+		if backoff < maxRestartBackoff {
 			backoff *= 2
 		}
 	}

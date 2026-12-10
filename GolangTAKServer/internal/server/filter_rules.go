@@ -16,6 +16,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 )
 
+const maxDedupeWindow = 50000
+
 type DropRule struct {
 	Type      string `json:"type"`
 	Detail    string `json:"detail,omitempty"`
@@ -48,7 +50,7 @@ func (d *dropCounter) over(key string, limit int) bool {
 	now := time.Now()
 	w := d.window[key]
 	if w == nil || now.Sub(w.start) > time.Minute {
-		if len(d.window) > 50000 {
+		if len(d.window) > maxDedupeWindow {
 			d.window = map[string]*dropWindow{}
 		}
 		w = &dropWindow{start: now}
@@ -86,7 +88,9 @@ func (s *Server) dropByRules(m *Message, rules []DropRule) bool {
 
 func scrubEvent(e *cot.Event, action string) bool {
 	p := &e.Point
-	bad := math.IsNaN(p.Lat) || math.IsNaN(p.Lon) || p.Lat < -90 || p.Lat > 90 || p.Lon < -180 || p.Lon > 180 || e.UID == "" || e.Type == ""
+	bad := !onGlobe(p.Lat, p.Lon) ||
+		e.UID == "" ||
+		e.Type == ""
 	if bad && !strings.EqualFold(action, "overwrite") {
 		return false
 	}
@@ -94,7 +98,8 @@ func scrubEvent(e *cot.Event, action string) bool {
 		if e.UID == "" || e.Type == "" {
 			return false
 		}
-		p.Lat, p.Lon = math.Max(-90, math.Min(90, nanZero(p.Lat))), math.Max(-180, math.Min(180, nanZero(p.Lon)))
+		p.Lat = max(-maxLatitudeDegrees, min(maxLatitudeDegrees, nanZero(p.Lat)))
+		p.Lon = max(-maxLongitudeDegrees, min(maxLongitudeDegrees, nanZero(p.Lon)))
 	}
 	if math.IsNaN(p.Hae) || math.IsInf(p.Hae, 0) {
 		p.Hae = 9999999
@@ -146,6 +151,52 @@ func thumbnail(img image.Image, maxSide int) image.Image {
 	return out
 }
 
+const (
+	defaultThumbnailPixels = 128
+	thumbnailJPEGQuality   = 75
+)
+
+// publishImage saves image bytes as a public file once and returns the URL clients fetch it from.
+func (s *Server) publishImage(uidPrefix, name, mime string, data []byte, keywords []string) (string, bool) {
+	hash, err := s.res.blobs.PutBytes(data)
+	if err != nil {
+		s.log.Warn("could not save an image from a message", "name", name, "err", err)
+		return "", false
+	}
+	uid := uidPrefix + hash
+	if _, ok := s.res.Get(uid); !ok {
+		err := s.res.Put(Resource{
+			UID:        uid,
+			Hash:       hash,
+			Name:       name,
+			MIMEType:   mime,
+			Size:       int64(len(data)),
+			Keywords:   keywords,
+			Tool:       "public",
+			Submitter:  s.Config().Name,
+			Submitted:  time.Now().UTC(),
+			Expiration: -1,
+		})
+		if err != nil {
+			return "", false
+		}
+	}
+	return s.clientContentURL(uid), true
+}
+
+// jpegThumbnail shrinks an image so its longer side is at most maxSide pixels and encodes it as JPEG.
+func jpegThumbnail(data []byte, maxSide int) ([]byte, bool) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	if jpeg.Encode(&buf, thumbnail(img, maxSide), &jpeg.Options{Quality: thumbnailJPEGQuality}) != nil {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
 func (s *Server) processImages(e *cot.Event, f ImageFilters) {
 	n := e.D("image")
 	if n == nil || strings.TrimSpace(n.Text) == "" {
@@ -160,38 +211,24 @@ func (s *Server) processImages(e *cot.Event, f ImageFilters) {
 		if !strings.Contains(name, ".") {
 			name += ".jpg"
 		}
-		hash, err := s.res.blobs.PutBytes(data)
-		if err == nil {
-			uid := "image-" + hash
-			if _, ok := s.res.Get(uid); !ok {
-				s.res.Put(Resource{UID: uid, Hash: hash, Name: name, MIMEType: mime, Size: int64(len(data)), Keywords: []string{"image"}, Tool: "public",
-					Submitter: s.Config().Name, Submitted: time.Now().UTC(), Expiration: -1})
-			}
-			n.SetAttr("url", s.clientContentURL(uid))
+		if url, ok := s.publishImage("image-", name, mime, data, []string{"image"}); ok {
+			n.SetAttr("url", url)
 		}
 	}
 	if f.Thumbnail {
 		px := f.ThumbnailPixels
 		if px <= 0 {
-			px = 128
+			px = defaultThumbnailPixels
 		}
-		if img, _, err := image.Decode(bytes.NewReader(data)); err == nil {
-			var buf bytes.Buffer
-			if jpeg.Encode(&buf, thumbnail(img, px), &jpeg.Options{Quality: 75}) == nil {
-				thumb := base64.StdEncoding.EncodeToString(buf.Bytes())
-				if f.URLAdd {
-					if hash, err := s.res.blobs.PutBytes(buf.Bytes()); err == nil {
-						uid := "thumb-" + hash
-						if _, ok := s.res.Get(uid); !ok {
-							s.res.Put(Resource{UID: uid, Hash: hash, Name: e.UID + "-thumb.jpg", MIMEType: "image/jpeg", Size: int64(buf.Len()), Keywords: []string{"image", "thumbnail"},
-								Tool: "public", Submitter: s.Config().Name, Submitted: time.Now().UTC(), Expiration: -1})
-						}
-						n.SetAttr("thumburl", s.clientContentURL(uid))
-					}
+		if thumb, ok := jpegThumbnail(data, px); ok {
+			if f.URLAdd {
+				url, ok := s.publishImage("thumb-", e.UID+"-thumb.jpg", "image/jpeg", thumb, []string{"image", "thumbnail"})
+				if ok {
+					n.SetAttr("thumburl", url)
 				}
-				n.Text = thumb
-				n.SetAttr("mime", "image/jpeg")
 			}
+			n.Text = base64.StdEncoding.EncodeToString(thumb)
+			n.SetAttr("mime", "image/jpeg")
 		}
 	}
 	if f.URLAdd && f.OverwriteURL {

@@ -59,33 +59,23 @@ func appendRepeated(b []byte, field int, vals []string) []byte {
 	return b
 }
 
-func millisInt(e *cot.Event, which int) int64 {
-	switch which {
-	case 0:
-		return int64(millis(e.Time))
-	case 1:
-		return int64(millis(e.Start))
-	}
-	return int64(millis(e.Stale))
-}
-
 func MarshalGeoEvent(e *cot.Event) []byte {
 	return marshalGeo(e, "", nil)
 }
 
 func marshalGeo(e *cot.Event, feedUID string, missionGUIDs []string) []byte {
 	var b []byte
-	b = appendInt(b, 1, millisInt(e, 0))
-	b = appendInt(b, 2, millisInt(e, 1))
-	b = appendInt(b, 3, millisInt(e, 2))
-	b = appendDouble(b, 4, e.Point.Lat)
-	b = appendDouble(b, 5, e.Point.Lon)
-	b = appendDouble(b, 6, e.Point.Hae)
-	b = appendDouble(b, 7, e.Point.Ce)
-	b = appendDouble(b, 8, e.Point.Le)
-	b = appendString(b, 9, e.UID)
-	b = appendString(b, 10, e.Type)
-	b = appendString(b, 11, e.How)
+	b = appendInt(b, geoSendTime, int64(millis(e.Time)))
+	b = appendInt(b, geoStart, int64(millis(e.Start)))
+	b = appendInt(b, geoStale, int64(millis(e.Stale)))
+	b = appendDouble(b, geoLat, e.Point.Lat)
+	b = appendDouble(b, geoLon, e.Point.Lon)
+	b = appendDouble(b, geoHae, e.Point.Hae)
+	b = appendDouble(b, geoCe, e.Point.Ce)
+	b = appendDouble(b, geoLe, e.Point.Le)
+	b = appendString(b, geoUID, e.UID)
+	b = appendString(b, geoType, e.Type)
+	b = appendString(b, geoHow, e.How)
 	d := e.Detail.Clone()
 	if d == nil {
 		d = xmltree.New("detail")
@@ -127,56 +117,56 @@ func marshalGeo(e *cot.Event, feedUID string, missionGUIDs []string) []byte {
 			missions = append(missions, dest.Mission)
 		}
 	}
-	b = appendString(b, 12, d.String())
-	b = appendInt(b, 13, battery)
-	b = appendString(b, 14, ploc)
-	b = appendString(b, 15, palt)
-	b = appendDouble(b, 20, cot.Finite(speed, 0))
-	b = appendDouble(b, 21, cot.Finite(course, 0))
+	b = appendString(b, geoOtherDetail, d.String())
+	b = appendInt(b, geoBattery, battery)
+	b = appendString(b, geoPrecisionGeopoint, ploc)
+	b = appendString(b, geoPrecisionAltitude, palt)
+	b = appendDouble(b, geoSpeed, cot.Finite(speed, 0))
+	b = appendDouble(b, geoCourse, cot.Finite(course, 0))
 	if image != nil {
-		b = appendBytes(b, 22, MarshalBlob(Blob{Type: BlobImage, Data: image}))
+		b = appendBytes(b, geoImage, MarshalBlob(Blob{Type: BlobImage, Data: image}))
 	}
-	b = appendRepeated(b, 23, ptpUIDs)
-	b = appendRepeated(b, 24, ptpCallsigns)
-	b = appendString(b, 25, feedUID)
-	b = appendRepeated(b, 26, missions)
-	b = appendString(b, 27, e.Access)
-	b = appendString(b, 28, e.Caveat)
-	b = appendString(b, 29, e.Releasable)
-	b = appendRepeated(b, 31, missionGUIDs)
+	b = appendRepeated(b, geoPtpUIDs, ptpUIDs)
+	b = appendRepeated(b, geoPtpCallsigns, ptpCallsigns)
+	b = appendString(b, geoFeedUID, feedUID)
+	b = appendRepeated(b, geoMissions, missions)
+	b = appendString(b, geoAccess, e.Access)
+	b = appendString(b, geoCaveat, e.Caveat)
+	b = appendString(b, geoReleasable, e.Releasable)
+	b = appendRepeated(b, geoMissionGUIDs, missionGUIDs)
 	return b
 }
 
 func MarshalFed(f FedEvent) []byte {
 	var b []byte
 	if f.Event != nil {
-		b = appendBytes(b, 1, marshalGeo(f.Event, f.FeedUID, f.MissionGUIDs))
+		b = appendBytes(b, fedEventEvent, marshalGeo(f.Event, f.FeedUID, f.MissionGUIDs))
 	}
 	if c := f.Contact; c != nil {
 		var cb []byte
-		cb = appendInt(cb, 1, int64(c.Operation))
-		cb = appendString(cb, 2, c.UID)
-		cb = appendString(cb, 3, c.Callsign)
-		cb = appendString(cb, 4, c.Phone)
-		cb = appendString(cb, 5, c.Sip)
-		cb = appendString(cb, 6, c.DirectConnect)
-		b = appendBytes(b, 2, cb)
+		cb = appendInt(cb, fedContactOperation, int64(c.Operation))
+		cb = appendString(cb, fedContactUID, c.UID)
+		cb = appendString(cb, fedContactCallsign, c.Callsign)
+		cb = appendString(cb, fedContactPhone, c.Phone)
+		cb = appendString(cb, fedContactSip, c.Sip)
+		cb = appendString(cb, fedContactDirectConnect, c.DirectConnect)
+		b = appendBytes(b, fedEventContact, cb)
 	}
-	b = appendRepeated(b, 3, f.Groups)
+	b = appendRepeated(b, fedEventGroup, f.Groups)
 	for _, p := range f.Provenance {
 		var pb []byte
-		pb = appendString(pb, 1, p.ServerID)
-		pb = appendString(pb, 2, p.ServerName)
-		b = appendBytes(b, 4, pb)
+		pb = appendString(pb, provenanceServerID, p.ServerID)
+		pb = appendString(pb, provenanceServerName, p.ServerName)
+		b = appendBytes(b, fedEventProvenance, pb)
 	}
 	if f.MaxHops > 0 || f.CurrentHops > 0 {
 		var hb []byte
-		hb = appendInt(hb, 1, f.MaxHops)
-		hb = appendInt(hb, 2, f.CurrentHops)
-		b = appendBytes(b, 5, hb)
+		hb = appendInt(hb, hopsMax, f.MaxHops)
+		hb = appendInt(hb, hopsCurrent, f.CurrentHops)
+		b = appendBytes(b, fedEventHops, hb)
 	}
 	if len(f.HopLimits) > 0 {
-		b = appendBytes(b, 6, f.HopLimits)
+		b = appendBytes(b, fedEventHopLimits, f.HopLimits)
 	}
 	return b
 }
@@ -196,10 +186,10 @@ type geo struct {
 }
 
 func UnmarshalFed(b []byte) (*FedEvent, error) {
-	f := &FedEvent{}
+	event := &FedEvent{}
 	err := eachField(b, func(fd field) error {
 		switch fd.num {
-		case 1:
+		case fedEventEvent:
 			if fd.wire != wireBytes {
 				return ErrWireType
 			}
@@ -207,63 +197,63 @@ func UnmarshalFed(b []byte) (*FedEvent, error) {
 			if err != nil {
 				return err
 			}
-			f.Event, f.FeedUID, f.MissionGUIDs = e, g.feedUID, g.missionGUIDs
-		case 2:
+			event.Event, event.FeedUID, event.MissionGUIDs = e, g.feedUID, g.missionGUIDs
+		case fedEventContact:
 			if fd.wire != wireBytes {
 				return ErrWireType
 			}
 			c := &ContactEntry{}
 			if err := eachField(fd.bytes, func(g field) error {
 				switch g.num {
-				case 1:
+				case fedContactOperation:
 					c.Operation = int(g.uint())
-				case 2:
+				case fedContactUID:
 					c.UID = g.str()
-				case 3:
+				case fedContactCallsign:
 					c.Callsign = g.str()
-				case 4:
+				case fedContactPhone:
 					c.Phone = g.str()
-				case 5:
+				case fedContactSip:
 					c.Sip = g.str()
-				case 6:
+				case fedContactDirectConnect:
 					c.DirectConnect = g.str()
 				}
 				return nil
 			}); err != nil {
 				return err
 			}
-			f.Contact = c
-		case 3:
-			f.Groups = append(f.Groups, fd.str())
-		case 4:
+			event.Contact = c
+		case fedEventGroup:
+			event.Groups = append(event.Groups, fd.str())
+		case fedEventProvenance:
 			var p Provenance
 			if err := eachField(fd.bytes, func(g field) error {
 				switch g.num {
-				case 1:
+				case provenanceServerID:
 					p.ServerID = g.str()
-				case 2:
+				case provenanceServerName:
 					p.ServerName = g.str()
 				}
 				return nil
 			}); err != nil {
 				return err
 			}
-			f.Provenance = append(f.Provenance, p)
-		case 5:
+			event.Provenance = append(event.Provenance, p)
+		case fedEventHops:
 			if err := eachField(fd.bytes, func(g field) error {
 				switch g.num {
-				case 1:
-					f.MaxHops = int64(g.uint())
-				case 2:
-					f.CurrentHops = int64(g.uint())
+				case hopsMax:
+					event.MaxHops = int64(g.uint())
+				case hopsCurrent:
+					event.CurrentHops = int64(g.uint())
 				}
 				return nil
 			}); err != nil {
 				return err
 			}
-		case 6:
+		case fedEventHopLimits:
 			if fd.wire == wireBytes {
-				f.HopLimits = append([]byte(nil), fd.bytes...)
+				event.HopLimits = append([]byte(nil), fd.bytes...)
 			}
 		}
 		return nil
@@ -271,68 +261,68 @@ func UnmarshalFed(b []byte) (*FedEvent, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f, nil
+	return event, nil
 }
 
 func unmarshalGeo(b []byte) (*cot.Event, geo, error) {
 	var g geo
 	err := eachField(b, func(f field) error {
 		switch f.num {
-		case 1:
+		case geoSendTime:
 			g.send = int64(f.uint())
-		case 2:
+		case geoStart:
 			g.start = int64(f.uint())
-		case 3:
+		case geoStale:
 			g.stale = int64(f.uint())
-		case 4:
+		case geoLat:
 			g.lat = f.double()
-		case 5:
+		case geoLon:
 			g.lon = f.double()
-		case 6:
+		case geoHae:
 			g.hae = f.double()
-		case 7:
+		case geoCe:
 			g.ce = f.double()
-		case 8:
+		case geoLe:
 			g.le = f.double()
-		case 9:
+		case geoUID:
 			g.uid = f.str()
-		case 10:
+		case geoType:
 			g.typ = f.str()
-		case 11:
+		case geoHow:
 			g.how = f.str()
-		case 12:
+		case geoOtherDetail:
 			g.other = f.str()
-		case 13:
+		case geoBattery:
 			g.battery = int64(int32(f.uint()))
-		case 14:
+		case geoPrecisionGeopoint:
 			g.ploc = f.str()
-		case 15:
+		case geoPrecisionAltitude:
 			g.palt = f.str()
-		case 20:
+		case geoSpeed:
 			g.speed = f.double()
-		case 21:
+		case geoCourse:
 			g.course = f.double()
-		case 22:
+		case geoImage:
 			if f.wire == wireBytes {
 				if bl, err := UnmarshalBlob(f.bytes); err == nil && bl.Type == BlobImage {
 					g.image = bl.Data
 				}
 			}
-		case 23:
+		case geoPtpUIDs:
 			g.ptpUIDs = append(g.ptpUIDs, f.str())
-		case 24:
+		case geoPtpCallsigns:
 			g.ptpCallsigns = append(g.ptpCallsigns, f.str())
-		case 25:
+		case geoFeedUID:
 			g.feedUID = f.str()
-		case 26:
+		case geoMissions:
 			g.missions = append(g.missions, f.str())
-		case 27:
+		case geoAccess:
 			g.access = f.str()
-		case 28:
+		case geoCaveat:
 			g.caveat = f.str()
-		case 29:
+		case geoReleasable:
 			g.releasable = f.str()
-		case 31:
+		case geoMissionGUIDs:
 			g.missionGUIDs = append(g.missionGUIDs, f.str())
 		}
 		return nil
@@ -347,9 +337,17 @@ func unmarshalGeo(b []byte) (*cot.Event, geo, error) {
 		return nil, g, cot.ErrNoType
 	}
 	e := &cot.Event{Version: "2.0", UID: g.uid, Type: g.typ, How: g.how,
-		Time: fromMillis(uint64(max(g.send, 0))), Start: fromMillis(uint64(max(g.start, 0))), Stale: fromMillis(uint64(max(g.stale, 0))),
+		Time: fromMillis(
+			uint64(max(g.send, 0)),
+		), Start: fromMillis(uint64(max(g.start, 0))), Stale: fromMillis(uint64(max(g.stale, 0))),
 		Access: g.access, Caveat: g.caveat, Releasable: g.releasable,
-		Point: cot.Point{Lat: cot.Finite(g.lat, 0), Lon: cot.Finite(g.lon, 0), Hae: cot.Finite(g.hae, cot.Unknown), Ce: cot.Finite(g.ce, cot.Unknown), Le: cot.Finite(g.le, cot.Unknown)}}
+		Point: cot.Point{
+			Lat: cot.Finite(g.lat, 0),
+			Lon: cot.Finite(g.lon, 0),
+			Hae: cot.Finite(g.hae, cot.Unknown),
+			Ce:  cot.Finite(g.ce, cot.Unknown),
+			Le:  cot.Finite(g.le, cot.Unknown),
+		}}
 	d := xmltree.New("detail")
 	if strings.TrimSpace(g.other) != "" {
 		if n, err := xmltree.Parse([]byte(g.other)); err == nil {
@@ -361,7 +359,13 @@ func unmarshalGeo(b []byte) (*cot.Event, geo, error) {
 		}
 	}
 	if d.Child("track") == nil {
-		d.AddNew("track", "speed", cot.FormatFloat(cot.Finite(g.speed, 0)), "course", cot.FormatFloat(cot.Finite(g.course, 0)))
+		d.AddNew(
+			"track",
+			"speed",
+			cot.FormatFloat(cot.Finite(g.speed, 0)),
+			"course",
+			cot.FormatFloat(cot.Finite(g.course, 0)),
+		)
 	}
 	if d.Child("status") == nil && g.battery > 0 {
 		d.AddNew("status", "battery", strconv.FormatInt(g.battery, 10))

@@ -18,6 +18,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 )
 
+const maxLinkNameChars = 40
+
 const linkCodePrefix = "golangtakserver-link:"
 
 type linkCode struct {
@@ -33,8 +35,8 @@ var slugRe = regexp.MustCompile(`[^a-z0-9._-]+`)
 func linkSlug(s string) string {
 	s = slugRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "-")
 	s = strings.Trim(s, "-._")
-	if len(s) > 40 {
-		s = strings.Trim(s[:40], "-._")
+	if len(s) > maxLinkNameChars {
+		s = strings.Trim(s[:maxLinkNameChars], "-._")
 	}
 	return s
 }
@@ -57,11 +59,16 @@ func (s *Server) CreateLinkInvite(name string, groups []string) (LinkInvite, err
 	}
 	addr := strings.TrimSpace(cfg.Address)
 	if addr == "" {
-		return LinkInvite{}, errors.New("set the public address of this server under Settings, General first, so the other server can reach it")
+		return LinkInvite{}, errors.New(
+			"set the public address of this server under Settings, General first, so the other server can reach it",
+		)
 	}
 	user := "link-" + slug
 	if u, ok := s.dir.User(user); ok && !u.Link {
-		return LinkInvite{}, fmt.Errorf("a user named %s already exists and is not a server link; choose another name", user)
+		return LinkInvite{}, fmt.Errorf(
+			"a user named %s already exists and is not a server link; choose another name",
+			user,
+		)
 	}
 	if _, ok := s.dir.User(user); !ok {
 		if _, err := s.dir.AddUser(user, NewSecret(24), false, groups); err != nil {
@@ -90,12 +97,25 @@ func (s *Server) CreateLinkInvite(name string, groups []string) (LinkInvite, err
 		return LinkInvite{}, err
 	}
 	u := "tls://" + net.JoinHostPort(addr, strconv.Itoa(cfg.Ports.TLS))
-	body, err := json.Marshal(linkCode{Version: 1, Server: cfg.Name, URL: u, Cert: string(certPEM) + string(keyPEM), CA: string(pki.CertPEM(s.pki.CA.Cert))})
+	body, err := json.Marshal(
+		linkCode{
+			Version: 1,
+			Server:  cfg.Name,
+			URL:     u,
+			Cert:    string(certPEM) + string(keyPEM),
+			CA:      string(pki.CertPEM(s.pki.CA.Cert)),
+		},
+	)
 	if err != nil {
 		return LinkInvite{}, err
 	}
 	s.log.Info("server link code created", "user", user, "url", u)
-	return LinkInvite{Code: linkCodePrefix + base64.RawURLEncoding.EncodeToString(body), User: user, URL: u, Expires: cert.NotAfter}, nil
+	return LinkInvite{
+		Code:    linkCodePrefix + base64.RawURLEncoding.EncodeToString(body),
+		User:    user,
+		URL:     u,
+		Expires: cert.NotAfter,
+	}, nil
 }
 
 func parseLinkCode(code string) (linkCode, error) {
@@ -161,7 +181,15 @@ func (s *Server) JoinLink(code, name string, groups []string) (PeerConfig, error
 	if err := writeFileAtomic(caFile, []byte(lc.CA), 0o644); err != nil {
 		return PeerConfig{}, err
 	}
-	p := PeerConfig{Name: peerName, URL: lc.URL, Enabled: true, Direction: "both", Groups: groups, CertFile: certFile, TrustFile: caFile}
+	p := PeerConfig{
+		Name:      peerName,
+		URL:       lc.URL,
+		Enabled:   true,
+		Direction: "both",
+		Groups:    groups,
+		CertFile:  certFile,
+		TrustFile: caFile,
+	}
 	if _, err := s.UpdateConfig(func(c *Config) error {
 		c.Peers = append(c.Peers, p)
 		return validateConfig(c)

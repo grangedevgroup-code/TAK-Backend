@@ -84,8 +84,37 @@ func (s *Server) uasEvents(path string, u *klv.UAS) []*cot.Event {
 		p.Detail.AddNew("__video", "url", s.rtspURL(nil, path), "uid", streamFeedUID(path))
 	}
 	if u.HasFOV {
-		sn := p.Detail.AddNew("sensor", "type", "r-e", "version", "0.6", "fov", ff(u.HFOV, 2), "vfov", ff(u.VFOV, 2),
-			"azimuth", ff(u.SensorAzimuth(), 1), "north", "0", "fovAlpha", "0.3", "fovRed", "1", "fovGreen", "1", "fovBlue", "1", "strokeColor", "-1", "strokeWeight", "1", "hideFov", "false", "displayMagneticReference", "0")
+		sn := p.Detail.AddNew(
+			"sensor",
+			"type",
+			"r-e",
+			"version",
+			"0.6",
+			"fov",
+			ff(u.HFOV, 2),
+			"vfov",
+			ff(u.VFOV, 2),
+			"azimuth",
+			ff(u.SensorAzimuth(), 1),
+			"north",
+			"0",
+			"fovAlpha",
+			"0.3",
+			"fovRed",
+			"1",
+			"fovGreen",
+			"1",
+			"fovBlue",
+			"1",
+			"strokeColor",
+			"-1",
+			"strokeWeight",
+			"1",
+			"hideFov",
+			"false",
+			"displayMagneticReference",
+			"0",
+		)
 		if u.HasRelElev {
 			sn.SetAttr("elevation", ff(u.SensorRelElev+u.Pitch, 1))
 		}

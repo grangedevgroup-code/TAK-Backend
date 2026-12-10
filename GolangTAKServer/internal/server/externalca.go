@@ -24,6 +24,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 )
 
+const externalCATimeout = 90 * time.Second
+
 type ExternalCAConfig struct {
 	Mode     string   `json:"mode,omitempty"`
 	URL      string   `json:"url,omitempty"`
@@ -78,20 +80,34 @@ func (p *PKI) ClientPool() *x509.CertPool {
 	return pool
 }
 
-func (p *PKI) issueClientKey(cn string, key crypto.Signer, channels bool, validity time.Duration) (*x509.Certificate, []*x509.Certificate, error) {
+func (p *PKI) issueClientKey(
+	cn string,
+	key crypto.Signer,
+	channels bool,
+	validity time.Duration,
+) (*x509.Certificate, []*x509.Certificate, error) {
 	e := p.external()
 	if e == nil {
 		cert, err := p.CA.IssueClient(cn, key.Public(), channels, validity)
 		return cert, []*x509.Certificate{p.CA.Cert}, err
 	}
-	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: cn}}, key)
+	der, err := x509.CreateCertificateRequest(
+		rand.Reader,
+		&x509.CertificateRequest{Subject: pkix.Name{CommonName: cn}},
+		key,
+	)
 	if err != nil {
 		return nil, nil, err
 	}
 	return e.sign(der, cn)
 }
 
-func (p *PKI) issueClientCSR(cn string, csr *x509.CertificateRequest, channels bool, validity time.Duration) (*x509.Certificate, error) {
+func (p *PKI) issueClientCSR(
+	cn string,
+	csr *x509.CertificateRequest,
+	channels bool,
+	validity time.Duration,
+) (*x509.Certificate, error) {
 	e := p.external()
 	if e == nil {
 		return p.CA.IssueClient(cn, csr.PublicKey, channels, validity)
@@ -101,7 +117,7 @@ func (p *PKI) issueClientCSR(cn string, csr *x509.CertificateRequest, channels b
 }
 
 func (e *externalCA) sign(csrDER []byte, cn string) (*x509.Certificate, []*x509.Certificate, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), externalCATimeout)
 	defer cancel()
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
 	var out []byte
@@ -160,7 +176,9 @@ func (e *externalCA) do(ctx context.Context, method, u string, body io.Reader, c
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, errors.New("the CA refused the user name or password (Basic authentication must be enabled on certsrv)")
+		return nil, errors.New(
+			"the CA refused the user name or password (Basic authentication must be enabled on certsrv)",
+		)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: HTTP %d", u, resp.StatusCode)
@@ -181,7 +199,13 @@ func (e *externalCA) certsrv(ctx context.Context, csrPEM []byte) ([]byte, error)
 		"SaveCert":         {"yes"},
 		"ThumbPrint":       {""},
 	}
-	page, err := e.do(ctx, http.MethodPost, base+"/certfnsh.asp", strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
+	page, err := e.do(
+		ctx,
+		http.MethodPost,
+		base+"/certfnsh.asp",
+		strings.NewReader(form.Encode()),
+		"application/x-www-form-urlencoded",
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +214,9 @@ func (e *externalCA) certsrv(ctx context.Context, csrPEM []byte) ([]byte, error)
 		text := string(page)
 		switch {
 		case strings.Contains(text, "Certificate Pending"):
-			return nil, errors.New("the request is waiting for approval on the CA; approve it or use a template that issues automatically")
+			return nil, errors.New(
+				"the request is waiting for approval on the CA; approve it or use a template that issues automatically",
+			)
 		case strings.Contains(text, "Denied"):
 			return nil, errors.New("the CA denied the request; check the template name and its permissions")
 		}

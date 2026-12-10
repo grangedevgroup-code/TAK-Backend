@@ -11,7 +11,12 @@ import (
 
 func TestWebPolicyAndLogs(t *testing.T) {
 	s := newTestServer(t, func(c *Config) {
-		c.Web = WebConfig{AccessLog: true, AuditLog: true, CORSOrigins: []string{"https://ops.example.org"}, CustomHeaders: []string{"X-Test: yes"}}
+		c.Web = WebConfig{
+			AccessLog:     true,
+			AuditLog:      true,
+			CORSOrigins:   []string{"https://ops.example.org"},
+			CustomHeaders: []string{"X-Test: yes"},
+		}
 	})
 	a := adminHeaders(t, s)
 	req, _ := http.NewRequest("OPTIONS", plainURL(s, "/Marti/api/missions"), nil)
@@ -22,7 +27,8 @@ func TestWebPolicyAndLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Origin") != "https://ops.example.org" {
+	if resp.StatusCode != http.StatusNoContent ||
+		resp.Header.Get("Access-Control-Allow-Origin") != "https://ops.example.org" {
 		t.Fatalf("preflight: %d %v", resp.StatusCode, resp.Header)
 	}
 	req, _ = http.NewRequest("GET", plainURL(s, "/Marti/api/missions"), nil)

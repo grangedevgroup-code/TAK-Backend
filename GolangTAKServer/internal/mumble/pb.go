@@ -6,6 +6,9 @@ import (
 	"math"
 )
 
+// The most values kept from one repeated field.
+const maxRepeatedValues = 4096
+
 type pbField struct {
 	num  int
 	wire int
@@ -52,7 +55,7 @@ func pbParse(b []byte) (pbMsg, error) {
 		default:
 			return nil, errProto
 		}
-		if len(out) < 4096 {
+		if len(out) < maxRepeatedValues {
 			out = append(out, f)
 		}
 	}

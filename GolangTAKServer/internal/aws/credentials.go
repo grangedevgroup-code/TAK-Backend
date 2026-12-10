@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+const maxMetadataBytes = 4096
+
 var (
 	IMDSEndpoint = "http://169.254.169.254"
 	ECSEndpoint  = "http://169.254.170.2"
@@ -47,7 +49,9 @@ func (p *Provider) Get(ctx context.Context) (Credentials, error) {
 			return c, nil
 		}
 	}
-	return Credentials{}, errors.New("no AWS credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, a shared credentials file, or run with an instance or task role")
+	return Credentials{}, errors.New(
+		"no AWS credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, a shared credentials file, or run with an instance or task role",
+	)
 }
 
 func (p *Provider) fromEnv(context.Context) (Credentials, error) {
@@ -174,7 +178,12 @@ func (p *Provider) fromECS(ctx context.Context) (Credentials, error) {
 	if err := p.getJSON(ctx, url, hdr, &rc); err != nil {
 		return Credentials{}, err
 	}
-	return Credentials{AccessKeyID: rc.AccessKeyID, SecretAccessKey: rc.SecretAccessKey, SessionToken: rc.Token, Expires: rc.Expiration}, nil
+	return Credentials{
+		AccessKeyID:     rc.AccessKeyID,
+		SecretAccessKey: rc.SecretAccessKey,
+		SessionToken:    rc.Token,
+		Expires:         rc.Expiration,
+	}, nil
 }
 
 func containerHostAllowed(raw string) bool {
@@ -196,7 +205,8 @@ func containerHostAllowed(raw string) bool {
 	if ip == nil {
 		return false
 	}
-	return ip.IsLoopback() || ip.Equal(net.ParseIP("169.254.170.2")) || ip.Equal(net.ParseIP("169.254.170.23")) || ip.Equal(net.ParseIP("fd00:ec2::23"))
+	return ip.IsLoopback() || ip.Equal(net.ParseIP("169.254.170.2")) || ip.Equal(net.ParseIP("169.254.170.23")) ||
+		ip.Equal(net.ParseIP("fd00:ec2::23"))
 }
 
 func (p *Provider) imdsToken(ctx context.Context) (string, error) {
@@ -213,7 +223,7 @@ func (p *Provider) imdsToken(ctx context.Context) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", errors.New(resp.Status)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBytes))
 	return strings.TrimSpace(string(b)), err
 }
 
@@ -261,7 +271,12 @@ func (p *Provider) fromIMDS(ctx context.Context) (Credentials, error) {
 	if err := json.Unmarshal([]byte(body), &rc); err != nil {
 		return Credentials{}, err
 	}
-	return Credentials{AccessKeyID: rc.AccessKeyID, SecretAccessKey: rc.SecretAccessKey, SessionToken: rc.Token, Expires: rc.Expiration}, nil
+	return Credentials{
+		AccessKeyID:     rc.AccessKeyID,
+		SecretAccessKey: rc.SecretAccessKey,
+		SessionToken:    rc.Token,
+		Expires:         rc.Expiration,
+	}, nil
 }
 
 func (p *Provider) Region(ctx context.Context) string {

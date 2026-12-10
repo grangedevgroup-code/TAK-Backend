@@ -43,7 +43,17 @@ func (s *Server) addRepeated(m *Message, creator string) RepeatedMessage {
 	if life < 60 {
 		life = 300
 	}
-	rm := RepeatedMessage{UID: e.UID, Type: e.Type, Callsign: e.Callsign(), XML: e.String(), Groups: s.dir.Names(m.Groups), Everyone: m.Everyone, Lifetime: life, Creator: creator, Created: time.Now().UTC()}
+	rm := RepeatedMessage{
+		UID:      e.UID,
+		Type:     e.Type,
+		Callsign: e.Callsign(),
+		XML:      e.String(),
+		Groups:   s.dir.Names(m.Groups),
+		Everyone: m.Everyone,
+		Lifetime: life,
+		Creator:  creator,
+		Created:  time.Now().UTC(),
+	}
 	s.repeated.db.Put(rm.UID, rm)
 	s.log.Info("message will be repeated", "uid", rm.UID, "type", rm.Type, "by", creator)
 	return rm
@@ -115,7 +125,11 @@ func (s *Server) apiRepeatedAdd(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	c := s.hub.CachedEvent(uid)
 	if c == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no current object with that UID; it must be on the map to repeat it"})
+		writeJSON(
+			w,
+			http.StatusNotFound,
+			map[string]string{"error": "no current object with that UID; it must be on the map to repeat it"},
+		)
 		return
 	}
 	rm := s.addRepeated(c, identityOf(r).Name)

@@ -109,7 +109,7 @@ func TestConcurrentUpdates(t *testing.T) {
 	c.Close()
 }
 
-func TestBlobs(t *testing.T) {
+func TestBlobsAreStoredByContentHash(t *testing.T) {
 	b, err := OpenBlobs(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -138,5 +138,22 @@ func TestBlobs(t *testing.T) {
 	b.Delete(h)
 	if b.Exists(h) {
 		t.Fatal("delete")
+	}
+}
+
+func TestFailedDiskWriteIsReported(t *testing.T) {
+	c, err := Open[string](filepath.Join(t.TempDir(), "c.jsonl"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotKey string
+	OnWriteError(func(path, key string, err error) { gotKey = key })
+	defer OnWriteError(func(string, string, error) {})
+	c.Close()
+	if err := c.Put("k1", "v"); err == nil {
+		t.Fatal("a write to a closed file succeeded")
+	}
+	if gotKey != "k1" {
+		t.Fatalf("the failed write was not reported, got key %q", gotKey)
 	}
 }

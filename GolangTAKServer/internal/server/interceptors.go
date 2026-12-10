@@ -13,6 +13,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
+const maxInterceptTimeoutMs = 5000
+
 type interceptVerdict struct {
 	ID     uint64 `json:"id"`
 	Action string `json:"action"`
@@ -74,7 +76,15 @@ func (i *interceptor) call(m *Message) (interceptVerdict, bool) {
 	if m.Source != nil {
 		src = m.Source.UID()
 	}
-	payload, _ := json.Marshal(map[string]any{"id": id, "xml": string(m.Event.XML()), "type": m.Event.Type, "uid": m.Event.UID, "source": src})
+	payload, _ := json.Marshal(
+		map[string]any{
+			"id":     id,
+			"xml":    string(m.Event.XML()),
+			"type":   m.Event.Type,
+			"uid":    m.Event.UID,
+			"source": src,
+		},
+	)
 	i.wmu.Lock()
 	i.conn.SetWriteDeadline(time.Now().Add(i.timeout))
 	err := i.conn.WriteText(string(payload))
@@ -122,12 +132,16 @@ func (s *Server) runInterceptors(m *Message) bool {
 func (s *Server) apiPluginIntercept(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
 	if id == nil || (!id.Admin && !strings.HasPrefix(id.Name, "plugin-")) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only server plugins and administrators can intercept messages"})
+		writeJSON(
+			w,
+			http.StatusForbidden,
+			map[string]string{"error": "only server plugins and administrators can intercept messages"},
+		)
 		return
 	}
 	q := r.URL.Query()
 	timeout := 250 * time.Millisecond
-	if n, err := strconv.Atoi(q.Get("timeoutMs")); err == nil && n > 0 && n <= 5000 {
+	if n, err := strconv.Atoi(q.Get("timeoutMs")); err == nil && n > 0 && n <= maxInterceptTimeoutMs {
 		timeout = time.Duration(n) * time.Millisecond
 	}
 	conn, err := websocket.Accept(w, r, nil)
@@ -135,7 +149,13 @@ func (s *Server) apiPluginIntercept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
-	i := &interceptor{name: id.Name, types: splitList(q.Get("types")), timeout: timeout, conn: conn, pending: map[uint64]chan interceptVerdict{}}
+	i := &interceptor{
+		name:    id.Name,
+		types:   splitList(q.Get("types")),
+		timeout: timeout,
+		conn:    conn,
+		pending: map[uint64]chan interceptVerdict{},
+	}
 	s.intercept.add(i)
 	defer s.intercept.remove(i)
 	s.log.Info("message interceptor attached", "plugin", id.Name, "types", q.Get("types"))

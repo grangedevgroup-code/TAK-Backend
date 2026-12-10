@@ -63,6 +63,29 @@ type benchResult struct {
 	FirstError                          string
 }
 
+const (
+	// Simulated clients start inside a box near Washington, DC and drift a few meters per report.
+	benchStartLatitude   = 38.8
+	benchStartLongitude  = -77.2
+	benchAreaDegrees     = 0.4
+	benchDriftDegrees    = 0.0005
+	benchMaxLatencies    = 200000
+	benchClosePause      = 500 * time.Millisecond
+	benchWriteTimeout    = 10 * time.Second
+	benchDefaultTCPPort  = 8087
+	benchDefaultTLSPort  = 8089
+	benchMaxPort         = 65535
+	benchDefaultClients  = 100
+	benchMaxClients      = 100000
+	benchMinInterval     = 10 * time.Millisecond
+	benchDefaultDuration = 30 * time.Second
+	benchRampPerClient   = 20 * time.Millisecond
+	benchMedian          = 0.5
+
+	// A run that delivers under half the expected messages gets a warning.
+	benchLowDeliveryRatio = 0.5
+)
+
 var benchMarker = []byte(`<__bench t="`)
 
 func benchLatency(frame takproto.Frame, now, since time.Time) (time.Duration, bool) {
@@ -130,8 +153,8 @@ func benchClient(o benchOptions, id int, st *benchStats, stop <-chan struct{}, w
 	joined := time.Now()
 	uid := fmt.Sprintf("golangtakserver-bench-%05d", id)
 	callsign := fmt.Sprintf("BENCH-%d", id)
-	lat := 38.8 + rand.Float64()*0.4
-	lon := -77.2 + rand.Float64()*0.4
+	lat := benchStartLatitude + rand.Float64()*benchAreaDegrees
+	lon := benchStartLongitude + rand.Float64()*benchAreaDegrees
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
@@ -145,7 +168,7 @@ func benchClient(o benchOptions, id int, st *benchStats, stop <-chan struct{}, w
 			st.bytesIn.Add(int64(len(fr.Data)))
 			if lat, ok := benchLatency(fr, time.Now(), joined); ok {
 				st.received.Add(1)
-				if len(local) < 200000 {
+				if len(local) < benchMaxLatencies {
 					local = append(local, lat)
 				}
 			}
@@ -161,7 +184,7 @@ func benchClient(o benchOptions, id int, st *benchStats, stop <-chan struct{}, w
 		select {
 		case <-stop:
 			conn.SetWriteDeadline(time.Now().Add(time.Second))
-			time.Sleep(500 * time.Millisecond)
+			time.Sleep(benchClosePause)
 			conn.Close()
 			<-readDone
 			return
@@ -174,9 +197,9 @@ func benchClient(o benchOptions, id int, st *benchStats, stop <-chan struct{}, w
 			return
 		case <-timer.C:
 		}
-		lat += (rand.Float64() - 0.5) * 0.0005
-		lon += (rand.Float64() - 0.5) * 0.0005
-		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		lat += rand.Float64()*benchDriftDegrees - benchDriftDegrees/2
+		lon += rand.Float64()*benchDriftDegrees - benchDriftDegrees/2
+		conn.SetWriteDeadline(time.Now().Add(benchWriteTimeout))
 		if _, err := conn.Write(benchEvent(uid, callsign, lat, lon, time.Now())); err != nil {
 			st.dropped.Add(1)
 			st.firstErr.CompareAndSwap(nil, err.Error())
@@ -199,7 +222,7 @@ func percentile(sorted []time.Duration, p float64) time.Duration {
 }
 
 func runBench(o benchOptions) benchResult {
-	st := &benchStats{}
+	stats := &benchStats{}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	start := time.Now()
@@ -217,9 +240,17 @@ func runBench(o benchOptions) benchResult {
 			case <-done:
 				return
 			case now := <-t.C:
-				s, r := st.sent.Load(), st.received.Load()
+				s, r := stats.sent.Load(), stats.received.Load()
 				secs := now.Sub(last).Seconds()
-				fmt.Fprintf(o.out, "  %5.0fs  %d connected  %d failed  %.0f sent/s  %.0f delivered/s\n", now.Sub(start).Seconds(), st.connected.Load()-st.dropped.Load(), st.failed.Load()+st.dropped.Load(), float64(s-lastSent)/secs, float64(r-lastRecv)/secs)
+				fmt.Fprintf(
+					o.out,
+					"  %5.0fs  %d connected  %d failed  %.0f sent/s  %.0f delivered/s\n",
+					now.Sub(start).Seconds(),
+					stats.connected.Load()-stats.dropped.Load(),
+					stats.failed.Load()+stats.dropped.Load(),
+					float64(s-lastSent)/secs,
+					float64(r-lastRecv)/secs,
+				)
 				lastSent, lastRecv, last = s, r, now
 			}
 		}
@@ -230,7 +261,7 @@ func runBench(o benchOptions) benchResult {
 	}
 	for i := 0; i < o.clients; i++ {
 		wg.Add(1)
-		go benchClient(o, i+1, st, stop, &wg)
+		go benchClient(o, i+1, stats, stop, &wg)
 		if gap > 0 {
 			time.Sleep(gap)
 		}
@@ -242,16 +273,33 @@ func runBench(o benchOptions) benchResult {
 	wg.Wait()
 	close(done)
 	elapsed := time.Since(start)
-	res := benchResult{Clients: int64(o.clients), Connected: st.connected.Load(), Failed: st.failed.Load(), Dropped: st.dropped.Load(), Sent: st.sent.Load(), Received: st.received.Load(), Elapsed: elapsed}
-	res.Expected = float64(st.expected.Load())
-	slices.Sort(st.latencies)
-	res.P50, res.P95, res.P99 = percentile(st.latencies, 0.50), percentile(st.latencies, 0.95), percentile(st.latencies, 0.99)
-	if len(st.latencies) > 0 {
-		res.Max = st.latencies[len(st.latencies)-1]
+	res := benchResult{
+		Clients:   int64(o.clients),
+		Connected: stats.connected.Load(),
+		Failed:    stats.failed.Load(),
+		Dropped:   stats.dropped.Load(),
+		Sent:      stats.sent.Load(),
+		Received:  stats.received.Load(),
+		Elapsed:   elapsed,
 	}
-	slices.Sort(st.connectDur)
-	res.ConnectP50 = percentile(st.connectDur, 0.50)
-	if v, ok := st.firstErr.Load().(string); ok {
+	res.Expected = float64(stats.expected.Load())
+	slices.Sort(stats.latencies)
+	res.P50, res.P95, res.P99 = percentile(
+		stats.latencies,
+		0.50,
+	), percentile(
+		stats.latencies,
+		0.95,
+	), percentile(
+		stats.latencies,
+		0.99,
+	)
+	if len(stats.latencies) > 0 {
+		res.Max = stats.latencies[len(stats.latencies)-1]
+	}
+	slices.Sort(stats.connectDur)
+	res.ConnectP50 = percentile(stats.connectDur, benchMedian)
+	if v, ok := stats.firstErr.Load().(string); ok {
 		res.FirstError = v
 	}
 	return res
@@ -308,7 +356,9 @@ func benchTLS(a *args) (*tls.Config, error) {
 		cfg.RootCAs = pool
 	}
 	if len(cfg.Certificates) == 0 {
-		return nil, errors.New("TLS needs a client certificate: pass --cert USER.p12 (from 'golangtakserver user package NAME') or use plain TCP")
+		return nil, errors.New(
+			"TLS needs a client certificate: pass --cert USER.p12 (from 'golangtakserver user package NAME') or use plain TCP",
+		)
 	}
 	return cfg, nil
 }
@@ -335,38 +385,46 @@ func parseBenchDuration(s string, def time.Duration) (time.Duration, error) {
 func cmdBench(a *args) error {
 	host := firstNonEmptyArg(a.val("host"), "127.0.0.1")
 	useTLS := a.on("tls") || a.has("cert")
-	port := 8087
+	port := benchDefaultTCPPort
 	if useTLS {
-		port = 8089
+		port = benchDefaultTLSPort
 	}
 	if p := a.val("port"); p != "" {
 		n, err := strconv.Atoi(p)
-		if err != nil || n <= 0 || n > 65535 {
+		if err != nil || n <= 0 || n > benchMaxPort {
 			return fmt.Errorf("--port %q is not a port number", p)
 		}
 		port = n
 	}
-	clients := 100
+	clients := benchDefaultClients
 	if v := a.val("clients"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 100000 {
+		if err != nil || n < 1 || n > benchMaxClients {
 			return fmt.Errorf("--clients must be between 1 and 100000")
 		}
 		clients = n
 	}
 	every, err := parseBenchDuration(a.val("every"), time.Second)
-	if err != nil || every < 10*time.Millisecond {
+	if err != nil || every < benchMinInterval {
 		return fmt.Errorf("--every must be at least 0.01 seconds")
 	}
-	duration, err := parseBenchDuration(a.val("duration"), 30*time.Second)
+	duration, err := parseBenchDuration(a.val("duration"), benchDefaultDuration)
 	if err != nil || duration < time.Second {
 		return fmt.Errorf("--duration must be at least 1 second")
 	}
-	ramp, err := parseBenchDuration(a.val("ramp"), min(duration/4, time.Duration(clients)*20*time.Millisecond))
+	ramp, err := parseBenchDuration(a.val("ramp"), min(duration/4, time.Duration(clients)*benchRampPerClient))
 	if err != nil || ramp < 0 || ramp >= duration {
 		return fmt.Errorf("--ramp must be shorter than --duration")
 	}
-	o := benchOptions{addr: net.JoinHostPort(host, strconv.Itoa(port)), clients: clients, every: every, duration: duration, ramp: ramp, out: os.Stdout, tick: 5 * time.Second}
+	o := benchOptions{
+		addr:     net.JoinHostPort(host, strconv.Itoa(port)),
+		clients:  clients,
+		every:    every,
+		duration: duration,
+		ramp:     ramp,
+		out:      os.Stdout,
+		tick:     5 * time.Second,
+	}
 	if useTLS {
 		if o.tls, err = benchTLS(a); err != nil {
 			return err
@@ -376,7 +434,14 @@ func cmdBench(a *args) error {
 	if useTLS {
 		proto = "TLS"
 	}
-	fmt.Printf("Load test: %d clients over %s to %s, each sending a position every %s for %s.\n", clients, proto, o.addr, every, duration)
+	fmt.Printf(
+		"Load test: %d clients over %s to %s, each sending a position every %s for %s.\n",
+		clients,
+		proto,
+		o.addr,
+		every,
+		duration,
+	)
 	res := runBench(o)
 	printBench(os.Stdout, res)
 	if res.Connected == 0 {
@@ -397,19 +462,38 @@ func printBench(w io.Writer, r benchResult) {
 	fmt.Fprintf(w, "Sent        %d positions (%.0f per second)\n", r.Sent, float64(r.Sent)/secs)
 	fmt.Fprintf(w, "Delivered   %d copies (%.0f per second)", r.Received, float64(r.Received)/secs)
 	if r.Expected > 0 {
-		fmt.Fprintf(w, ", %.1f%% of the %.0f expected if every client sees every other one online", 100*float64(r.Received)/r.Expected, r.Expected)
+		fmt.Fprintf(
+			w,
+			", %.1f%% of the %.0f expected if every client sees every other one online",
+			100*float64(r.Received)/r.Expected,
+			r.Expected,
+		)
 	}
 	fmt.Fprintln(w)
 	if r.Received > 0 {
-		fmt.Fprintf(w, "Latency     %s median, %s p95, %s p99, %s max\n", r.P50.Round(100*time.Microsecond), r.P95.Round(100*time.Microsecond), r.P99.Round(100*time.Microsecond), r.Max.Round(100*time.Microsecond))
+		fmt.Fprintf(
+			w,
+			"Latency     %s median, %s p95, %s p99, %s max\n",
+			r.P50.Round(100*time.Microsecond),
+			r.P95.Round(100*time.Microsecond),
+			r.P99.Round(100*time.Microsecond),
+			r.Max.Round(100*time.Microsecond),
+		)
 	}
 	if r.FirstError != "" {
 		fmt.Fprintf(w, "First error %s\n", r.FirstError)
-		if r.Failed > 0 && (strings.Contains(r.FirstError, "reset") || strings.Contains(r.FirstError, "refused") || strings.Contains(r.FirstError, "EOF")) {
-			fmt.Fprintln(w, "            The server may be limiting connections per address; raise it with 'golangtakserver config set limits.maxPerIP 0' while testing.")
+		if r.Failed > 0 &&
+			(strings.Contains(r.FirstError, "reset") || strings.Contains(r.FirstError, "refused") || strings.Contains(r.FirstError, "EOF")) {
+			fmt.Fprintln(
+				w,
+				"            The server may be limiting connections per address; raise it with 'golangtakserver config set limits.maxPerIP 0' while testing.",
+			)
 		}
 	}
-	if r.Expected > 0 && float64(r.Received) < 0.5*r.Expected {
-		fmt.Fprintln(w, "            Fewer copies than expected usually means the clients are in different groups, or anonymous TCP is off.")
+	if r.Expected > 0 && float64(r.Received) < benchLowDeliveryRatio*r.Expected {
+		fmt.Fprintln(
+			w,
+			"            Fewer copies than expected usually means the clients are in different groups, or anonymous TCP is off.",
+		)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,12 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
+)
+
+const (
+	peerPingInterval       = 30 * time.Second
+	peerWriteTimeout       = 30 * time.Second
+	peerStreamPingInterval = 20 * time.Second
 )
 
 type PeerStatus struct {
@@ -60,7 +67,12 @@ func newPeerManager(s *Server) *PeerManager {
 }
 
 func peerKey(p PeerConfig) string {
-	return p.Name + "\x00" + p.URL + "\x00" + p.Direction + "\x00" + strings.Join(p.Groups, ",") + "\x00" + p.Username + "\x00" + p.Password + "\x00" + p.CertFile + "\x00" + p.TrustFile + "\x00" + fmt.Sprint(p.Insecure) + "\x00" + p.Protocol
+	return p.Name + "\x00" + p.URL + "\x00" + p.Direction + "\x00" + strings.Join(
+		p.Groups,
+		",",
+	) + "\x00" + p.Username + "\x00" + p.Password + "\x00" + p.CertFile + "\x00" + p.TrustFile + "\x00" + fmt.Sprint(
+		p.Insecure,
+	) + "\x00" + p.Protocol
 }
 
 func (pm *PeerManager) Reload(cfgs []PeerConfig) {
@@ -105,7 +117,15 @@ func (pm *PeerManager) Status() []PeerStatus {
 	out := []PeerStatus{}
 	for _, l := range pm.links {
 		l.mu.Lock()
-		st := PeerStatus{Name: l.cfg.Name, URL: redactURL(l.cfg.URL), Direction: firstNonEmpty(l.cfg.Direction, "both"), State: l.state, Error: l.err, Since: l.since, Attempts: l.attempts}
+		st := PeerStatus{
+			Name:      l.cfg.Name,
+			URL:       redactURL(l.cfg.URL),
+			Direction: firstNonEmpty(l.cfg.Direction, "both"),
+			State:     l.state,
+			Error:     l.err,
+			Since:     l.since,
+			Attempts:  l.attempts,
+		}
 		if c := l.client; c != nil {
 			st.Rx, st.Tx = c.rx.Load(), c.tx.Load()
 			c.mu.Lock()
@@ -280,7 +300,17 @@ func (s *Server) peerPresence(name string) *cot.Event {
 	cfg := s.Config()
 	e := cot.New(s.UID(), "a-f-G-U-C", "h-g-i-g-o", 3*time.Minute)
 	e.Point = cot.Point{Hae: cot.Unknown, Ce: cot.Unknown, Le: cot.Unknown}
-	e.Detail.AddNew("takv", "device", "server", "platform", "GolangTAKServer", "os", "GolangTAKServer", "version", s.Version)
+	e.Detail.AddNew(
+		"takv",
+		"device",
+		"server",
+		"platform",
+		"GolangTAKServer",
+		"os",
+		"GolangTAKServer",
+		"version",
+		s.Version,
+	)
 	e.Detail.AddNew("contact", "callsign", cfg.Name, "endpoint", "*:-1:stcp")
 	e.Detail.AddNew("__group", "name", "White", "role", "HQ")
 	e.Detail.AddNew("uid", "Droid", cfg.Name)
@@ -310,15 +340,18 @@ func (pm *PeerManager) connect(ctx context.Context, l *peerLink) error {
 		return pm.s.connectFederationV2(ctx, l, u)
 	case "tcp", "tls", "ssl", "stcp":
 	default:
-		return fmt.Errorf("unsupported peer URL scheme %q (use tcp, tls, ws, wss, udp, fed for federation v1 or fed2 for federation v2)", u.Scheme)
+		return fmt.Errorf(
+			"unsupported peer URL scheme %q (use tcp, tls, ws, wss, udp, fed for federation v1 or fed2 for federation v2)",
+			u.Scheme,
+		)
 	}
 	host := u.Hostname()
 	port := u.Port()
 	if port == "" {
 		if scheme == "tcp" || scheme == "stcp" {
-			port = "8087"
+			port = strconv.Itoa(defaultTCPPort)
 		} else {
-			port = "8089"
+			port = strconv.Itoa(defaultTLSPort)
 		}
 	}
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
@@ -385,7 +418,7 @@ func (pm *PeerManager) connect(ctx context.Context, l *peerLink) error {
 	}
 	errc := make(chan error, 2)
 	go func() {
-		ping := time.NewTicker(30 * time.Second)
+		ping := time.NewTicker(peerPingInterval)
 		pres := time.NewTicker(60 * time.Second)
 		defer ping.Stop()
 		defer pres.Stop()
@@ -485,7 +518,7 @@ func (pm *PeerManager) connectWS(ctx context.Context, l *peerLink, u *url.URL) e
 	if l.cfg.Username != "" && u.User == nil {
 		u.User = url.UserPassword(l.cfg.Username, l.cfg.Password) // nosemgrep -- u is parsed for this connection
 	}
-	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	dctx, cancel := context.WithTimeout(ctx, remoteCallTimeout)
 	conn, _, err := websocket.Dial(dctx, u.String(), opts)
 	cancel()
 	if err != nil {
@@ -511,7 +544,7 @@ func (pm *PeerManager) connectWS(ctx context.Context, l *peerLink, u *url.URL) e
 	write := func(b []byte) error {
 		wmu.Lock()
 		defer wmu.Unlock()
-		conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		conn.SetWriteDeadline(time.Now().Add(peerWriteTimeout))
 		return conn.WriteBinary(b)
 	}
 	presence := !l.cfg.NoPresence
@@ -522,7 +555,7 @@ func (pm *PeerManager) connectWS(ctx context.Context, l *peerLink, u *url.URL) e
 	}
 	errc := make(chan error, 2)
 	go func() {
-		ping := time.NewTicker(20 * time.Second)
+		ping := time.NewTicker(peerStreamPingInterval)
 		pres := time.NewTicker(60 * time.Second)
 		defer ping.Stop()
 		defer pres.Stop()
@@ -622,7 +655,7 @@ func (pm *PeerManager) connectUDP(ctx context.Context, l *peerLink, u *url.URL) 
 			} else {
 				b = pm.s.outbound(m)
 			}
-			if len(b) <= 65000 {
+			if len(b) <= maxUDPPayload {
 				conn.Write(b)
 				c.Sent()
 			}

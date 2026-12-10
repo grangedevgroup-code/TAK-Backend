@@ -63,7 +63,11 @@ func TestFederationHubPolicy(t *testing.T) {
 	if !a["hub-bravo-pos"] {
 		t.Fatalf("alpha got %v", a)
 	}
-	local.expectNone(func(e *cot.Event) bool { return e.UID == "hub-alpha-pos" || e.UID == "hub-bravo-pos" }, "federated traffic in broker-only mode", 300*time.Millisecond)
+	local.expectNone(
+		func(e *cot.Event) bool { return e.UID == "hub-alpha-pos" || e.UID == "hub-bravo-pos" },
+		"federated traffic in broker-only mode",
+		300*time.Millisecond,
+	)
 
 	local.send(saXML("hub-local-2", "LOCAL", 2, 2))
 	for _, l := range []*Client{alpha, bravo, charlie} {
@@ -72,7 +76,8 @@ func TestFederationHubPolicy(t *testing.T) {
 		}
 	}
 
-	if !linkNameMatches("alpha*", "alpha-2 (CA)") || linkNameMatches("bravo", "charlie") || !linkNameMatches("ALPHA", "alpha (Partner CA)") {
+	if !linkNameMatches("alpha*", "alpha-2 (CA)") || linkNameMatches("bravo", "charlie") ||
+		!linkNameMatches("ALPHA", "alpha (Partner CA)") {
 		t.Fatal("name matching")
 	}
 }

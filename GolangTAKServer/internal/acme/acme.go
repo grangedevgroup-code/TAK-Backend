@@ -129,7 +129,9 @@ func (c *Client) post(ctx context.Context, url string, payload any, out any) (*h
 		if err != nil {
 			return nil, nil, err
 		}
-		jws, _ := json.Marshal(map[string]string{"protected": b64(pb), "payload": body, "signature": b64(append(pad32(r), pad32(s)...))})
+		jws, _ := json.Marshal(
+			map[string]string{"protected": b64(pb), "payload": body, "signature": b64(append(pad32(r), pad32(s)...))},
+		)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jws))
 		req.Header.Set("Content-Type", "application/jose+json")
 		resp, err := c.client().Do(req)
@@ -204,6 +206,22 @@ type authorization struct {
 	} `json:"challenges"`
 }
 
+// authorizationDone reports whether the server has finished checking a domain, and why it refused one.
+func authorizationDone(a *authorization) (bool, error) {
+	switch a.Status {
+	case "valid":
+		return true, nil
+	case "invalid":
+		for _, ch := range a.Challenges {
+			if ch.Error != nil {
+				return false, fmt.Errorf("acme: %s failed validation: %s", a.Identifier.Value, ch.Error.Detail)
+			}
+		}
+		return false, fmt.Errorf("acme: %s failed validation", a.Identifier.Value)
+	}
+	return false, nil
+}
+
 type Solver func(token, keyAuth string) (cleanup func())
 
 func (c *Client) poll(ctx context.Context, url string, out any, done func() (bool, error)) error {
@@ -263,20 +281,7 @@ func (c *Client) Obtain(ctx context.Context, domains []string, certKey crypto.Si
 		cleanup := solve(token, token+"."+c.Thumbprint())
 		_, _, err := c.post(ctx, curl, map[string]any{}, nil)
 		if err == nil {
-			err = c.poll(ctx, az, &a, func() (bool, error) {
-				switch a.Status {
-				case "valid":
-					return true, nil
-				case "invalid":
-					for _, ch := range a.Challenges {
-						if ch.Error != nil {
-							return false, fmt.Errorf("acme: %s failed validation: %s", a.Identifier.Value, ch.Error.Detail)
-						}
-					}
-					return false, fmt.Errorf("acme: %s failed validation", a.Identifier.Value)
-				}
-				return false, nil
-			})
+			err = c.poll(ctx, az, &a, func() (bool, error) { return authorizationDone(&a) })
 		}
 		if cleanup != nil {
 			cleanup()
@@ -285,7 +290,11 @@ func (c *Client) Obtain(ctx context.Context, domains []string, certKey crypto.Si
 			return nil, err
 		}
 	}
-	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: domains[0]}, DNSNames: domains}, certKey)
+	csr, err := x509.CreateCertificateRequest(
+		rand.Reader,
+		&x509.CertificateRequest{Subject: pkix.Name{CommonName: domains[0]}, DNSNames: domains},
+		certKey,
+	)
 	if err != nil {
 		return nil, err
 	}

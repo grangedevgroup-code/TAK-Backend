@@ -28,14 +28,21 @@ const (
 )
 
 const (
-	recvWindow       = 4 << 20
-	connRecvWindow   = 16 << 20
-	maxSendBuffer    = 8 << 20
-	initialCwnd      = 10 * maxDatagram
-	minCwnd          = 2 * maxDatagram
-	handshakeTimeout = 10 * time.Second
-	maxStreamGaps    = 1024
-	maxCryptoGaps    = 64
+	recvWindowBytes     = 4 << 20
+	connRecvWindowBytes = 16 << 20
+	maxSendBufferBytes  = 8 << 20
+	initialCwnd         = 10 * maxDatagram
+	minCwnd             = 2 * maxDatagram
+	handshakeTimeout    = 10 * time.Second
+	maxStreamGaps       = 1024
+	maxCryptoGaps       = 64
+
+	// Round trip estimates used before the first sample, and the peer's assumed ack delay.
+	initialRTT     = 333 * time.Millisecond
+	initialRTTVar  = initialRTT / 2
+	maxAckDelay    = 25 * time.Millisecond
+	minFrameRoom   = 48
+	inboxDatagrams = 256
 )
 
 type rangeSet []ackRange
@@ -100,7 +107,12 @@ type space struct {
 }
 
 func newSpace() *space {
-	return &space{largestRecv: -1, largestAcked: -1, sent: map[uint64]*sentPacket{}, crypto: cryptoStream{inParts: map[uint64][]byte{}}}
+	return &space{
+		largestRecv:  -1,
+		largestAcked: -1,
+		sent:         map[uint64]*sentPacket{},
+		crypto:       cryptoStream{inParts: map[uint64][]byte{}},
+	}
 }
 
 type datagram struct {
@@ -173,8 +185,21 @@ func randomCID() []byte {
 
 func newConn(client bool, pc net.PacketConn, addr net.Addr, idle time.Duration) *Conn {
 	now := time.Now()
-	c := &Conn{client: client, pc: pc, addr: addr, in: make(chan datagram, 256), wake: make(chan struct{}, 1), done: make(chan struct{}),
-		idle: idle, established: make(chan struct{}), cwnd: initialCwnd, ssthresh: 1 << 30, rxMaxData: connRecvWindow, created: now, lastRecv: now}
+	c := &Conn{
+		client:      client,
+		pc:          pc,
+		addr:        addr,
+		in:          make(chan datagram, inboxDatagrams),
+		wake:        make(chan struct{}, 1),
+		done:        make(chan struct{}),
+		idle:        idle,
+		established: make(chan struct{}),
+		cwnd:        initialCwnd,
+		ssthresh:    1 << 30,
+		rxMaxData:   connRecvWindowBytes,
+		created:     now,
+		lastRecv:    now,
+	}
 	for i := range c.spaces {
 		c.spaces[i] = newSpace()
 	}
@@ -204,8 +229,17 @@ func spaceLevel(sp int) tls.QUICEncryptionLevel {
 }
 
 func (c *Conn) ourTransportParams() transportParams {
-	p := transportParams{maxIdleTimeoutMs: uint64(c.idle / time.Millisecond), initialMaxData: connRecvWindow, maxStreamDataBL: recvWindow,
-		maxStreamDataBR: recvWindow, maxStreamsBidi: 1, activeCIDLimit: 2, disableMigration: true, maxUDPPayload: 1452, initialSCID: c.ourCID}
+	p := transportParams{
+		maxIdleTimeoutMs: uint64(c.idle / time.Millisecond),
+		initialMaxData:   connRecvWindowBytes,
+		maxStreamDataBL:  recvWindowBytes,
+		maxStreamDataBR:  recvWindowBytes,
+		maxStreamsBidi:   1,
+		activeCIDLimit:   2,
+		disableMigration: true,
+		maxUDPPayload:    1452,
+		initialSCID:      c.ourCID,
+	}
 	if !c.client {
 		p.origDCID = c.origDCID
 	}
@@ -616,9 +650,9 @@ func (c *Conn) requeue(sp int, p *sentPacket) {
 func (c *Conn) pto() time.Duration {
 	srtt, rttvar := c.srtt, c.rttvar
 	if !c.hasRTT {
-		srtt, rttvar = 333*time.Millisecond, 166*time.Millisecond
+		srtt, rttvar = initialRTT, initialRTTVar
 	}
-	d := srtt + max(4*rttvar, time.Millisecond) + 25*time.Millisecond
+	d := srtt + max(4*rttvar, time.Millisecond) + maxAckDelay
 	return d << min(c.ptoCount, 6)
 }
 
@@ -710,7 +744,7 @@ func (c *Conn) flush() {
 				continue
 			}
 			room := maxDatagram - size - c.overhead(sp)
-			if room < 48 {
+			if room < minFrameRoom {
 				break
 			}
 			payload, p := c.buildPayload(sp, room)
@@ -741,9 +775,21 @@ func (c *Conn) flush() {
 			case spApp:
 				pkt = seal(s.tx, shortHeader(c.peerCID, pn, c.keyPhase), pn, pt.payload, true)
 			case spHandshake:
-				pkt = seal(s.tx, longHeader(ptHandshake, c.peerCID, c.ourCID, nil, pn, len(pt.payload)), pn, pt.payload, false)
+				pkt = seal(
+					s.tx,
+					longHeader(ptHandshake, c.peerCID, c.ourCID, nil, pn, len(pt.payload)),
+					pn,
+					pt.payload,
+					false,
+				)
 			default:
-				pkt = seal(s.tx, longHeader(ptInitial, c.peerCID, c.ourCID, nil, pn, len(pt.payload)), pn, pt.payload, false)
+				pkt = seal(
+					s.tx,
+					longHeader(ptInitial, c.peerCID, c.ourCID, nil, pn, len(pt.payload)),
+					pn,
+					pt.payload,
+					false,
+				)
 			}
 			pt.p.pn, pt.p.time, pt.p.size = pn, now, len(pkt)
 			if pt.p.ackEliciting {
@@ -811,7 +857,7 @@ func (c *Conn) buildPayload(sp int, room int) ([]byte, *sentPacket) {
 			elicit()
 		}
 		if c.maxDataUpdate {
-			c.rxMaxData = c.rxConsumed + connRecvWindow
+			c.rxMaxData = c.rxConsumed + connRecvWindowBytes
 			b = appendVarint(b, frMaxData)
 			b = appendVarint(b, c.rxMaxData)
 			c.maxDataUpdate = false
@@ -841,7 +887,7 @@ func (c *Conn) buildStream(st *Stream, bp *[]byte, room int, p *sentPacket) bool
 	defer func() { *bp = b }()
 	wrote := false
 	if st.maxUpdate {
-		st.rxMax = st.consumed + recvWindow
+		st.rxMax = st.consumed + recvWindowBytes
 		b = appendVarint(b, frMaxStreamData)
 		b = appendVarint(b, st.id)
 		b = appendVarint(b, st.rxMax)
@@ -856,7 +902,7 @@ func (c *Conn) buildStream(st *Stream, bp *[]byte, room int, p *sentPacket) bool
 			continue
 		}
 		lo := max(r.lo, st.sbase)
-		n := min(int(r.hi-lo), room-len(b)-streamFrameOverhead(st.id, lo, 1400))
+		n := min(int(r.hi-lo), room-len(b)-streamFrameOverhead(st.id, lo, maxDatagram))
 		if n <= 0 {
 			break
 		}
@@ -875,7 +921,7 @@ func (c *Conn) buildStream(st *Stream, bp *[]byte, room int, p *sentPacket) bool
 	for room-len(b) > 32 {
 		unsent := st.sbase + uint64(len(st.sbuf)) - st.snext
 		limit := min(st.peerMax-min(st.peerMax, st.snext), c.txMaxData-min(c.txMaxData, c.txSentData))
-		n := min(int(min(unsent, limit)), room-len(b)-streamFrameOverhead(st.id, st.snext, 1400))
+		n := min(int(min(unsent, limit)), room-len(b)-streamFrameOverhead(st.id, st.snext, maxDatagram))
 		if n < 0 {
 			break
 		}
@@ -1040,7 +1086,14 @@ type Stream struct {
 }
 
 func newStream(c *Conn, id uint64) *Stream {
-	return &Stream{c: c, id: id, rparts: map[uint64][]byte{}, rxMax: recvWindow, rnotify: make(chan struct{}, 1), wnotify: make(chan struct{}, 1)}
+	return &Stream{
+		c:       c,
+		id:      id,
+		rparts:  map[uint64][]byte{},
+		rxMax:   recvWindowBytes,
+		rnotify: make(chan struct{}, 1),
+		wnotify: make(chan struct{}, 1),
+	}
 }
 
 func notify(ch chan struct{}) {
@@ -1152,14 +1205,14 @@ func (st *Stream) Read(p []byte) (int, error) {
 			n := copy(p, st.rbuf)
 			st.rbuf = st.rbuf[n:]
 			st.consumed += uint64(n)
-			update := st.rxMax-st.consumed < recvWindow/2
+			update := st.rxMax-st.consumed < recvWindowBytes/2
 			if update {
 				st.maxUpdate = true
 			}
 			st.mu.Unlock()
 			st.c.mu.Lock()
 			st.c.rxConsumed += uint64(n)
-			if st.c.rxMaxData-st.c.rxConsumed < connRecvWindow/2 {
+			if st.c.rxMaxData-st.c.rxConsumed < connRecvWindowBytes/2 {
 				st.c.maxDataUpdate, update = true, true
 			}
 			st.c.mu.Unlock()
@@ -1207,7 +1260,7 @@ func (st *Stream) Write(p []byte) (int, error) {
 			}
 			return total, err
 		}
-		if room := maxSendBuffer - len(st.sbuf); room > 0 {
+		if room := maxSendBufferBytes - len(st.sbuf); room > 0 {
 			n := min(room, len(p))
 			st.sbuf = append(st.sbuf, p[:n]...)
 			p = p[n:]

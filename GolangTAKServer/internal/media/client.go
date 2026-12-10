@@ -18,6 +18,12 @@ import (
 	"time"
 )
 
+const (
+	requestTimeout    = 15 * time.Second
+	keepAliveInterval = 25 * time.Second
+	pullPacketTimeout = 30 * time.Second
+)
+
 type Client struct {
 	u       *url.URL
 	nc      net.Conn
@@ -143,7 +149,12 @@ func (c *Client) setAuth(challenges string) error {
 				nc++
 				ncs := fmt.Sprintf("%08x", nc)
 				cnonce := newID(8)
-				h += fmt.Sprintf(`, response="%s", qop=auth, nc=%s, cnonce="%s"`, md5hex(ha1+":"+nonce+":"+ncs+":"+cnonce+":auth:"+ha2), ncs, cnonce)
+				h += fmt.Sprintf(
+					`, response="%s", qop=auth, nc=%s, cnonce="%s"`,
+					md5hex(ha1+":"+nonce+":"+ncs+":"+cnonce+":auth:"+ha2),
+					ncs,
+					cnonce,
+				)
 			} else {
 				h += fmt.Sprintf(`, response="%s"`, md5hex(ha1+":"+nonce+":"+ha2))
 			}
@@ -181,7 +192,7 @@ func (c *Client) Do(method, uri string, h map[string]string, body []byte) (*Resp
 		}
 		b.WriteString("\r\n")
 		c.wmu.Lock()
-		c.nc.SetDeadline(time.Now().Add(15 * time.Second))
+		c.nc.SetDeadline(time.Now().Add(requestTimeout))
 		_, err := io.WriteString(c.nc, b.String())
 		if err == nil && len(body) > 0 {
 			_, err = c.nc.Write(body)
@@ -369,6 +380,6 @@ func Pull(ctx context.Context, raw string, tlsCfg *tls.Config, reg *Registry, pa
 	defer reg.Unpublish(st)
 	kctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go c.KeepAlive(kctx, 25*time.Second)
-	return c.ReadPackets(30*time.Second, st.Write)
+	go c.KeepAlive(kctx, keepAliveInterval)
+	return c.ReadPackets(pullPacketTimeout, st.Write)
 }

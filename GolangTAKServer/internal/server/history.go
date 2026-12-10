@@ -15,6 +15,11 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 )
 
+const (
+	historyQueue   = 8192
+	maxTrackedUIDs = 20000
+)
+
 type TrackPoint struct {
 	Time   time.Time `json:"t"`
 	Lat    float64   `json:"lat"`
@@ -73,7 +78,12 @@ func OpenHistory(dir string) (*History, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return &History{dir: dir, ch: make(chan *Message, 8192), tracks: map[string]*track{}, done: make(chan struct{})}, nil
+	return &History{
+		dir:    dir,
+		ch:     make(chan *Message, historyQueue),
+		tracks: map[string]*track{},
+		done:   make(chan struct{}),
+	}, nil
 }
 
 func (h *History) Record(m *Message) {
@@ -137,7 +147,9 @@ func (h *History) write(m *Message) {
 		}
 		h.f, h.w, h.day = f, bufio.NewWriterSize(f, 128<<10), day
 	}
-	line, err := json.Marshal(historyLine{T: cot.FormatTime(m.Received), U: e.UID, Y: e.Type, G: groups, A: m.Everyone, X: string(m.XML())})
+	line, err := json.Marshal(
+		historyLine{T: cot.FormatTime(m.Received), U: e.UID, Y: e.Type, G: groups, A: m.Everyone, X: string(m.XML())},
+	)
 	if err != nil {
 		return
 	}
@@ -147,7 +159,7 @@ func (h *History) write(m *Message) {
 }
 
 func (h *History) addPoint(e *cot.Event, groups []string, all bool) {
-	sp, co := 0.0, 0.0
+	var sp, co float64
 	if tr := e.D("track"); tr != nil {
 		sp = cot.Finite(parseF(tr.Attr("speed")), 0)
 		co = cot.Finite(parseF(tr.Attr("course")), 0)
@@ -156,7 +168,7 @@ func (h *History) addPoint(e *cot.Event, groups []string, all bool) {
 	h.tmu.Lock()
 	t := h.tracks[e.UID]
 	if t == nil {
-		if len(h.tracks) > 20000 {
+		if len(h.tracks) > maxTrackedUIDs {
 			h.tmu.Unlock()
 			return
 		}
@@ -367,7 +379,9 @@ func kmlEscape(s string) string { return xmlEscapeASCII(s) }
 
 func (s *Server) tracksKML(uids []string, start, end time.Time, can historyFilter) string {
 	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"><Document><name>`)
+	b.WriteString(
+		`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"><Document><name>`,
+	)
 	b.WriteString(kmlEscape(s.Config().Name + " tracks"))
 	b.WriteString(`</name>`)
 	for _, uid := range uids {
@@ -399,7 +413,15 @@ func (s *Server) tracksKML(uids []string, start, end time.Time, can historyFilte
 			if hae >= cot.Unknown {
 				hae = 0
 			}
-			b.WriteString(`<gx:coord>` + cot.FormatFloat(p.Lon) + ` ` + cot.FormatFloat(p.Lat) + ` ` + cot.FormatFloat(hae) + `</gx:coord>`)
+			b.WriteString(
+				`<gx:coord>` + cot.FormatFloat(
+					p.Lon,
+				) + ` ` + cot.FormatFloat(
+					p.Lat,
+				) + ` ` + cot.FormatFloat(
+					hae,
+				) + `</gx:coord>`,
+			)
 		}
 		b.WriteString(`</gx:Track></Placemark>`)
 	}

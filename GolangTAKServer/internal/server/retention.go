@@ -29,6 +29,9 @@ type cronSpec struct {
 	min, hour, dom, mon, dow cronField
 }
 
+// The allowed values of the minute, hour, day of month, month and weekday fields, in that order.
+var cronRanges = [...]struct{ lo, hi int }{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 6}}
+
 var cronNames = map[string]int{
 	"SUN": 0, "MON": 1, "TUE": 2, "WED": 3, "THU": 4, "FRI": 5, "SAT": 6,
 	"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6, "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
@@ -98,24 +101,15 @@ func parseCron(expr string) (*cronSpec, error) {
 	if len(f) != 5 {
 		return nil, errors.New("a schedule has 5 fields (minute hour day month weekday) or 6 with seconds first")
 	}
-	var c cronSpec
-	var err error
-	if c.min, err = parseCronField(f[0], 0, 59); err != nil {
-		return nil, err
+	var parsed [len(cronRanges)]cronField
+	for i, r := range cronRanges {
+		field, err := parseCronField(f[i], r.lo, r.hi)
+		if err != nil {
+			return nil, err
+		}
+		parsed[i] = field
 	}
-	if c.hour, err = parseCronField(f[1], 0, 23); err != nil {
-		return nil, err
-	}
-	if c.dom, err = parseCronField(f[2], 1, 31); err != nil {
-		return nil, err
-	}
-	if c.mon, err = parseCronField(f[3], 1, 12); err != nil {
-		return nil, err
-	}
-	if c.dow, err = parseCronField(f[4], 0, 6); err != nil {
-		return nil, err
-	}
-	return &c, nil
+	return &cronSpec{min: parsed[0], hour: parsed[1], dom: parsed[2], mon: parsed[3], dow: parsed[4]}, nil
 }
 
 func (f cronField) has(v int) bool { return f.any || f.vals[v] }
@@ -206,11 +200,21 @@ func (s *Server) archiveMission(m Mission) error {
 	}
 	s.archive.mu.Lock()
 	defer s.archive.mu.Unlock()
-	a := ArchivedMission{ID: nextID(s.archive.db), Name: m.Name, GUID: m.GUID, Created: m.Created, ArchivedAt: time.Now().UTC(), Mission: raw, CoT: cots}
+	a := ArchivedMission{
+		ID:         nextID(s.archive.db),
+		Name:       m.Name,
+		GUID:       m.GUID,
+		Created:    m.Created,
+		ArchivedAt: time.Now().UTC(),
+		Mission:    raw,
+		CoT:        cots,
+	}
 	if err := s.archive.db.Put(strconv.FormatInt(a.ID, 10), a); err != nil {
 		return err
 	}
-	s.missions.db.Delete(s.missions.key(m.Name))
+	if err := s.missions.db.Delete(s.missions.key(m.Name)); err != nil {
+		return fmt.Errorf("the mission was archived but could not be removed from the live list: %w", err)
+	}
 	s.missions.DeleteAllCoT(m.Name)
 	s.log.Info("mission archived", "name", m.Name, "id", a.ID)
 	return nil
@@ -237,7 +241,9 @@ func (s *Server) restoreMission(id int64) (Mission, error) {
 	for uid, xml := range a.CoT {
 		s.missions.SetCoT(m.Name, uid, []byte(xml))
 	}
-	s.archive.db.Delete(strconv.FormatInt(id, 10))
+	if err := s.archive.db.Delete(strconv.FormatInt(id, 10)); err != nil {
+		return m, fmt.Errorf("the mission was restored but its archive copy could not be removed: %w", err)
+	}
 	s.log.Info("mission restored from archive", "name", m.Name, "id", id)
 	return m, nil
 }
@@ -401,8 +407,13 @@ func daysFromHours(v any) (int, bool) {
 
 func (s *Server) retentionPolicyJSON() map[string]any {
 	r := s.Config().Retention
-	return map[string]any{"cot": hoursPtr(r.HistoryDays), "files": hoursPtr(r.FileDays), "missionpackages": hoursPtr(r.PackageDays),
-		"missions": hoursPtr(r.MissionDays), "geochat": hoursPtr(r.GeoChatDays)}
+	return map[string]any{
+		"cot":             hoursPtr(r.HistoryDays),
+		"files":           hoursPtr(r.FileDays),
+		"missionpackages": hoursPtr(r.PackageDays),
+		"missions":        hoursPtr(r.MissionDays),
+		"geochat":         hoursPtr(r.GeoChatDays),
+	}
 }
 
 func (s *Server) retentionPolicy(w http.ResponseWriter, r *http.Request) {
@@ -486,7 +497,10 @@ func (s *Server) retentionResourceExpiry(w http.ResponseWriter, r *http.Request)
 	n := 0
 	for _, res := range s.res.All() {
 		if res.Hash == key || res.UID == key || res.Name == key {
-			s.res.Update(res.UID, func(x *Resource) { x.Expiration = t })
+			_, err := s.res.Update(res.UID, func(x *Resource) { x.Expiration = t })
+			if s.saveFailed(w, "file expiration", err) {
+				return
+			}
 			n++
 		}
 	}
@@ -502,7 +516,17 @@ func (s *Server) retentionArchiveList(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(list, func(a, b ArchivedMission) int { return b.ArchivedAt.Compare(a.ArchivedAt) })
 	out := []map[string]any{}
 	for _, a := range list {
-		out = append(out, map[string]any{"id": a.ID, "name": a.Name, "guid": a.GUID, "createTime": isoTime(a.Created), "archiveTime": isoTime(a.ArchivedAt), "items": len(a.CoT)})
+		out = append(
+			out,
+			map[string]any{
+				"id":          a.ID,
+				"name":        a.Name,
+				"guid":        a.GUID,
+				"createTime":  isoTime(a.Created),
+				"archiveTime": isoTime(a.ArchivedAt),
+				"items":       len(a.CoT),
+			},
+		)
 	}
 	b, _ := json.Marshal(out)
 	writeJSON(w, http.StatusOK, s.envelope("MissionArchive", string(b)))
@@ -530,8 +554,13 @@ func (s *Server) retentionRestore(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) missionArchiveConfigJSON() map[string]any {
 	a := s.Config().Retention.Archive
-	return map[string]any{"cronExpression": firstNonEmpty(a.Schedule, "-"), "archiveMissionByNoContentActivity": a.ByNoContentActivity,
-		"archiveMissionByNoSubscriptionActivity": a.ByNoSubscriptionActivity, "timeToArchiveAfterNoActivityDays": a.AfterNoActivityDays, "removeFromArchiveAfterDays": a.RemoveAfterDays}
+	return map[string]any{
+		"cronExpression":                         firstNonEmpty(a.Schedule, "-"),
+		"archiveMissionByNoContentActivity":      a.ByNoContentActivity,
+		"archiveMissionByNoSubscriptionActivity": a.ByNoSubscriptionActivity,
+		"timeToArchiveAfterNoActivityDays":       a.AfterNoActivityDays,
+		"removeFromArchiveAfterDays":             a.RemoveAfterDays,
+	}
 }
 
 func (s *Server) retentionArchiveConfig(w http.ResponseWriter, r *http.Request) {

@@ -67,7 +67,8 @@ func nftBlockingChains(rs nftRuleset) []nftChain {
 		if c == nil || c.Hook != "input" {
 			continue
 		}
-		if c.Table == "firewalld" || (c.Name == "INPUT" && c.Table == "filter" && (c.Family == "ip" || c.Family == "ip6")) {
+		if c.Table == "firewalld" ||
+			(c.Name == "INPUT" && c.Table == "filter" && (c.Family == "ip" || c.Family == "ip6")) {
 			continue
 		}
 		if c.Family != "inet" && c.Family != "ip" && c.Family != "ip6" {
@@ -106,8 +107,15 @@ func nftOpen(rules []Rule) (bool, error) {
 	nftDeleteTagged(rs, comment)
 	for _, c := range chains {
 		for _, r := range rules {
-			if out, err := run("nft", "insert", "rule", c.Family, c.Table, c.Name, r.Proto, "dport", r.Ports("-"), "accept", "comment", strconv.Quote(comment)); err != nil {
-				return true, fmt.Errorf("nftables could not open %s in %s: %s", r, chainKey(c.Family, c.Table, c.Name), out)
+			args := []string{"insert", "rule", c.Family, c.Table, c.Name, r.Proto,
+				"dport", r.Ports("-"), "accept", "comment", strconv.Quote(comment)}
+			if out, err := run("nft", args...); err != nil {
+				return true, fmt.Errorf(
+					"nftables could not open %s in %s: %s",
+					r,
+					chainKey(c.Family, c.Table, c.Name),
+					out,
+				)
 			}
 		}
 	}

@@ -561,6 +561,8 @@ go test ./...
 sh scripts/build.sh 1.0.0
 ```
 
+`ARCHITECTURE.md` maps the source tree and shows where to make common changes. The dashboard scripts are formatted with prettier using `.prettierrc.json` at the repository root.
+
 `scripts/build.sh` (or `scripts/build.ps1` on Windows) cross-compiles release binaries for every supported system into `dist/` with a `SHA256SUMS` file. `go.mod` pins the go1.27.2 toolchain, which the `go` command downloads when the installed one is older.
 
 ## Security checks

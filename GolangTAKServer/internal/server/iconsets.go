@@ -23,6 +23,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
 
+const maxCachedIcons = 512
+
 type IconRecord struct {
 	Group string `json:"group"`
 	Name  string `json:"name"`
@@ -71,9 +73,9 @@ func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
 	}
 	var set Iconset
 	var meta *xmltree.Node
-	for _, f := range zr.File {
-		if strings.EqualFold(path.Base(f.Name), "iconset.xml") {
-			rc, err := f.Open()
+	for _, file := range zr.File {
+		if strings.EqualFold(path.Base(file.Name), "iconset.xml") {
+			rc, err := file.Open()
 			if err != nil {
 				return set, err
 			}
@@ -87,10 +89,23 @@ func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
 	if meta == nil || meta.Attr("uid") == "" {
 		return set, errors.New("the zip has no iconset.xml with a uid")
 	}
-	set = Iconset{UID: meta.Attr("uid"), Name: firstNonEmpty(meta.Attr("name"), meta.Attr("uid")), Version: meta.Attr("version"),
-		DefaultFriendly: meta.Attr("default_friendly"), DefaultHostile: meta.Attr("default_hostile"), DefaultNeutral: meta.Attr("default_neutral"),
-		DefaultUnknown: meta.Attr("default_unknown"), SelectedGroup: meta.Attr("selected_group"), SkipResize: strings.EqualFold(meta.Attr("skipResize"), "true"),
-		Uploaded: time.Now().UTC(), Icons: []IconRecord{}}
+	set = Iconset{
+		UID:     meta.Attr("uid"),
+		Name:    firstNonEmpty(meta.Attr("name"), meta.Attr("uid")),
+		Version: meta.Attr("version"),
+		DefaultFriendly: meta.Attr(
+			"default_friendly",
+		),
+		DefaultHostile: meta.Attr("default_hostile"),
+		DefaultNeutral: meta.Attr("default_neutral"),
+		DefaultUnknown: meta.Attr(
+			"default_unknown",
+		),
+		SelectedGroup: meta.Attr("selected_group"),
+		SkipResize:    strings.EqualFold(meta.Attr("skipResize"), "true"),
+		Uploaded:      time.Now().UTC(),
+		Icons:         []IconRecord{},
+	}
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || f.UncompressedSize64 > 4<<20 {
 			continue
@@ -117,7 +132,15 @@ func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
 		if dir == "." {
 			group = ""
 		}
-		set.Icons = append(set.Icons, IconRecord{Group: group, Name: path.Base(f.Name), Hash: hash, Mime: firstNonEmpty(mime.TypeByExtension(ext), "image/png")})
+		set.Icons = append(
+			set.Icons,
+			IconRecord{
+				Group: group,
+				Name:  path.Base(f.Name),
+				Hash:  hash,
+				Mime:  firstNonEmpty(mime.TypeByExtension(ext), "image/png"),
+			},
+		)
 	}
 	sort.Slice(set.Icons, func(i, j int) bool {
 		return set.Icons[i].Group+"/"+set.Icons[i].Name < set.Icons[j].Group+"/"+set.Icons[j].Name
@@ -172,7 +195,18 @@ func (s *Server) iconsetURLs(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []string{}
 	for _, ic := range set.Icons {
-		out = append(out, s.iconURLBase(r)+url.PathEscape(set.UID)+"/"+url.PathEscape(firstNonEmpty(ic.Group, "_"))+"/"+url.PathEscape(ic.Name))
+		out = append(
+			out,
+			s.iconURLBase(
+				r,
+			)+url.PathEscape(
+				set.UID,
+			)+"/"+url.PathEscape(
+				firstNonEmpty(ic.Group, "_"),
+			)+"/"+url.PathEscape(
+				ic.Name,
+			),
+		)
 	}
 	writeJSON(w, http.StatusOK, s.envelope("java.lang.String", out))
 }
@@ -238,7 +272,19 @@ func (s *Server) iconURL(w http.ResponseWriter, r *http.Request) {
 	if p := q.Get("iconsetpath"); p != "" {
 		if uid, group, name, ok := splitIconsetPath(p); ok {
 			if _, found := s.findIcon(uid, group, name); found {
-				writeText(w, http.StatusOK, s.iconURLBase(r)+url.PathEscape(uid)+"/"+url.PathEscape(firstNonEmpty(group, "_"))+"/"+url.PathEscape(name))
+				writeText(
+					w,
+					http.StatusOK,
+					s.iconURLBase(
+						r,
+					)+url.PathEscape(
+						uid,
+					)+"/"+url.PathEscape(
+						firstNonEmpty(group, "_"),
+					)+"/"+url.PathEscape(
+						name,
+					),
+				)
 				return
 			}
 		}
@@ -273,7 +319,7 @@ func (s *Server) iconImage(w http.ResponseWriter, r *http.Request) {
 		png.Encode(&buf, renderTypeIcon(q.Get("cotType"), q.Get("groupName"), q.Get("color"), boolParam(r, "medevac")))
 		data = buf.Bytes()
 		s.icons.mu.Lock()
-		if len(s.icons.cache) > 512 {
+		if len(s.icons.cache) > maxCachedIcons {
 			s.icons.cache = map[string][]byte{}
 		}
 		s.icons.cache[key] = data
@@ -285,86 +331,112 @@ func (s *Server) iconImage(w http.ResponseWriter, r *http.Request) {
 }
 
 var teamColors = map[string]color.RGBA{
-	"white": {255, 255, 255, 255}, "yellow": {255, 255, 0, 255}, "orange": {255, 119, 0, 255}, "magenta": {255, 0, 255, 255},
-	"red": {255, 0, 0, 255}, "maroon": {127, 0, 0, 255}, "purple": {127, 0, 127, 255}, "dark blue": {0, 0, 127, 255},
-	"blue": {0, 0, 255, 255}, "cyan": {0, 255, 255, 255}, "teal": {0, 127, 127, 255}, "green": {0, 255, 0, 255},
-	"dark green": {0, 127, 0, 255}, "brown": {165, 42, 42, 255},
+	"white":      {255, 255, 255, 255},
+	"yellow":     {255, 255, 0, 255},
+	"orange":     {255, 119, 0, 255},
+	"magenta":    {255, 0, 255, 255},
+	"red":        {255, 0, 0, 255},
+	"maroon":     {127, 0, 0, 255},
+	"purple":     {127, 0, 127, 255},
+	"dark blue":  {0, 0, 127, 255},
+	"blue":       {0, 0, 255, 255},
+	"cyan":       {0, 255, 255, 255},
+	"teal":       {0, 127, 127, 255},
+	"green":      {0, 255, 0, 255},
+	"dark green": {0, 127, 0, 255},
+	"brown":      {165, 42, 42, 255},
 }
 
+// Generated type icons are square images with a filled shape and a dark outline around a center point.
+const (
+	typeIconSizePx   = 32
+	iconOutlinePx    = 1.5
+	diamondOutlinePx = 2
+	circleRadiusPx   = 14
+	diamondRadiusPx  = 15
+)
+
+// Half widths and half heights in pixels of the box shapes.
+var iconBoxes = map[string][2]float64{
+	"rect":   {14, 10},
+	"square": {12, 12},
+}
+
+// Fill colors for friendly, hostile, neutral and unknown units, the same as the map's military symbols.
+var (
+	friendFill  = color.RGBA{128, 224, 255, 255}
+	hostileFill = color.RGBA{255, 128, 128, 255}
+	neutralFill = color.RGBA{170, 255, 170, 255}
+	unknownFill = color.RGBA{255, 255, 128, 255}
+	outlineInk  = color.RGBA{0, 0, 0, 255}
+	medevacRed  = color.RGBA{220, 0, 0, 255}
+)
+
+// The medevac cross spans these pixel rows and columns, with bars between barFrom and barTo.
+const (
+	crossFromPx = 9
+	crossToPx   = 22
+	barFromPx   = 13
+	barToPx     = 18
+)
+
 func renderTypeIcon(cotType, team, argb string, medevac bool) image.Image {
-	const n = 32
-	img := image.NewRGBA(image.Rect(0, 0, n, n))
-	fill := color.RGBA{255, 255, 128, 255}
-	shape := "circle"
+	img := image.NewRGBA(image.Rect(0, 0, typeIconSizePx, typeIconSizePx))
+	fill, shape := unknownFill, "circle"
 	parts := strings.Split(cotType, "-")
 	if len(parts) > 1 && parts[0] == "a" {
 		switch parts[1] {
 		case "f", "a":
-			fill, shape = color.RGBA{128, 224, 255, 255}, "rect"
+			fill, shape = friendFill, "rect"
 		case "h", "s", "j", "k":
-			fill, shape = color.RGBA{255, 128, 128, 255}, "diamond"
+			fill, shape = hostileFill, "diamond"
 		case "n":
-			fill, shape = color.RGBA{170, 255, 170, 255}, "square"
+			fill, shape = neutralFill, "square"
 		}
 	}
 	if c, ok := teamColors[strings.ToLower(team)]; ok {
 		fill, shape = c, "circle"
 	}
-	if argb != "" {
-		var v int64
-		for _, ch := range strings.TrimPrefix(argb, "-") {
-			if ch < '0' || ch > '9' {
-				v = -1
-				break
-			}
-			v = v*10 + int64(ch-'0')
-		}
-		if v >= 0 {
-			if strings.HasPrefix(argb, "-") {
-				v = -v
-			}
-			u := uint32(int32(v))
-			fill = color.RGBA{uint8(u >> 16), uint8(u >> 8), uint8(u), 255}
-		}
+	if u, ok := parseARGB(argb); ok {
+		fill = color.RGBA{uint8(u >> 16), uint8(u >> 8), uint8(u), maxChannel}
 	}
-	black := color.RGBA{0, 0, 0, 255}
-	c := float64(n-1) / 2
-	for y := 0; y < n; y++ {
-		for x := 0; x < n; x++ {
-			dx, dy := float64(x)-c, float64(y)-c
-			var inside, edge bool
-			switch shape {
-			case "rect":
-				inside = math.Abs(dx) <= 14 && math.Abs(dy) <= 10
-				edge = inside && (math.Abs(dx) > 12.5 || math.Abs(dy) > 8.5)
-			case "diamond":
-				d := math.Abs(dx) + math.Abs(dy)
-				inside, edge = d <= 15, d > 13
-			case "square":
-				inside = math.Abs(dx) <= 12 && math.Abs(dy) <= 12
-				edge = inside && (math.Abs(dx) > 10.5 || math.Abs(dy) > 10.5)
-			default:
-				d := math.Hypot(dx, dy)
-				inside, edge = d <= 14, d > 12.5
-			}
+	center := float64(typeIconSizePx-1) / 2
+	for y := 0; y < typeIconSizePx; y++ {
+		for x := 0; x < typeIconSizePx; x++ {
+			inside, edge := iconPixel(shape, float64(x)-center, float64(y)-center)
 			switch {
 			case edge:
-				img.Set(x, y, black)
+				img.Set(x, y, outlineInk)
 			case inside:
 				img.Set(x, y, fill)
 			}
 		}
 	}
 	if medevac {
-		red := color.RGBA{220, 0, 0, 255}
-		for i := 9; i <= 22; i++ {
-			for j := 13; j <= 18; j++ {
-				img.Set(i, j, red)
-				img.Set(j, i, red)
+		for i := crossFromPx; i <= crossToPx; i++ {
+			for j := barFromPx; j <= barToPx; j++ {
+				img.Set(i, j, medevacRed)
+				img.Set(j, i, medevacRed)
 			}
 		}
 	}
 	return img
+}
+
+// iconPixel reports whether a pixel at an offset from the icon center is inside the shape or on its outline.
+func iconPixel(shape string, dx, dy float64) (inside, edge bool) {
+	ax, ay := math.Abs(dx), math.Abs(dy)
+	if box, ok := iconBoxes[shape]; ok {
+		inside = ax <= box[0] && ay <= box[1]
+		edge = inside && (ax > box[0]-iconOutlinePx || ay > box[1]-iconOutlinePx)
+		return inside, edge
+	}
+	if shape == "diamond" {
+		d := ax + ay
+		return d <= diamondRadiusPx, d > diamondRadiusPx-diamondOutlinePx
+	}
+	d := math.Hypot(dx, dy)
+	return d <= circleRadiusPx, d > circleRadiusPx-iconOutlinePx
 }
 
 func (s *Server) iconRoutes(m, a func(string, http.HandlerFunc)) {

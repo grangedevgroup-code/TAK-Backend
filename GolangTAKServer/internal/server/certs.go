@@ -18,6 +18,12 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 )
 
+const (
+	maxCertNameChars      = 40
+	serverCertRenewWindow = 30 * oneDay
+	selfTestCertLifetime  = 365 * oneDay
+)
+
 type PKI struct {
 	dir     string
 	CA      *pki.CA
@@ -53,7 +59,15 @@ func OpenPKI(dataDir string, cfg Config) (*PKI, error) {
 		if host != "" {
 			cn = "GolangTAKServer CA " + safeCN(host)
 		}
-		ca, err := pki.NewCA(pkix.Name{CommonName: cn, Organization: []string{cfg.Certificates.Organization}, OrganizationalUnit: []string{cfg.Certificates.Unit}}, cfg.Certificates.KeyBits, 10)
+		ca, err := pki.NewCA(
+			pkix.Name{
+				CommonName:         cn,
+				Organization:       []string{cfg.Certificates.Organization},
+				OrganizationalUnit: []string{cfg.Certificates.Unit},
+			},
+			cfg.Certificates.KeyBits,
+			10,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -69,7 +83,10 @@ func OpenPKI(dataDir string, cfg Config) (*PKI, error) {
 		}
 		p.CA = ca
 	default:
-		return nil, fmt.Errorf("certificate authority in %s is incomplete: ca.pem and ca.key must both exist (restore them from backup or remove both to start over)", dir)
+		return nil, fmt.Errorf(
+			"certificate authority in %s is incomplete: ca.pem and ca.key must both exist (restore them from backup or remove both to start over)",
+			dir,
+		)
 	}
 	if err := p.EnsureServer(cfg); err != nil {
 		return nil, err
@@ -84,8 +101,8 @@ func safeCN(s string) string {
 		}
 		return r
 	}, s)
-	if len(s) > 40 {
-		s = s[:40]
+	if len(s) > maxCertNameChars {
+		s = s[:maxCertNameChars]
 	}
 	return s
 }
@@ -132,7 +149,10 @@ func (p *PKI) EnsureServer(cfg Config) error {
 		if err == nil && kerr == nil && len(certs) > 0 {
 			leaf := certs[0]
 			if leaf.CheckSignatureFrom(p.CA.Cert) == nil && hasNames(leaf, names) &&
-				time.Now().Add(30*24*time.Hour).Before(leaf.NotAfter) && pki.PublicKeysEqual(leaf.PublicKey, key.Public()) {
+				time.Now().
+					Add(serverCertRenewWindow).
+					Before(leaf.NotAfter) &&
+				pki.PublicKeysEqual(leaf.PublicKey, key.Public()) {
 				p.setServer(leaf, key)
 				return nil
 			}
@@ -208,7 +228,7 @@ func (p *PKI) TrustStore() ([]byte, error) {
 }
 
 func (p *PKI) NewClientP12(cn string, validity time.Duration, channels bool) ([]byte, *x509.Certificate, error) {
-	key, err := pki.NewKey(2048)
+	key, err := pki.NewKey(minRSAKeyBits)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -223,8 +243,11 @@ func (p *PKI) NewClientP12(cn string, validity time.Duration, channels bool) ([]
 	return data, cert, nil
 }
 
-func (p *PKI) NewClientPEM(cn string, validity time.Duration) (certPEM, keyPEM []byte, cert *x509.Certificate, err error) {
-	key, err := pki.NewKey(2048)
+func (p *PKI) NewClientPEM(
+	cn string,
+	validity time.Duration,
+) (certPEM, keyPEM []byte, cert *x509.Certificate, err error) {
+	key, err := pki.NewKey(minRSAKeyBits)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -246,12 +269,15 @@ func (p *PKI) SelfTestCert() (tls.Certificate, error) {
 	keyPEM, err2 := os.ReadFile(kp)
 	if err1 == nil && err2 == nil {
 		if c, err := tls.X509KeyPair(certPEM, keyPEM); err == nil {
-			if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil && leaf.Subject.CommonName == SelfTestUser && leaf.CheckSignatureFrom(p.CA.Cert) == nil && time.Now().Add(7*24*time.Hour).Before(leaf.NotAfter) {
+			if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil &&
+				leaf.Subject.CommonName == SelfTestUser &&
+				leaf.CheckSignatureFrom(p.CA.Cert) == nil &&
+				time.Now().Add(7*24*time.Hour).Before(leaf.NotAfter) {
 				return c, nil
 			}
 		}
 	}
-	certPEM, keyPEM, _, err := p.NewClientPEM(SelfTestUser, 365*24*time.Hour)
+	certPEM, keyPEM, _, err := p.NewClientPEM(SelfTestUser, selfTestCertLifetime)
 	if err != nil {
 		return tls.Certificate{}, err
 	}

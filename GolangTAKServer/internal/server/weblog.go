@@ -97,7 +97,8 @@ func (s *Server) webPolicy(w http.ResponseWriter, r *http.Request) bool {
 			w.Header().Set(strings.TrimSpace(k), strings.TrimSpace(v))
 		}
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && len(wc.CORSOrigins) > 0 && originAllowed(wc.CORSOrigins, origin) {
+	if origin := r.Header.Get("Origin"); origin != "" && len(wc.CORSOrigins) > 0 &&
+		originAllowed(wc.CORSOrigins, origin) {
 		allow := origin
 		if slices.Contains(wc.CORSOrigins, "*") && !wc.CORSCredentials {
 			allow = "*"
@@ -109,13 +110,15 @@ func (s *Server) webPolicy(w http.ResponseWriter, r *http.Request) bool {
 		}
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", firstNonEmpty(r.Header.Get("Access-Control-Request-Headers"), "Authorization, Content-Type"))
+			w.Header().
+				Set("Access-Control-Allow-Headers", firstNonEmpty(r.Header.Get("Access-Control-Request-Headers"), "Authorization, Content-Type"))
 			w.Header().Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return false
 		}
 	}
-	if wc.DisableDashboard && listenerName(r) != "api" && (r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/assets/")) {
+	if wc.DisableDashboard && listenerName(r) != "api" &&
+		(r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/assets/")) {
 		http.NotFound(w, r)
 		return false
 	}
@@ -130,15 +133,54 @@ func (s *Server) logAccess(r *http.Request, rec *statusRecorder, start time.Time
 	if id := identityOf(r); id != nil && id.Name != "" {
 		user = id.Name
 	}
-	line := requestIP(r) + " " + user + " [" + start.UTC().Format("02/Jan/2006:15:04:05 -0700") + "] \"" + r.Method + " " + r.URL.RequestURI() + " " + r.Proto + "\" " +
-		strconv.Itoa(max(rec.status, 200)) + " " + strconv.FormatInt(rec.bytes, 10) + " " + strconv.FormatInt(time.Since(start).Milliseconds(), 10) + "ms " + listenerName(r) + "\n"
+	line := requestIP(
+		r,
+	) + " " + user + " [" + start.UTC().
+		Format("02/Jan/2006:15:04:05 -0700") +
+		"] \"" + r.Method + " " + r.URL.RequestURI() + " " + r.Proto + "\" " +
+		strconv.Itoa(
+			max(rec.status, 200),
+		) + " " + strconv.FormatInt(
+		rec.bytes,
+		10,
+	) + " " + strconv.FormatInt(
+		time.Since(start).Milliseconds(),
+		10,
+	) + "ms " + listenerName(
+		r,
+	) + "\n"
 	s.weblogs.access.Write([]byte(line))
 }
 
-var auditPrefixes = []string{"/Marti/sync/", "/Marti/api/missions", "/Marti/api/cot", "/Marti/api/files", "/Marti/api/resources", "/Marti/api/user-management",
-	"/Marti/api/ldap-user-management", "/Marti/api/certadmin", "/Marti/api/tls/", "/Marti/api/federat", "/Marti/api/outgoingconnections", "/Marti/api/datafeeds",
-	"/Marti/api/retention", "/Marti/api/token", "/Marti/ExportMissionKML", "/Marti/TracksKML", "/Marti/CotQueryServlet", "/api/users", "/api/settings", "/api/files",
-	"/api/missions", "/api/cot", "/api/certs", "/api/tokens", "/api/backup", "/api/kml", "/api/tracks"}
+var auditPrefixes = []string{
+	"/Marti/sync/",
+	"/Marti/api/missions",
+	"/Marti/api/cot",
+	"/Marti/api/files",
+	"/Marti/api/resources",
+	"/Marti/api/user-management",
+	"/Marti/api/ldap-user-management",
+	"/Marti/api/certadmin",
+	"/Marti/api/tls/",
+	"/Marti/api/federat",
+	"/Marti/api/outgoingconnections",
+	"/Marti/api/datafeeds",
+	"/Marti/api/retention",
+	"/Marti/api/token",
+	"/Marti/ExportMissionKML",
+	"/Marti/TracksKML",
+	"/Marti/CotQueryServlet",
+	"/api/users",
+	"/api/settings",
+	"/api/files",
+	"/api/missions",
+	"/api/cot",
+	"/api/certs",
+	"/api/tokens",
+	"/api/backup",
+	"/api/kml",
+	"/api/tracks",
+}
 
 func (s *Server) audit(r *http.Request, id *Identity, status int) {
 	if s.weblogs == nil || !s.Config().Web.AuditLog {
@@ -151,8 +193,19 @@ func (s *Server) audit(r *http.Request, id *Identity, status int) {
 	if id != nil {
 		user, via = firstNonEmpty(id.Name, "anonymous"), id.Via
 	}
-	b, _ := json.Marshal(map[string]any{"time": time.Now().UTC().Format(time.RFC3339Nano), "user": user, "via": via, "remote": requestIP(r), "method": r.Method,
-		"path": r.URL.Path, "query": r.URL.RawQuery, "status": status, "listener": listenerName(r)})
+	b, _ := json.Marshal(
+		map[string]any{
+			"time":     time.Now().UTC().Format(time.RFC3339Nano),
+			"user":     user,
+			"via":      via,
+			"remote":   requestIP(r),
+			"method":   r.Method,
+			"path":     r.URL.Path,
+			"query":    r.URL.RawQuery,
+			"status":   status,
+			"listener": listenerName(r),
+		},
+	)
 	s.weblogs.audit.Write(append(b, '\n'))
 }
 

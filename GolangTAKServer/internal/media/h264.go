@@ -7,13 +7,21 @@ import (
 )
 
 const (
-	nalIDR  = 5
-	nalSPS  = 7
-	nalPPS  = 8
-	nalAUD  = 9
-	nalSTAP = 24
-	nalFUA  = 28
-	maxAU   = 8 << 20
+	nalIDR     = 5
+	nalSPS     = 7
+	nalPPS     = 8
+	nalAUD     = 9
+	nalSTAP    = 24
+	nalFUA     = 28
+	maxAUBytes = 8 << 20
+
+	// NAL unit types 1 to 23 carry a single unit, higher ones are packets of several.
+	nalLastSingle = 23
+
+	maxExpGolombZeros = 31
+	scalingRange      = 256
+	maxRefFrameCycle  = 255
+	maxPictureSide    = 16384
 )
 
 type AccessUnit struct {
@@ -63,7 +71,7 @@ func (d *H264Depacketizer) flush() {
 }
 
 func (d *H264Depacketizer) add(n []byte) {
-	if len(n) == 0 || d.size+len(n) > maxAU {
+	if len(n) == 0 || d.size+len(n) > maxAUBytes {
 		return
 	}
 	d.nalus = append(d.nalus, n)
@@ -83,7 +91,7 @@ func (d *H264Depacketizer) Push(h RTPHeader, payload []byte) {
 	}
 	d.ts, d.have = h.Timestamp, true
 	switch t := payload[0] & 0x1f; {
-	case t >= 1 && t <= 23:
+	case t >= 1 && t <= nalLastSingle:
 		d.add(append([]byte(nil), payload...))
 	case t == nalSTAP:
 		p := payload[1:]
@@ -105,7 +113,7 @@ func (d *H264Depacketizer) Push(h RTPHeader, payload []byte) {
 			d.fu = append([]byte{ind&0xe0 | hdr&0x1f}, payload[2:]...)
 			d.fuOK = true
 		} else if d.fuOK {
-			if len(d.fu)+len(payload) > maxAU {
+			if len(d.fu)+len(payload) > maxAUBytes {
 				d.fu, d.fuOK = nil, false
 				return
 			}
@@ -170,7 +178,7 @@ func (r *bitReader) ue() (uint, error) {
 			break
 		}
 		zeros++
-		if zeros > 31 {
+		if zeros > maxExpGolombZeros {
 			return 0, errors.New("bad exp-golomb value")
 		}
 	}
@@ -202,6 +210,22 @@ func unescapeRBSP(b []byte) []byte {
 		out = append(out, c)
 	}
 	return out
+}
+
+// skipScalingList reads past one scaling list in a sequence parameter set.
+func skipScalingList(r *bitReader, size int) error {
+	last, next := 8, 8
+	for j := 0; j < size && next != 0; j++ {
+		d, err := r.se()
+		if err != nil {
+			return err
+		}
+		next = (last + d + scalingRange) % scalingRange
+		if next != 0 {
+			last = next
+		}
+	}
+	return nil
 }
 
 func ParseSPS(sps []byte) (SPSInfo, error) {
@@ -247,18 +271,8 @@ func ParseSPS(sps []byte) (SPSInfo, error) {
 					if i >= 6 {
 						size = 64
 					}
-					last, next := 8, 8
-					for j := 0; j < size; j++ {
-						if next != 0 {
-							d, err := r.se()
-							if err != nil {
-								return fail(err)
-							}
-							next = (last + d + 256) % 256
-						}
-						if next != 0 {
-							last = next
-						}
+					if err := skipScalingList(r, size); err != nil {
+						return fail(err)
 					}
 				}
 			}
@@ -279,7 +293,7 @@ func ParseSPS(sps []byte) (SPSInfo, error) {
 		r.se()
 		r.se()
 		n, err := r.ue()
-		if err != nil || n > 255 {
+		if err != nil || n > maxRefFrameCycle {
 			return fail(errors.New("bad sps"))
 		}
 		for i := uint(0); i < n; i++ {
@@ -329,7 +343,7 @@ func ParseSPS(sps []byte) (SPSInfo, error) {
 		width -= int(l+rr) * cx
 		height -= int(t+b) * cy
 	}
-	if width <= 0 || height <= 0 || width > 16384 || height > 16384 {
+	if width <= 0 || height <= 0 || width > maxPictureSide || height > maxPictureSide {
 		return fail(errors.New("bad picture size"))
 	}
 	info.Width, info.Height = width, height
@@ -341,7 +355,13 @@ func PacketizeH264(au AccessUnit, pt uint8, ssrc uint32, seq *uint16, mtu int) [
 	for i, n := range au.NALUs {
 		last := i == len(au.NALUs)-1
 		if len(n) <= mtu {
-			out = append(out, MarshalRTP(RTPHeader{Marker: last, PayloadType: pt, Seq: *seq, Timestamp: au.Timestamp, SSRC: ssrc}, n))
+			out = append(
+				out,
+				MarshalRTP(
+					RTPHeader{Marker: last, PayloadType: pt, Seq: *seq, Timestamp: au.Timestamp, SSRC: ssrc},
+					n,
+				),
+			)
 			*seq++
 			continue
 		}
@@ -359,7 +379,13 @@ func PacketizeH264(au AccessUnit, pt uint8, ssrc uint32, seq *uint16, mtu int) [
 			if end {
 				hdr |= 0x40
 			}
-			out = append(out, MarshalRTP(RTPHeader{Marker: last && end, PayloadType: pt, Seq: *seq, Timestamp: au.Timestamp, SSRC: ssrc}, append([]byte{ind, hdr}, data[:chunk]...)))
+			out = append(
+				out,
+				MarshalRTP(
+					RTPHeader{Marker: last && end, PayloadType: pt, Seq: *seq, Timestamp: au.Timestamp, SSRC: ssrc},
+					append([]byte{ind, hdr}, data[:chunk]...),
+				),
+			)
 			*seq++
 			data = data[chunk:]
 			first = false

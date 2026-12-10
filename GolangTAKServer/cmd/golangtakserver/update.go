@@ -14,7 +14,9 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/update"
 )
 
-var errUpdated = errors.New("updated to a new version; it restarts automatically when installed as a service, otherwise start it again")
+var errUpdated = errors.New(
+	"updated to a new version; it restarts automatically when installed as a service, otherwise start it again",
+)
 
 func cmdUpdate(a *args) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -39,7 +41,7 @@ func cmdUpdate(a *args) error {
 		return errors.New("running in a container: pull the new image and recreate the container instead")
 	}
 	dir := dataDir(a)
-	if !a.has("data") && server.DataEnv() == "" && server.SystemDataDir() != "" {
+	if usesSystemData(a) {
 		dir = server.SystemDataDir()
 	}
 	svc := installedService(dir)

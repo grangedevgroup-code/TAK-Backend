@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+const maxPort = 65535
+
 var Program string
 
 type Rule struct {
@@ -31,7 +33,7 @@ func Normalize(rules []Rule) []Rule {
 		if r.End <= r.Port {
 			r.End = 0
 		}
-		if r.Port <= 0 || r.Port > 65535 || r.End > 65535 || (r.Proto != "tcp" && r.Proto != "udp") || seen[r] {
+		if r.Port <= 0 || r.Port > maxPort || r.End > maxPort || (r.Proto != "tcp" && r.Proto != "udp") || seen[r] {
 			continue
 		}
 		seen[r] = true

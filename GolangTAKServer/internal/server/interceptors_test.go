@@ -17,7 +17,11 @@ func TestPluginInterceptor(t *testing.T) {
 	s := newTestServer(t, nil)
 	a := adminHeaders(t, s)
 	u := "ws://127.0.0.1:" + strconv.Itoa(s.Config().Ports.HTTP) + "/api/plugins/intercept?types=a-*&timeoutMs=2000"
-	conn, _, err := websocket.Dial(context.Background(), u, &websocket.DialOptions{Header: http.Header{"Authorization": {a["Authorization"]}}})
+	conn, _, err := websocket.Dial(
+		context.Background(),
+		u,
+		&websocket.DialOptions{Header: http.Header{"Authorization": {a["Authorization"]}}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +43,12 @@ func TestPluginInterceptor(t *testing.T) {
 			case strings.HasPrefix(m.UID, "DROP"):
 				reply["action"] = "drop"
 			case strings.HasPrefix(m.UID, "EDIT"):
-				reply["action"], reply["xml"] = "replace", strings.Replace(m.XML, `callsign="EDIT"`, `callsign="EDITED"`, 1)
+				reply["action"], reply["xml"] = "replace", strings.Replace(
+					m.XML,
+					`callsign="EDIT"`,
+					`callsign="EDITED"`,
+					1,
+				)
 			}
 			b, _ := json.Marshal(reply)
 			conn.WriteText(string(b))

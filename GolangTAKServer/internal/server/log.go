@@ -14,6 +14,11 @@ import (
 	"time"
 )
 
+const (
+	logBufferLines = 2000
+	logFollowQueue = 256
+)
+
 type LogBuffer struct {
 	mu      sync.Mutex
 	lines   []string
@@ -28,7 +33,13 @@ type LogBuffer struct {
 }
 
 func NewLogBuffer(path string, console io.Writer) *LogBuffer {
-	b := &LogBuffer{lines: make([]string, 2000), path: path, limit: 10 << 20, console: console, subs: map[chan string]struct{}{}}
+	b := &LogBuffer{
+		lines:   make([]string, logBufferLines),
+		path:    path,
+		limit:   10 << 20,
+		console: console,
+		subs:    map[chan string]struct{}{},
+	}
 	if path != "" {
 		os.MkdirAll(filepath.Dir(path), 0o755)
 		b.open()
@@ -110,7 +121,7 @@ func (b *LogBuffer) Tail(n int) []string {
 }
 
 func (b *LogBuffer) Subscribe() (chan string, func()) {
-	ch := make(chan string, 256)
+	ch := make(chan string, logFollowQueue)
 	b.mu.Lock()
 	b.subs[ch] = struct{}{}
 	b.mu.Unlock()

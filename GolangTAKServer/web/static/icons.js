@@ -5,7 +5,8 @@ window.ICONS = {
   map: "M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z M9 4v14 M15 6v14",
   chat: "M4 5h16v11H10l-6 4z M8 9h8 M8 12h5",
   connect: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h2v2h-2z M18 18h2v2h-2z M14 18v2 M18 14h2",
-  online: "M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M8.5 8.5a5 5 0 0 0 0 7 M15.5 8.5a5 5 0 0 1 0 7 M5.6 5.6a9 9 0 0 0 0 12.8 M18.4 5.6a9 9 0 0 1 0 12.8",
+  online:
+    "M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M8.5 8.5a5 5 0 0 0 0 7 M15.5 8.5a5 5 0 0 1 0 7 M5.6 5.6a9 9 0 0 0 0 12.8 M18.4 5.6a9 9 0 0 1 0 12.8",
   devices: "M7 3h10v18H7z M11 18h2",
   files: "M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6",
   missions: "M5 21V4 M5 4h13l-3 4 3 4H5",
@@ -16,13 +17,15 @@ window.ICONS = {
   screen: "M3 4h18v12H3z M8 20h8 M12 16v4 M9 10l3-3 3 3 M12 7v6",
   hangup: "M2.5 14.5c5.3-5 13.7-5 19 0l-2.3 3-4.2-1.4v-2.6a9.5 9.5 0 0 0-6 0v2.6l-4.2 1.4z",
   users: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21c0-4 3.5-6.5 8-6.5s8 2.5 8 6.5",
-  groups: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z M2 20c0-3.5 3-5.5 7-5.5s7 2 7 5.5 M15.5 4.3a3.5 3.5 0 0 1 0 6.4 M18 14.8c2.4.7 4 2.5 4 5.2",
+  groups:
+    "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z M2 20c0-3.5 3-5.5 7-5.5s7 2 7 5.5 M15.5 4.3a3.5 3.5 0 0 1 0 6.4 M18 14.8c2.4.7 4 2.5 4 5.2",
   links: "M10 14l4-4 M9 11l-2.5 2.5a3.5 3.5 0 0 0 5 5L14 16 M15 13l2.5-2.5a3.5 3.5 0 0 0-5-5L10 8",
   plugins: "M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10",
   settings: "M4 6h9 M17 6h3 M13 4v4 M17 4v4 M4 12h3 M11 12h9 M7 10v4 M11 10v4 M4 18h11 M19 18h1 M15 16v4 M19 16v4",
   logs: "M4 5h16 M4 10h16 M4 15h11 M4 20h7",
   tokens: "M8 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M12 12h9 M18 12v3 M21 12v4",
-  account: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 12.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M6.3 18.6c1.3-2 3.3-3.1 5.7-3.1s4.4 1.1 5.7 3.1",
+  account:
+    "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 12.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M6.3 18.6c1.3-2 3.3-3.1 5.7-3.1s4.4 1.1 5.7 3.1",
   search: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z M15.5 15.5L21 21",
   alert: "M12 3l10 18H2z M12 10v5 M12 17v2",
   plus: "M12 5v14 M5 12h14",
@@ -55,13 +58,16 @@ window.ICONS = {
   chevron: "M7 10l5 5 5-5",
   battery: "M3 8h15v8H3z M21 11v2 M6 11v2",
   contacts: "M4 4h16v16H4z M12 12a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z M7.5 17c.8-1.9 2.5-3 4.5-3s3.7 1.1 4.5 3",
-  route: "M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M8 17h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7",
+  route:
+    "M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M8 17h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7",
 };
+
+const DEFAULT_SIZE_PX = 18;
 
 window.icon = function (name, size) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
-  const s = String(size || 18);
+  const s = String(size || DEFAULT_SIZE_PX);
   svg.setAttribute("width", s);
   svg.setAttribute("height", s);
   svg.setAttribute("viewBox", "0 0 24 24");

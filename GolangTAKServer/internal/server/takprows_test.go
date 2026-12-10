@@ -16,7 +16,11 @@ import (
 
 func dialTakProtoWS(t *testing.T, port int, h http.Header) *websocket.Conn {
 	t.Helper()
-	conn, _, err := websocket.Dial(context.Background(), "ws://127.0.0.1:"+strconv.Itoa(port)+"/takproto/1", &websocket.DialOptions{Header: h})
+	conn, _, err := websocket.Dial(
+		context.Background(),
+		"ws://127.0.0.1:"+strconv.Itoa(port)+"/takproto/1",
+		&websocket.DialOptions{Header: h},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +98,11 @@ func TestTakProtoWebSocket(t *testing.T) {
 
 func TestTakProtoWebSocketRequiresAuth(t *testing.T) {
 	s := newTestServer(t, func(c *Config) { c.AllowAnonymous = false })
-	_, resp, err := websocket.Dial(context.Background(), "ws://127.0.0.1:"+strconv.Itoa(s.Config().Ports.HTTP)+"/takproto/1", nil)
+	_, resp, err := websocket.Dial(
+		context.Background(),
+		"ws://127.0.0.1:"+strconv.Itoa(s.Config().Ports.HTTP)+"/takproto/1",
+		nil,
+	)
 	if err == nil {
 		t.Fatal("anonymous /takproto/1 accepted")
 	}

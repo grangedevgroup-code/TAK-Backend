@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	maxRTSPHeader = 64 << 10
-	maxRTSPBody   = 256 << 10
+	maxRTSPHeaderBytes = 64 << 10
+	maxRTSPBodyBytes   = 256 << 10
 )
 
 type Request struct {
@@ -46,7 +46,7 @@ func readHeaderLines(br *bufio.Reader) (first string, h map[string]string, err e
 	for {
 		line, err := br.ReadString('\n')
 		total += len(line)
-		if total > maxRTSPHeader {
+		if total > maxRTSPHeaderBytes {
 			return "", nil, errors.New("rtsp header too large")
 		}
 		if err != nil {
@@ -82,7 +82,7 @@ func readBody(br *bufio.Reader, h map[string]string) ([]byte, error) {
 		return nil, nil
 	}
 	n, err := strconv.Atoi(cl)
-	if err != nil || n < 0 || n > maxRTSPBody {
+	if err != nil || n < 0 || n > maxRTSPBodyBytes {
 		return nil, errors.New("bad rtsp content length")
 	}
 	body := make([]byte, n)
@@ -127,11 +127,51 @@ func ReadResponse(br *bufio.Reader) (*Response, error) {
 	return resp, err
 }
 
-var reasons = map[int]string{200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable", 453: "Not Enough Bandwidth", 454: "Session Not Found", 455: "Method Not Valid in This State", 459: "Aggregate Operation Not Allowed", 461: "Unsupported Transport", 500: "Internal Server Error", 503: "Service Unavailable"}
+// RTSP status codes, which follow HTTP's and add a few for sessions and transports.
+const (
+	statusOK                   = 200
+	statusBadRequest           = 400
+	statusUnauthorized         = 401
+	statusForbidden            = 403
+	statusNotFound             = 404
+	statusMethodNotAllowed     = 405
+	statusNotAcceptable        = 406
+	statusNotEnoughBandwidth   = 453
+	statusSessionNotFound      = 454
+	statusNotValidInState      = 455
+	statusAggregateNotAllowed  = 459
+	statusUnsupportedTransport = 461
+	statusServerError          = 500
+	statusUnavailable          = 503
+)
+
+var reasons = map[int]string{
+	statusOK:                   "OK",
+	statusBadRequest:           "Bad Request",
+	statusUnauthorized:         "Unauthorized",
+	statusForbidden:            "Forbidden",
+	statusNotFound:             "Not Found",
+	statusMethodNotAllowed:     "Method Not Allowed",
+	statusNotAcceptable:        "Not Acceptable",
+	statusNotEnoughBandwidth:   "Not Enough Bandwidth",
+	statusSessionNotFound:      "Session Not Found",
+	statusNotValidInState:      "Method Not Valid in This State",
+	statusAggregateNotAllowed:  "Aggregate Operation Not Allowed",
+	statusUnsupportedTransport: "Unsupported Transport",
+	statusServerError:          "Internal Server Error",
+	statusUnavailable:          "Service Unavailable",
+}
 
 func writeResponse(w io.Writer, cseq string, status int, h map[string]string, body []byte) error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "RTSP/1.0 %d %s\r\nCSeq: %s\r\nServer: GolangTAKServer\r\nDate: %s\r\n", status, reasons[status], cseq, time.Now().UTC().Format(time.RFC1123))
+	fmt.Fprintf(
+		&b,
+		"RTSP/1.0 %d %s\r\nCSeq: %s\r\nServer: GolangTAKServer\r\nDate: %s\r\n",
+		status,
+		reasons[status],
+		cseq,
+		time.Now().UTC().Format(time.RFC1123),
+	)
 	for k, v := range h {
 		for _, line := range strings.Split(v, "\n") {
 			fmt.Fprintf(&b, "%s: %s\r\n", k, line)
@@ -245,7 +285,9 @@ func urlPath(raw string) (string, error) {
 func splitControl(p string) (path, control string) {
 	if i := strings.LastIndex(p, "/"); i >= 0 {
 		last := p[i+1:]
-		if strings.HasPrefix(last, "trackID=") || strings.HasPrefix(last, "streamid=") || strings.HasPrefix(last, "track") || strings.HasPrefix(last, "stream=") {
+		if strings.HasPrefix(last, "trackID=") || strings.HasPrefix(last, "streamid=") ||
+			strings.HasPrefix(last, "track") ||
+			strings.HasPrefix(last, "stream=") {
 			return p[:i], last
 		}
 	}

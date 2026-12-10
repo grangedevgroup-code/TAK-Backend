@@ -36,7 +36,8 @@ func TestOCB2Vectors(t *testing.T) {
 	}
 	enc := make([]byte, 40)
 	tag = c.ocbEncrypt(src, enc, nonce)
-	if hex.EncodeToString(tag[:]) != "9db0cdf880f73e3e10d4eb3217766688" || hex.EncodeToString(enc) != "f75d6bc8b4dc8d66b836a2b08b32a6369f1cd3c5228d79fd6c267f5f6aa7b231c7dfb9d59951ae9c" {
+	if hex.EncodeToString(tag[:]) != "9db0cdf880f73e3e10d4eb3217766688" ||
+		hex.EncodeToString(enc) != "f75d6bc8b4dc8d66b836a2b08b32a6369f1cd3c5228d79fd6c267f5f6aa7b231c7dfb9d59951ae9c" {
 		t.Fatalf("long tag %x enc %x", tag, enc)
 	}
 	plain := make([]byte, 40)
@@ -116,7 +117,12 @@ func TestCryptLatePacketAfterSecondByteWraps(t *testing.T) {
 
 func testTLS(t *testing.T) *tls.Config {
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
 	if err != nil {
 		t.Fatal(err)
@@ -317,7 +323,10 @@ func TestVoiceSession(t *testing.T) {
 	b.write(msgUserState, pbBuf(nil).Uint(5, uint64(b.chans["Blue"])))
 	b.expect(msgPermissionDenied, nil)
 	a.write(msgUserState, pbBuf(nil).Uint(5, uint64(a.chans["Blue"])))
-	b.expect(msgUserState, func(p []byte) bool { m, _ := pbParse(p); return uint32(m.uint(1)) == a.session && m.has(5) })
+	b.expect(
+		msgUserState,
+		func(p []byte) bool { m, _ := pbParse(p); return uint32(m.uint(1)) == a.session && m.has(5) },
+	)
 	a.write(msgUDPTunnel, opusPacket(0, 2))
 	b.expectNone(msgUDPTunnel, 500*time.Millisecond)
 
@@ -336,7 +345,10 @@ func TestVoiceSession(t *testing.T) {
 	}
 	defer ua.Close()
 	a.write(msgUserState, pbBuf(nil).Uint(5, 0))
-	b.expect(msgUserState, func(p []byte) bool { m, _ := pbParse(p); return uint32(m.uint(1)) == a.session && m.has(5) })
+	b.expect(
+		msgUserState,
+		func(p []byte) bool { m, _ := pbParse(p); return uint32(m.uint(1)) == a.session && m.has(5) },
+	)
 	ua.Write(a.crypt.encrypt(opusPacket(0, 4)))
 	got = b.expect(msgUDPTunnel, nil)
 	if !bytes.HasSuffix(got, []byte{0xaa, 0xbb, 0xcc}) {

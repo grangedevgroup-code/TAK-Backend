@@ -2,9 +2,14 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -112,7 +117,7 @@ func itoa(n int) string {
 	if neg {
 		n = -n
 	}
-	var buf [20]byte
+	var buf [maxInt64Digits]byte
 	i := len(buf)
 	for n > 0 {
 		i--
@@ -141,8 +146,74 @@ func safeFileName(s string) string {
 	if s == "" {
 		return "file"
 	}
-	if len(s) > 200 {
-		s = s[:200]
+	if len(s) > maxFileNameChars {
+		s = s[:maxFileNameChars]
 	}
 	return s
+}
+
+var nonASCIIFileChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// asciiFileName keeps only ASCII letters, digits, dots, dashes and underscores, for download headers and zip entries.
+func asciiFileName(s, fallback string) string {
+	s = nonASCIIFileChars.ReplaceAllString(s, "_")
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+// saveFailed answers with a server error and returns true when a change could not be saved.
+func (s *Server) saveFailed(w http.ResponseWriter, what string, err error) bool {
+	if err == nil {
+		return false
+	}
+	apiError(w, http.StatusInternalServerError, fmt.Errorf("could not save the %s: %w", what, err))
+	return true
+}
+
+// isWebURL reports whether the text is an http or https URL with a host.
+func isWebURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// missionHasTool reports whether a mission belongs to the tool, where an empty tool matches every mission.
+func missionHasTool(missionTool, tool string) bool {
+	return tool == "" || strings.EqualFold(firstNonEmpty(missionTool, "public"), tool)
+}
+
+// stopping reports whether a listener error only means the server is shutting down.
+func (s *Server) stopping(err error) bool {
+	return errors.Is(err, net.ErrClosed) || s.ctx.Err() != nil
+}
+
+// maxPort is the highest TCP or UDP port number.
+const maxPort = 65535
+
+// A signed 64-bit integer has at most 19 digits and a sign.
+const maxInt64Digits = 20
+
+// Positions are valid within these latitude and longitude limits in degrees.
+const (
+	maxLatitudeDegrees  = 90
+	maxLongitudeDegrees = 180
+)
+
+// onGlobe reports whether a position in degrees is a finite point on the globe.
+func onGlobe(lat, lon float64) bool {
+	if math.IsNaN(lat) || math.IsNaN(lon) {
+		return false
+	}
+	return math.Abs(lat) <= maxLatitudeDegrees && math.Abs(lon) <= maxLongitudeDegrees
+}
+
+// normalizeLongitude wraps a longitude in degrees into the range -180 to 180.
+func normalizeLongitude(lon float64) float64 {
+	return math.Mod(lon+3*maxLongitudeDegrees, 2*maxLongitudeDegrees) - maxLongitudeDegrees
+}
+
+// validArea reports whether south, west, north and east degrees form a box on the globe.
+func validArea(south, west, north, east float64) bool {
+	return onGlobe(south, west) && onGlobe(north, east) && south < north && west < east
 }

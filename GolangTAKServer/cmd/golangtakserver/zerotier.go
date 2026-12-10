@@ -136,7 +136,16 @@ func installZeroTier() error {
 		return runShown("installer", "-pkg", pkg, "-target", "/")
 	case "windows":
 		if _, err := exec.LookPath("winget"); err == nil {
-			if runShown("winget", "install", "--id", "ZeroTier.ZeroTierOne", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements") == nil {
+			if runShown(
+				"winget",
+				"install",
+				"--id",
+				"ZeroTier.ZeroTierOne",
+				"-e",
+				"--silent",
+				"--accept-package-agreements",
+				"--accept-source-agreements",
+			) == nil {
 				return nil
 			}
 		}
@@ -147,7 +156,10 @@ func installZeroTier() error {
 		defer cleanup()
 		return runShown("msiexec", "/i", msi, "/qn", "/norestart")
 	}
-	return fmt.Errorf("install ZeroTier for %s from https://www.zerotier.com/download/ and run this again", runtime.GOOS)
+	return fmt.Errorf(
+		"install ZeroTier for %s from https://www.zerotier.com/download/ and run this again",
+		runtime.GOOS,
+	)
 }
 
 func ensureZeroTier() error {
@@ -233,13 +245,21 @@ func zerotierJoin(dir, id string, wait time.Duration) ([]string, error) {
 				return ips, nil
 			}
 			if n.Status == "ACCESS_DENIED" && !told {
-				fmt.Printf("      Authorize node %s in the network's members list at https://my.zerotier.com/network/%s\n", node, id)
+				fmt.Printf(
+					"      Authorize node %s in the network's members list at https://my.zerotier.com/network/%s\n",
+					node,
+					id,
+				)
 				told = true
 			}
 		}
 		if time.Now().After(deadline) {
 			if !told {
-				fmt.Printf("      If the network is private, authorize node %s at https://my.zerotier.com/network/%s\n", node, id)
+				fmt.Printf(
+					"      If the network is private, authorize node %s at https://my.zerotier.com/network/%s\n",
+					node,
+					id,
+				)
 			}
 			return nil, nil
 		}
@@ -291,7 +311,7 @@ func cmdZeroTier(a *args) error {
 		return elevate(invocation)
 	}
 	dir := dataDir(a)
-	if !a.has("data") && server.DataEnv() == "" && server.SystemDataDir() != "" {
+	if usesSystemData(a) {
 		if _, err := os.Stat(server.ConfigPath(server.SystemDataDir())); err == nil {
 			dir = server.SystemDataDir()
 		}
@@ -301,15 +321,20 @@ func cmdZeroTier(a *args) error {
 		if a.arg(1) == "" {
 			return errUsage
 		}
-		ips, err := zerotierJoin(dir, a.arg(1), 90*time.Second)
+		ips, err := zerotierJoin(dir, a.arg(1), networkJoinTimeout)
 		if err != nil {
 			return err
 		}
 		if len(ips) == 0 {
-			fmt.Println("Joined, but no address has been assigned yet. Run 'golangtakserver zerotier status' after authorizing this node.")
+			fmt.Println(
+				"Joined, but no address has been assigned yet. Run 'golangtakserver zerotier status' after authorizing this node.",
+			)
 			return nil
 		}
-		fmt.Printf("Devices on the ZeroTier network can connect to %s. It was added to the server certificate.\n", strings.Join(ips, ", "))
+		fmt.Printf(
+			"Devices on the ZeroTier network can connect to %s. It was added to the server certificate.\n",
+			strings.Join(ips, ", "),
+		)
 		return nil
 	case "leave":
 		if a.arg(1) == "" {

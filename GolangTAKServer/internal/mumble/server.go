@@ -63,12 +63,20 @@ const (
 	userPerms  = permTraverse | permEnter | permSpeak | permWhisper | permTextMessage | permListen
 	adminPerms = userPerms | permWrite | permMuteDeafen | permMove | permKick
 
-	maxMessage    = 8 << 20
-	maxText       = 5000
-	maxImageText  = 131072
-	maxComment    = 5000
-	maxBandwidth  = 558000
-	serverVersion = 1<<16 | 4<<8
+	maxMessageBytes   = 8 << 20
+	maxTextChars      = 5000
+	maxImageTextChars = 131072
+	maxCommentChars   = 5000
+	maxBandwidthBPS   = 558000
+	serverVersion     = 1<<16 | 4<<8
+
+	acceptRetryPause     = 50 * time.Millisecond
+	handshakeTimeout     = 15 * time.Second
+	idleReadTimeout      = 45 * time.Second
+	writeTimeout         = 15 * time.Second
+	maxNameChars         = 128
+	maxVoiceTargetID     = 30
+	serverLoopbackTarget = 31
 )
 
 type Channel struct {
@@ -153,7 +161,15 @@ type user struct {
 }
 
 func NewServer(name string) *Server {
-	s := &Server{Name: name, MaxUsers: 200, channels: map[uint32]*Channel{}, users: map[uint32]*user{}, nextChannel: 1, nextSession: 1, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s := &Server{
+		Name:        name,
+		MaxUsers:    200,
+		channels:    map[uint32]*Channel{},
+		users:       map[uint32]*user{},
+		nextChannel: 1,
+		nextSession: 1,
+		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
 	s.channels[0] = &Channel{ID: 0, Name: name}
 	return s
 }
@@ -208,10 +224,10 @@ func (s *Server) SetChannels(list []Channel) {
 		}
 	}
 	for _, u := range moved {
-		s.broadcast(msgUserState, pbBuf(nil).Uint(1, uint64(u.session)).Uint(5, 0))
+		s.broadcast(msgUserState, pbBuf(nil).Uint(userStateSession, uint64(u.session)).Uint(userStateChannel, 0))
 	}
 	for _, id := range removed {
-		s.broadcast(msgChannelRemove, pbBuf(nil).Uint(1, uint64(id)))
+		s.broadcast(msgChannelRemove, pbBuf(nil).Uint(channelRemoveChannel, uint64(id)))
 	}
 }
 
@@ -232,7 +248,18 @@ func (s *Server) Users() []UserInfo {
 		if c, ok := s.channels[u.channel]; ok {
 			ch = c.Name
 		}
-		out = append(out, UserInfo{Session: u.session, Name: u.name, Channel: ch, Remote: u.nc.RemoteAddr().String(), Muted: u.mute || u.selfMute, Deafened: u.deaf || u.selfDeaf, Since: u.since})
+		out = append(
+			out,
+			UserInfo{
+				Session:  u.session,
+				Name:     u.name,
+				Channel:  ch,
+				Remote:   u.nc.RemoteAddr().String(),
+				Muted:    u.mute || u.selfMute,
+				Deafened: u.deaf || u.selfDeaf,
+				Since:    u.since,
+			},
+		)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -243,7 +270,7 @@ func (s *Server) Kick(session uint32, reason string) bool {
 	u, ok := s.users[session]
 	s.mu.Unlock()
 	if ok {
-		u.sendNow(msgUserRemove, pbBuf(nil).Uint(1, uint64(session)).Str(3, reason))
+		u.sendNow(msgUserRemove, pbBuf(nil).Uint(userRemoveSession, uint64(session)).Str(userRemoveReason, reason))
 		u.close()
 	}
 	return ok
@@ -264,7 +291,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(acceptRetryPause)
 			continue
 		}
 		s.wg.Add(1)
@@ -347,40 +374,44 @@ func (s *Server) perms(u *user, c *Channel) uint64 {
 }
 
 func (s *Server) channelState(c *Channel, u *user) []byte {
-	b := pbBuf(nil).Uint(1, uint64(c.ID))
+	b := pbBuf(nil).Uint(channelStateChannel, uint64(c.ID))
 	if c.ID != 0 {
-		b = b.Uint(2, uint64(c.Parent))
+		b = b.Uint(channelStateParent, uint64(c.Parent))
 	}
-	b = b.Str(3, c.Name)
+	b = b.Str(channelStateName, c.Name)
 	if c.Description != "" {
-		b = b.Str(5, c.Description)
+		b = b.Str(channelStateDescription, c.Description)
 	}
-	b = b.Int(9, int64(c.Position))
+	b = b.Int(channelStatePosition, int64(c.Position))
 	if c.Group != "" {
-		b = b.Bool(12, true).Bool(13, s.canEnter(u, c))
+		b = b.Bool(channelStateEnterRestricted, true).Bool(channelStateCanEnter, s.canEnter(u, c))
 	}
 	return b
 }
 
 func (u *user) state(full bool) []byte {
-	b := pbBuf(nil).Uint(1, uint64(u.session)).Str(3, u.name).Uint(5, uint64(u.channel))
+	b := pbBuf(
+		nil,
+	).Uint(userStateSession, uint64(u.session)).
+		Str(userStateName, u.name).
+		Uint(userStateChannel, uint64(u.channel))
 	if full || u.selfMute {
-		b = b.Bool(9, u.selfMute)
+		b = b.Bool(userStateSelfMute, u.selfMute)
 	}
 	if full || u.selfDeaf {
-		b = b.Bool(10, u.selfDeaf)
+		b = b.Bool(userStateSelfDeaf, u.selfDeaf)
 	}
 	if u.mute {
-		b = b.Bool(6, true)
+		b = b.Bool(userStateMute, true)
 	}
 	if u.deaf {
-		b = b.Bool(7, true)
+		b = b.Bool(userStateDeaf, true)
 	}
 	if u.comment != "" {
-		b = b.Str(14, u.comment)
+		b = b.Str(userStateComment, u.comment)
 	}
 	for id := range u.listening {
-		b = b.Uint(21, uint64(id))
+		b = b.Uint(userStateListenAdd, uint64(id))
 	}
 	return b
 }
@@ -388,28 +419,45 @@ func (u *user) state(full bool) []byte {
 func (s *Server) serveConn(nc net.Conn) {
 	defer nc.Close()
 	if tc, ok := nc.(*tls.Conn); ok {
-		tc.SetDeadline(time.Now().Add(15 * time.Second))
+		tc.SetDeadline(time.Now().Add(handshakeTimeout))
 		if err := tc.Handshake(); err != nil {
 			return
 		}
 		tc.SetDeadline(time.Time{})
 	}
 	br := bufio.NewReaderSize(nc, 64<<10)
-	u := &user{s: s, nc: nc, out: make(chan []byte, 1024), done: make(chan struct{}), listening: map[uint32]bool{}, targets: map[uint32]target{}, since: time.Now()}
+	u := &user{
+		s:         s,
+		nc:        nc,
+		out:       make(chan []byte, 1024),
+		done:      make(chan struct{}),
+		listening: map[uint32]bool{},
+		targets:   map[uint32]target{},
+		since:     time.Now(),
+	}
 	u.lastSeen.Store(time.Now().UnixNano())
 	go u.writer()
 	defer s.remove(u)
-	u.send(msgVersion, pbBuf(nil).Uint(1, serverVersion).Uint(5, 1<<48|4<<32).Str(2, "GolangTAKServer").Str(3, "GolangTAKServer").Str(4, ""))
+	u.send(
+		msgVersion,
+		pbBuf(
+			nil,
+		).Uint(versionV1, serverVersion).
+			Uint(versionV2, serverVersionV2).
+			Str(versionRelease, "GolangTAKServer").
+			Str(versionOS, "GolangTAKServer").
+			Str(versionOSVersion, ""),
+	)
 	authed := false
 	for {
-		nc.SetReadDeadline(time.Now().Add(45 * time.Second))
+		nc.SetReadDeadline(time.Now().Add(idleReadTimeout))
 		var hdr [6]byte
 		if _, err := io.ReadFull(br, hdr[:]); err != nil {
 			return
 		}
 		typ := binary.BigEndian.Uint16(hdr[:])
 		n := binary.BigEndian.Uint32(hdr[2:])
-		if n > maxMessage {
+		if n > maxMessageBytes {
 			return
 		}
 		payload := make([]byte, n)
@@ -447,7 +495,7 @@ func (u *user) writer() {
 		case <-u.done:
 			return
 		case b := <-u.out:
-			u.nc.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			u.nc.SetWriteDeadline(time.Now().Add(writeTimeout))
 			if _, err := bw.Write(b); err != nil {
 				u.close()
 				return
@@ -464,15 +512,15 @@ func (u *user) writer() {
 
 func pingReply(payload []byte) []byte {
 	m, _ := pbParse(payload)
-	return pbBuf(nil).Uint(1, m.uint(1))
+	return pbBuf(nil).Uint(pingTimestamp, m.uint(pingTimestamp))
 }
 
 func (s *Server) reject(u *user, kind int, reason string) {
-	u.sendNow(msgReject, pbBuf(nil).Uint(1, uint64(kind)).Str(2, reason))
+	u.sendNow(msgReject, pbBuf(nil).Uint(rejectType, uint64(kind)).Str(rejectReason, reason))
 }
 
 func validName(n string) bool {
-	if n == "" || len(n) > 128 {
+	if n == "" || len(n) > maxNameChars {
 		return false
 	}
 	for _, r := range n {
@@ -488,15 +536,15 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 	if err != nil {
 		return false
 	}
-	name := strings.TrimSpace(m.str(1))
+	name := strings.TrimSpace(m.str(authenticateUsername))
 	if !validName(name) {
-		s.reject(u, 2, "invalid user name")
+		s.reject(u, rejectInvalidUsername, "invalid user name")
 		return false
 	}
-	u.opus = m.bool(5)
-	id, err := s.Auth(name, m.str(2), u.nc.RemoteAddr().String())
+	u.opus = m.bool(authenticateOpus)
+	id, err := s.Auth(name, m.str(authenticatePassword), u.nc.RemoteAddr().String())
 	if err != nil {
-		s.reject(u, 3, "wrong user name or password; use your TAK server account")
+		s.reject(u, rejectWrongPassword, "wrong user name or password; use your TAK server account")
 		s.Log.Warn("voice sign-in failed", "user", name, "remote", u.nc.RemoteAddr().String())
 		return false
 	}
@@ -514,7 +562,7 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 	}
 	if old == nil && s.MaxUsers > 0 && len(s.users) >= s.MaxUsers {
 		s.mu.Unlock()
-		s.reject(u, 6, "the voice server is full")
+		s.reject(u, rejectServerFull, "the voice server is full")
 		return false
 	}
 	u.session = s.nextSession
@@ -528,12 +576,33 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 	others := s.userList()
 	s.mu.Unlock()
 	if old != nil {
-		old.sendNow(msgUserRemove, pbBuf(nil).Uint(1, uint64(old.session)).Str(3, "signed in from another device"))
+		old.sendNow(
+			msgUserRemove,
+			pbBuf(
+				nil,
+			).Uint(userRemoveSession, uint64(old.session)).
+				Str(userRemoveReason, "signed in from another device"),
+		)
 		old.close()
 	}
 	sort.Slice(chans, func(i, j int) bool { return chans[i].ID < chans[j].ID })
-	u.send(msgCryptSetup, pbBuf(nil).Bytes(1, u.crypt.key[:]).Bytes(2, u.crypt.decryptIV[:]).Bytes(3, u.crypt.encryptIV[:]))
-	u.send(msgCodecVersion, pbBuf(nil).Int(1, -2147483637).Int(2, 0).Bool(3, true).Bool(4, true))
+	u.send(
+		msgCryptSetup,
+		pbBuf(
+			nil,
+		).Bytes(cryptSetupKey, u.crypt.key[:]).
+			Bytes(cryptSetupClientNonce, u.crypt.decryptIV[:]).
+			Bytes(cryptSetupServerNonce, u.crypt.encryptIV[:]),
+	)
+	u.send(
+		msgCodecVersion,
+		pbBuf(
+			nil,
+		).Int(codecVersionAlpha, celtAlphaBitstream).
+			Int(codecVersionBeta, 0).
+			Bool(codecVersionPreferAlpha, true).
+			Bool(codecVersionOpus, true),
+	)
 	for _, c := range chans {
 		u.send(msgChannelState, s.channelState(c, u))
 	}
@@ -551,8 +620,27 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 		welcome = "Welcome to " + s.Name + " voice."
 	}
 	root := s.channels[0]
-	u.send(msgServerSync, pbBuf(nil).Uint(1, uint64(u.session)).Uint(2, maxBandwidth).Str(3, welcome).Uint(4, s.perms(u, root)))
-	u.send(msgServerConfig, pbBuf(nil).Uint(1, maxBandwidth).Str(2, welcome).Bool(3, true).Uint(4, maxText).Uint(5, maxImageText).Uint(6, uint64(s.MaxUsers)).Bool(7, false))
+	u.send(
+		msgServerSync,
+		pbBuf(
+			nil,
+		).Uint(serverSyncSession, uint64(u.session)).
+			Uint(serverSyncMaxBandwidth, maxBandwidthBPS).
+			Str(serverSyncWelcome, welcome).
+			Uint(serverSyncPermissions, s.perms(u, root)),
+	)
+	u.send(
+		msgServerConfig,
+		pbBuf(
+			nil,
+		).Uint(serverConfigMaxBandwidth, maxBandwidthBPS).
+			Str(serverConfigWelcome, welcome).
+			Bool(serverConfigAllowHTML, true).
+			Uint(serverConfigMessageLength, maxTextChars).
+			Uint(serverConfigImageMessageLength, maxImageTextChars).
+			Uint(serverConfigMaxUsers, uint64(s.MaxUsers)).
+			Bool(serverConfigRecordingAllowed, false),
+	)
 	s.Log.Info("voice user connected", "user", u.name, "remote", u.nc.RemoteAddr().String())
 	return true
 }
@@ -566,7 +654,7 @@ func (s *Server) remove(u *user) {
 	}
 	s.mu.Unlock()
 	if ok && cur == u {
-		s.broadcast(msgUserRemove, pbBuf(nil).Uint(1, uint64(u.session)))
+		s.broadcast(msgUserRemove, pbBuf(nil).Uint(userRemoveSession, uint64(u.session)))
 		s.Log.Info("voice user disconnected", "user", u.name)
 	}
 }
@@ -575,9 +663,12 @@ func (s *Server) handle(u *user, typ uint16, payload []byte) error {
 	switch typ {
 	case msgPing:
 		m, _ := pbParse(payload)
-		b := pbBuf(nil).Uint(1, m.uint(1))
+		b := pbBuf(nil).Uint(pingTimestamp, m.uint(pingTimestamp))
 		if u.crypt != nil {
-			b = b.Uint(2, uint64(u.crypt.good.Load())).Uint(3, uint64(u.crypt.late.Load())).Uint(4, uint64(u.crypt.lost.Load())).Uint(5, 0)
+			b = b.Uint(pingGood, uint64(u.crypt.good.Load())).
+				Uint(pingLate, uint64(u.crypt.late.Load())).
+				Uint(pingLost, uint64(u.crypt.lost.Load())).
+				Uint(pingResync, 0)
 		}
 		u.send(msgPing, b)
 	case msgUDPTunnel:
@@ -591,62 +682,70 @@ func (s *Server) handle(u *user, typ uint16, payload []byte) error {
 		if err != nil {
 			return nil
 		}
-		id := uint32(m.uint(1))
-		if id < 1 || id > 30 {
+		id := uint32(m.uint(voiceTargetID))
+		if id < 1 || id > maxVoiceTargetID {
 			return nil
 		}
 		var t target
-		for _, raw := range m.all(2) {
+		for _, raw := range m.all(voiceTargetTargets) {
 			tm, err := pbParse(raw)
 			if err != nil {
 				continue
 			}
-			for _, sid := range tm.uints(1) {
+			for _, sid := range tm.uints(targetSession) {
 				t.sessions = append(t.sessions, uint32(sid))
 			}
-			if tm.has(2) {
-				t.channels = append(t.channels, uint32(tm.uint(2)))
-				t.children = t.children || tm.bool(5)
+			if tm.has(targetChannel) {
+				t.channels = append(t.channels, uint32(tm.uint(targetChannel)))
+				t.children = t.children || tm.bool(targetChildren)
 			}
 		}
 		s.mu.Lock()
 		if len(t.sessions)+len(t.channels) == 0 {
 			delete(u.targets, id)
-		} else if len(u.targets) < 30 {
+		} else if len(u.targets) < maxVoiceTargetID {
 			u.targets[id] = t
 		}
 		s.mu.Unlock()
 	case msgPermissionQuery:
 		m, _ := pbParse(payload)
-		id := uint32(m.uint(1))
+		id := uint32(m.uint(permissionQueryChannel))
 		s.mu.Lock()
 		c, ok := s.channels[id]
 		s.mu.Unlock()
 		if ok {
-			u.send(msgPermissionQuery, pbBuf(nil).Uint(1, uint64(id)).Uint(2, s.perms(u, c)))
+			u.send(
+				msgPermissionQuery,
+				pbBuf(nil).Uint(permissionQueryChannel, uint64(id)).Uint(permissionQueryPermissions, s.perms(u, c)),
+			)
 		}
 	case msgCryptSetup:
 		m, _ := pbParse(payload)
-		if civ := m.bytes(2); len(civ) == 16 {
+		if civ := m.bytes(cryptSetupClientNonce); len(civ) == 16 {
 			u.crypt.mu.Lock()
 			copy(u.crypt.decryptIV[:], civ)
 			u.crypt.mu.Unlock()
 		} else {
-			u.send(msgCryptSetup, pbBuf(nil).Bytes(3, u.crypt.encryptIV[:]))
+			u.send(msgCryptSetup, pbBuf(nil).Bytes(cryptSetupServerNonce, u.crypt.encryptIV[:]))
 		}
 	case msgUserStats:
 		m, _ := pbParse(payload)
-		sid := uint32(m.uint(1))
+		sid := uint32(m.uint(userStatsSession))
 		s.mu.Lock()
 		o, ok := s.users[sid]
 		s.mu.Unlock()
 		if ok {
-			b := pbBuf(nil).Uint(1, uint64(sid)).Uint(16, uint64(time.Since(o.since)/time.Second)).Uint(17, uint64(time.Since(time.Unix(0, o.lastSeen.Load()))/time.Second)).Bool(19, o.opus)
+			b := pbBuf(
+				nil,
+			).Uint(userStatsSession, uint64(sid)).
+				Uint(userStatsOnlineSeconds, uint64(time.Since(o.since)/time.Second)).
+				Uint(userStatsIdleSeconds, uint64(time.Since(time.Unix(0, o.lastSeen.Load()))/time.Second)).
+				Bool(userStatsOpus, o.opus)
 			u.send(msgUserStats, b)
 		}
 	case msgRequestBlob:
 		m, _ := pbParse(payload)
-		for _, sid := range m.uints(2) {
+		for _, sid := range m.uints(requestBlobUserComment) {
 			s.mu.Lock()
 			o, ok := s.users[uint32(sid)]
 			var comment string
@@ -655,24 +754,42 @@ func (s *Server) handle(u *user, typ uint16, payload []byte) error {
 			}
 			s.mu.Unlock()
 			if ok {
-				u.send(msgUserState, pbBuf(nil).Uint(1, sid).Str(14, comment))
+				u.send(msgUserState, pbBuf(nil).Uint(userStateSession, sid).Str(userStateComment, comment))
 			}
 		}
-		for _, cid := range m.uints(3) {
+		for _, cid := range m.uints(requestBlobChannelDescription) {
 			s.mu.Lock()
 			c, ok := s.channels[uint32(cid)]
 			s.mu.Unlock()
 			if ok {
-				u.send(msgChannelState, pbBuf(nil).Uint(1, cid).Str(5, c.Description))
+				u.send(
+					msgChannelState,
+					pbBuf(nil).Uint(channelStateChannel, cid).Str(channelStateDescription, c.Description),
+				)
 			}
 		}
-	case msgACL, msgBanList, msgQueryUsers, msgUserList, msgChannelState, msgChannelRemove, msgContextAction, msgUserRemove:
+	case msgACL,
+		msgBanList,
+		msgQueryUsers,
+		msgUserList,
+		msgChannelState,
+		msgChannelRemove,
+		msgContextAction,
+		msgUserRemove:
 		if typ == msgUserRemove && u.admin {
 			m, _ := pbParse(payload)
-			s.Kick(uint32(m.uint(1)), firstNonEmpty(m.str(3), "removed by "+u.name))
+			s.Kick(uint32(m.uint(userRemoveSession)), firstNonEmpty(m.str(userRemoveReason), "removed by "+u.name))
 			return nil
 		}
-		u.send(msgPermissionDenied, pbBuf(nil).Uint(5, 1).Uint(1, permWrite).Uint(3, uint64(u.session)).Str(4, "managed by the TAK server"))
+		u.send(
+			msgPermissionDenied,
+			pbBuf(
+				nil,
+			).Uint(permissionDeniedType, denyPermission).
+				Uint(permissionDeniedPermission, permWrite).
+				Uint(permissionDeniedSession, uint64(u.session)).
+				Str(permissionDeniedReason, "managed by the TAK server"),
+		)
 	}
 	return nil
 }
@@ -692,8 +809,8 @@ func (s *Server) userState(u *user, payload []byte) error {
 		return nil
 	}
 	sid := u.session
-	if m.has(1) {
-		sid = uint32(m.uint(1))
+	if m.has(userStateSession) {
+		sid = uint32(m.uint(userStateSession))
 	}
 	s.mu.Lock()
 	t, ok := s.users[sid]
@@ -704,70 +821,85 @@ func (s *Server) userState(u *user, payload []byte) error {
 	self := t == u
 	if !self && !u.admin {
 		s.mu.Unlock()
-		u.send(msgPermissionDenied, pbBuf(nil).Uint(5, 1).Uint(1, permMove).Uint(3, uint64(sid)))
+		u.send(
+			msgPermissionDenied,
+			pbBuf(
+				nil,
+			).Uint(permissionDeniedType, denyPermission).
+				Uint(permissionDeniedPermission, permMove).
+				Uint(permissionDeniedSession, uint64(sid)),
+		)
 		return nil
 	}
-	out := pbBuf(nil).Uint(1, uint64(sid)).Uint(2, uint64(u.session))
+	out := pbBuf(nil).Uint(userStateSession, uint64(sid)).Uint(userStateActor, uint64(u.session))
 	changed := false
-	if m.has(5) {
-		cid := uint32(m.uint(5))
+	if m.has(userStateChannel) {
+		cid := uint32(m.uint(userStateChannel))
 		c, ok := s.channels[cid]
 		if !ok || !s.canEnter(t, c) {
 			s.mu.Unlock()
-			u.send(msgPermissionDenied, pbBuf(nil).Uint(5, 1).Uint(1, permEnter).Uint(2, uint64(cid)).Uint(3, uint64(sid)))
+			u.send(
+				msgPermissionDenied,
+				pbBuf(
+					nil,
+				).Uint(permissionDeniedType, denyPermission).
+					Uint(permissionDeniedPermission, permEnter).
+					Uint(permissionDeniedChannel, uint64(cid)).
+					Uint(permissionDeniedSession, uint64(sid)),
+			)
 			return nil
 		}
 		t.channel = cid
-		out = out.Uint(5, uint64(cid))
+		out = out.Uint(userStateChannel, uint64(cid))
 		changed = true
 	}
-	if self && m.has(9) {
-		t.selfMute = m.bool(9)
+	if self && m.has(userStateSelfMute) {
+		t.selfMute = m.bool(userStateSelfMute)
 		if !t.selfMute {
 			t.selfDeaf = false
 		}
-		out = out.Bool(9, t.selfMute)
+		out = out.Bool(userStateSelfMute, t.selfMute)
 		changed = true
 	}
-	if self && m.has(10) {
-		t.selfDeaf = m.bool(10)
+	if self && m.has(userStateSelfDeaf) {
+		t.selfDeaf = m.bool(userStateSelfDeaf)
 		if t.selfDeaf {
 			t.selfMute = true
-			out = out.Bool(9, true)
+			out = out.Bool(userStateSelfMute, true)
 		}
-		out = out.Bool(10, t.selfDeaf)
+		out = out.Bool(userStateSelfDeaf, t.selfDeaf)
 		changed = true
 	}
-	if u.admin && !self && m.has(6) {
-		t.mute = m.bool(6)
-		out = out.Bool(6, t.mute)
+	if u.admin && !self && m.has(userStateMute) {
+		t.mute = m.bool(userStateMute)
+		out = out.Bool(userStateMute, t.mute)
 		changed = true
 	}
-	if u.admin && !self && m.has(7) {
-		t.deaf = m.bool(7)
-		out = out.Bool(7, t.deaf)
+	if u.admin && !self && m.has(userStateDeaf) {
+		t.deaf = m.bool(userStateDeaf)
+		out = out.Bool(userStateDeaf, t.deaf)
 		changed = true
 	}
-	if self && m.has(14) {
-		c := m.str(14)
-		if len(c) > maxComment {
-			c = c[:maxComment]
+	if self && m.has(userStateComment) {
+		c := m.str(userStateComment)
+		if len(c) > maxCommentChars {
+			c = c[:maxCommentChars]
 		}
 		t.comment = c
-		out = out.Str(14, c)
+		out = out.Str(userStateComment, c)
 		changed = true
 	}
 	if self {
-		for _, id := range m.uints(21) {
+		for _, id := range m.uints(userStateListenAdd) {
 			if c, ok := s.channels[uint32(id)]; ok && s.canEnter(t, c) && len(t.listening) < 32 {
 				t.listening[uint32(id)] = true
-				out = out.Uint(21, id)
+				out = out.Uint(userStateListenAdd, id)
 				changed = true
 			}
 		}
-		for _, id := range m.uints(22) {
+		for _, id := range m.uints(userStateListenRemove) {
 			delete(t.listening, uint32(id))
-			out = out.Uint(22, id)
+			out = out.Uint(userStateListenRemove, id)
 			changed = true
 		}
 	}
@@ -792,26 +924,26 @@ func (s *Server) textMessage(u *user, payload []byte) {
 	if err != nil {
 		return
 	}
-	text := m.str(5)
+	text := m.str(textMessageMessage)
 	if text == "" {
 		return
 	}
-	if len(text) > maxImageText || (len(text) > maxText && !strings.Contains(text, "<img")) {
-		u.send(msgPermissionDenied, pbBuf(nil).Uint(5, 4))
+	if len(text) > maxImageTextChars || (len(text) > maxTextChars && !strings.Contains(text, "<img")) {
+		u.send(msgPermissionDenied, pbBuf(nil).Uint(permissionDeniedType, denyTextTooLong))
 		return
 	}
 	s.mu.Lock()
 	recipients := map[*user]bool{}
-	for _, sid := range m.uints(2) {
+	for _, sid := range m.uints(textMessageSession) {
 		if o, ok := s.users[uint32(sid)]; ok {
 			recipients[o] = true
 		}
 	}
 	chans := map[uint32]bool{}
-	for _, cid := range m.uints(3) {
+	for _, cid := range m.uints(textMessageChannel) {
 		chans[uint32(cid)] = true
 	}
-	for _, cid := range m.uints(4) {
+	for _, cid := range m.uints(textMessageTree) {
 		s.channelTree(uint32(cid), chans)
 	}
 	for cid := range chans {
@@ -827,17 +959,17 @@ func (s *Server) textMessage(u *user, payload []byte) {
 	}
 	delete(recipients, u)
 	s.mu.Unlock()
-	msg := pbBuf(nil).Uint(1, uint64(u.session))
-	for _, sid := range m.uints(2) {
-		msg = msg.Uint(2, sid)
+	msg := pbBuf(nil).Uint(textMessageActor, uint64(u.session))
+	for _, sid := range m.uints(textMessageSession) {
+		msg = msg.Uint(textMessageSession, sid)
 	}
-	for _, cid := range m.uints(3) {
-		msg = msg.Uint(3, cid)
+	for _, cid := range m.uints(textMessageChannel) {
+		msg = msg.Uint(textMessageChannel, cid)
 	}
-	for _, cid := range m.uints(4) {
-		msg = msg.Uint(4, cid)
+	for _, cid := range m.uints(textMessageTree) {
+		msg = msg.Uint(textMessageTree, cid)
 	}
-	msg = msg.Str(5, text)
+	msg = msg.Str(textMessageMessage, text)
 	for o := range recipients {
 		o.send(msgTextMessage, msg)
 	}
@@ -856,7 +988,18 @@ func appendVarint(b []byte, v uint64) []byte {
 	case v < 0x100000000:
 		return append(b, 0xf0, byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
 	}
-	return append(b, 0xf4, byte(v>>56), byte(v>>48), byte(v>>40), byte(v>>32), byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
+	return append(
+		b,
+		0xf4,
+		byte(v>>56),
+		byte(v>>48),
+		byte(v>>40),
+		byte(v>>32),
+		byte(v>>24),
+		byte(v>>16),
+		byte(v>>8),
+		byte(v),
+	)
 }
 
 func (s *Server) voice(u *user, data []byte, viaUDP bool) {
@@ -888,7 +1031,7 @@ func (s *Server) voice(u *user, data []byte, viaUDP bool) {
 		dests = append(dests, dest{o, flag})
 	}
 	switch {
-	case tgt == 31:
+	case tgt == serverLoopbackTarget:
 		dests = append(dests, dest{u, 0})
 	case tgt == 0:
 		if c, ok := s.channels[u.channel]; ok && s.canEnter(u, c) {

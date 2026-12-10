@@ -42,25 +42,16 @@ type VideoFeed struct {
 	Active         bool      `json:"active"`
 }
 
-func defaultPort(proto string) int {
-	switch strings.ToLower(proto) {
-	case "rtsp", "rtsps":
-		return 554
-	case "rtmp":
-		return 1935
-	case "rtmps":
-		return 443
-	case "srt":
-		return 8890
-	case "http", "hls":
-		return 80
-	case "https":
-		return 443
-	case "udp", "rtp":
-		return 1234
-	}
-	return 0
+// The port each video protocol uses when a source address leaves it out.
+var defaultVideoPorts = map[string]int{
+	"rtsp": 554, "rtsps": 554,
+	"rtmp": 1935, "rtmps": 443,
+	"srt":  8890,
+	"http": 80, "hls": 80, "https": 443,
+	"udp": 1234, "rtp": 1234,
 }
+
+func defaultPort(proto string) int { return defaultVideoPorts[strings.ToLower(proto)] }
 
 func (v VideoFeed) URL() string {
 	proto := firstNonEmpty(strings.ToLower(v.Protocol), "rtsp")
@@ -200,7 +191,9 @@ func (s *Server) vcmPost(w http.ResponseWriter, r *http.Request) {
 			return ""
 		}
 		f := VideoFeed{
-			UID: get("uid"), Alias: get("alias"), Protocol: get("protocol"), Address: get("address"), Path: get("path"),
+			UID: get(
+				"uid",
+			), Alias: get("alias"), Protocol: get("protocol"), Address: get("address"), Path: get("path"),
 			RoverPort: get("roverPort"), IgnoreKLV: strings.EqualFold(get("ignoreEmbeddedKLV"), "true"),
 			PreferredMAC: get("preferredMacAddress"), PreferredIface: get("preferredInterfaceAddress"),
 			Buffer: get("buffer"), Timeout: get("timeout"), RTSPReliable: get("rtspReliable"),
@@ -217,7 +210,10 @@ func (s *Server) vcmPost(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		s.videos.Put(f)
+		err := s.videos.Put(f)
+		if s.saveFailed(w, "video feed", err) {
+			return
+		}
 		s.log.Info("video feed saved", "alias", f.Alias, "by", id.Name)
 	}
 	w.WriteHeader(http.StatusOK)
@@ -231,7 +227,14 @@ func (s *Server) videoJSON(f VideoFeed) map[string]any {
 		"thumbnail": f.Thumbnail, "classification": f.Classification, "latitude": f.Lat, "longitude": f.Lon,
 		"fov": f.FOV, "heading": f.Heading, "range": f.Range, "width": 0, "height": 0, "bitrate": 0,
 	}
-	return map[string]any{"uuid": f.UID, "active": true, "alias": firstNonEmpty(f.Alias, f.UID), "thumbnail": f.Thumbnail, "classification": f.Classification, "feeds": []any{feed}}
+	return map[string]any{
+		"uuid":           f.UID,
+		"active":         true,
+		"alias":          firstNonEmpty(f.Alias, f.UID),
+		"thumbnail":      f.Thumbnail,
+		"classification": f.Classification,
+		"feeds":          []any{feed},
+	}
 }
 
 func (s *Server) videoList(w http.ResponseWriter, r *http.Request) {
@@ -295,7 +298,10 @@ func (s *Server) videoPost(w http.ResponseWriter, r *http.Request) {
 			f.Timeout, f.Buffer, f.RTSPReliable = fd.NetworkTimeout, fd.BufferTime, fd.RTSPReliable
 			f.Lat, f.Lon, f.FOV, f.Heading, f.Range = fd.Latitude, fd.Longitude, fd.FOV, fd.Heading, fd.Range
 			f.Groups, f.Creator, f.Active = s.identityGroups(id), id.Name, true
-			s.videos.Put(f)
+			err := s.videos.Put(f)
+			if s.saveFailed(w, "video feed", err) {
+				return
+			}
 		}
 	}
 	w.WriteHeader(http.StatusOK)
@@ -309,7 +315,11 @@ func (s *Server) videoDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	id := identityOf(r)
 	if !id.Admin && f.Creator != id.Name {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the creator or an administrator can delete this feed"})
+		writeJSON(
+			w,
+			http.StatusForbidden,
+			map[string]string{"error": "only the creator or an administrator can delete this feed"},
+		)
 		return
 	}
 	s.videos.Delete(f.UID)
@@ -325,10 +335,30 @@ func (s *Server) VideoEvent(f VideoFeed) *cot.Event {
 		e.Point.Lon = lon
 	}
 	e.Detail.AddNew("contact", "callsign", firstNonEmpty(f.Alias, f.UID))
-	e.Detail.AddNew("__video", "url", f.URL()).Add(xmltree.New("ConnectionEntry",
-		"networkTimeout", firstNonEmpty(f.Timeout, "12000"), "uid", f.UID, "path", f.Path, "protocol", firstNonEmpty(f.Protocol, "rtsp"),
-		"bufferTime", firstNonEmpty(f.Buffer, "-1"), "address", f.Address, "port", strconv.Itoa(f.Port),
-		"roverPort", firstNonEmpty(f.RoverPort, "-1"), "rtspReliable", firstNonEmpty(f.RTSPReliable, "0"),
-		"ignoreEmbeddedKLV", strconv.FormatBool(f.IgnoreKLV), "alias", firstNonEmpty(f.Alias, f.UID)))
+	e.Detail.AddNew("__video", "url", f.URL()).Add(xmltree.New(
+		"ConnectionEntry",
+		"networkTimeout",
+		firstNonEmpty(f.Timeout, "12000"),
+		"uid",
+		f.UID,
+		"path",
+		f.Path,
+		"protocol",
+		firstNonEmpty(f.Protocol, "rtsp"),
+		"bufferTime",
+		firstNonEmpty(f.Buffer, "-1"),
+		"address",
+		f.Address,
+		"port",
+		strconv.Itoa(f.Port),
+		"roverPort",
+		firstNonEmpty(f.RoverPort, "-1"),
+		"rtspReliable",
+		firstNonEmpty(f.RTSPReliable, "0"),
+		"ignoreEmbeddedKLV",
+		strconv.FormatBool(f.IgnoreKLV),
+		"alias",
+		firstNonEmpty(f.Alias, f.UID),
+	))
 	return e
 }

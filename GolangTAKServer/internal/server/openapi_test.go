@@ -66,7 +66,8 @@ func TestOpenAPIDocument(t *testing.T) {
 	}
 
 	st, y := doReq(t, http.DefaultClient, "GET", plainURL(s, "/v3/api-docs.yaml"), nil, admin)
-	if st != http.StatusOK || !strings.Contains(string(y), "\"openapi\": \"3.1.0\"") || !strings.Contains(string(y), "\"/Marti/api/missions/{name}\":") {
+	if st != http.StatusOK || !strings.Contains(string(y), "\"openapi\": \"3.1.0\"") ||
+		!strings.Contains(string(y), "\"/Marti/api/missions/{name}\":") {
 		t.Fatalf("yaml %d %.300s", st, y)
 	}
 	req, _ := http.NewRequest("GET", plainURL(s, "/swagger-ui/index.html"), nil)
@@ -78,7 +79,8 @@ func TestOpenAPIDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "script-src 'self'") {
+	if resp.StatusCode != http.StatusOK ||
+		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Fatalf("explorer %d %v", resp.StatusCode, resp.Header)
 	}
 	if st, _ := doReq(t, http.DefaultClient, "GET", plainURL(s, "/assets/api.js"), nil, nil); st != http.StatusOK {
@@ -101,7 +103,14 @@ func TestDocumentedSubRoutesAreHandled(t *testing.T) {
 }
 
 func TestRouteTagAndHumanize(t *testing.T) {
-	cases := map[string]string{"/Marti/api/missions/{name}": "Marti missions", "/Marti/sync/content": "Marti sync", "/api/users/{name}": "users", "/metrics": "metrics", "/": "dashboard", "/Marti/api/{x}": "Marti api"}
+	cases := map[string]string{
+		"/Marti/api/missions/{name}": "Marti missions",
+		"/Marti/sync/content":        "Marti sync",
+		"/api/users/{name}":          "users",
+		"/metrics":                   "metrics",
+		"/":                          "dashboard",
+		"/Marti/api/{x}":             "Marti api",
+	}
 	for in, want := range cases {
 		if got := routeTag(in); got != want {
 			t.Errorf("routeTag(%q) = %q, want %q", in, got, want)

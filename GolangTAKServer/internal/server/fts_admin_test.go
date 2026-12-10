@@ -28,7 +28,11 @@ func TestFreeTAKAdminAPI(t *testing.T) {
 		return doReq(t, http.DefaultClient, method, api+path, rd, hdr)
 	}
 
-	st, body := call("POST", "/ManageSystemUser/postSystemUser", `{"systemUsers":[{"Name":"bravo","Group":"Blue, Red","Password":"Bravo-Pass-2026","Certs":"true"},{"Name":"charlie","Group":"Blue"}]}`)
+	st, body := call(
+		"POST",
+		"/ManageSystemUser/postSystemUser",
+		`{"systemUsers":[{"Name":"bravo","Group":"Blue, Red","Password":"Bravo-Pass-2026","Certs":"true"},{"Name":"charlie","Group":"Blue"}]}`,
+	)
 	if st != http.StatusCreated {
 		t.Fatalf("post users: %d %s", st, body)
 	}
@@ -36,7 +40,8 @@ func TestFreeTAKAdminAPI(t *testing.T) {
 		SystemUsers []map[string]string `json:"systemUsers"`
 	}
 	json.Unmarshal(body, &created)
-	if len(created.SystemUsers) != 2 || !strings.Contains(created.SystemUsers[0]["CertificatePackage"], "/dl/") || created.SystemUsers[1]["Password"] == "" {
+	if len(created.SystemUsers) != 2 || !strings.Contains(created.SystemUsers[0]["CertificatePackage"], "/dl/") ||
+		created.SystemUsers[1]["Password"] == "" {
 		t.Fatalf("created: %s", body)
 	}
 	if u, ok := s.dir.User("bravo"); !ok || len(u.In) != 2 {
@@ -65,7 +70,8 @@ func TestFreeTAKAdminAPI(t *testing.T) {
 		t.Fatalf("fed post: %d %s", st, body)
 	}
 	_, body = call("GET", "/FederationTable", "")
-	if !strings.Contains(string(body), `"address":"10.1.2.3"`) || !strings.Contains(string(body), `"status":"Disabled"`) {
+	if !strings.Contains(string(body), `"address":"10.1.2.3"`) ||
+		!strings.Contains(string(body), `"status":"Disabled"`) {
 		t.Fatalf("fed get: %s", body)
 	}
 	if p := s.Config().Peers; len(p) != 1 || p[0].URL != "fed://10.1.2.3:9000" || p[0].Enabled {
@@ -77,7 +83,14 @@ func TestFreeTAKAdminAPI(t *testing.T) {
 	}
 
 	tmpl := `<checklist><checklistDetails><name>Comms check</name><description>Radio checks</description></checklistDetails><checklistColumns/><checklistTasks><checklistTask><value>Radio 1</value></checklistTask></checklistTasks></checklist>`
-	st, body = doReq(t, http.DefaultClient, "POST", api+"/ExCheckTable?clientUid=ANDROID-1", strings.NewReader(tmpl), map[string]string{"Content-Type": "application/xml", "Authorization": "Bearer " + secret})
+	st, body = doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		api+"/ExCheckTable?clientUid=ANDROID-1",
+		strings.NewReader(tmpl),
+		map[string]string{"Content-Type": "application/xml", "Authorization": "Bearer " + secret},
+	)
 	if st != 200 {
 		t.Fatalf("excheck post: %d %s", st, body)
 	}
@@ -91,7 +104,11 @@ func TestFreeTAKAdminAPI(t *testing.T) {
 		t.Fatalf("template not deleted: %s", body)
 	}
 
-	st, body = call("POST", "/ManageKML/postKML", `{"name":"Water point","latitude":38.91,"longitude":-77.02,"body":{"Capacity":"500 L","Status":"open"}}`)
+	st, body = call(
+		"POST",
+		"/ManageKML/postKML",
+		`{"name":"Water point","latitude":38.91,"longitude":-77.02,"body":{"Capacity":"500 L","Status":"open"}}`,
+	)
 	if st != 200 {
 		t.Fatalf("kml: %d %s", st, body)
 	}
@@ -104,13 +121,29 @@ func TestFreeTAKAdminAPI(t *testing.T) {
 		}
 		return false
 	})
-	call("POST", "/ManageGeoObject/postGeoObject", `{"latitude":38.95,"longitude":-77.05,"attitude":"hostile","geoObject":"Ground","name":"Inside"}`)
-	call("POST", "/ManageGeoObject/postGeoObject", `{"latitude":40.5,"longitude":-75.0,"attitude":"hostile","geoObject":"Ground","name":"Outside"}`)
+	call(
+		"POST",
+		"/ManageGeoObject/postGeoObject",
+		`{"latitude":38.95,"longitude":-77.05,"attitude":"hostile","geoObject":"Ground","name":"Inside"}`,
+	)
+	call(
+		"POST",
+		"/ManageGeoObject/postGeoObject",
+		`{"latitude":40.5,"longitude":-75.0,"attitude":"hostile","geoObject":"Ground","name":"Outside"}`,
+	)
 	waitFor(t, "objects cached", 3*time.Second, func() bool {
 		_, b := call("GET", "/ManageGeoObject/getGeoObjectByZone?north=39&south=38.9&east=-77&west=-77.1", "")
 		return strings.Contains(string(b), "Inside")
 	})
-	_, body = call("GET", "/ManageGeoObject/getGeoObjectByZone?zone="+strings.ReplaceAll("-77.1 38.9,-77.0 38.9,-77.0 39.0,-77.1 39.0", " ", "%20"), "")
+	_, body = call(
+		"GET",
+		"/ManageGeoObject/getGeoObjectByZone?zone="+strings.ReplaceAll(
+			"-77.1 38.9,-77.0 38.9,-77.0 39.0,-77.1 39.0",
+			" ",
+			"%20",
+		),
+		"",
+	)
 	if !strings.Contains(string(body), "Inside") || strings.Contains(string(body), "Outside") {
 		t.Fatalf("zone polygon: %s", body)
 	}

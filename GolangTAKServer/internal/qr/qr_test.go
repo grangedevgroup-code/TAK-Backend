@@ -17,7 +17,7 @@ var samples = []string{
 	"éè unicode 中文",
 }
 
-func TestStructure(t *testing.T) {
+func TestEncodedCodesHaveValidStructureAtEveryLevel(t *testing.T) {
 	for _, s := range samples {
 		for l := L; l <= H; l++ {
 			c, err := Encode(s, l)
@@ -51,8 +51,14 @@ func TestStructure(t *testing.T) {
 	}
 }
 
-func TestAlignment(t *testing.T) {
-	want := map[int][]int{2: {6, 18}, 7: {6, 22, 38}, 14: {6, 26, 46, 66}, 32: {6, 34, 60, 86, 112, 138}, 40: {6, 30, 58, 86, 114, 142, 170}}
+func TestAlignmentPositionsMatchTheStandard(t *testing.T) {
+	want := map[int][]int{
+		2:  {6, 18},
+		7:  {6, 22, 38},
+		14: {6, 26, 46, 66},
+		32: {6, 34, 60, 86, 112, 138},
+		40: {6, 30, 58, 86, 114, 142, 170},
+	}
 	for v, w := range want {
 		got := alignmentPositions(v, v*4+17)
 		if fmt.Sprint(got) != fmt.Sprint(w) {
@@ -61,14 +67,16 @@ func TestAlignment(t *testing.T) {
 	}
 }
 
-func TestRenderers(t *testing.T) {
+func TestRenderersProduceSVGPNGAndTerminalOutput(t *testing.T) {
 	c, _ := Encode("test", M)
-	if !strings.HasPrefix(c.SVG(4, 4), "<svg") || len(c.PNG(4, 4)) < 100 || !strings.Contains(c.Terminal(2, ""), "█") || !strings.Contains(c.ASCII(1, ""), "##") {
+	if !strings.HasPrefix(c.SVG(4, 4), "<svg") || len(c.PNG(4, 4)) < 100 ||
+		!strings.Contains(c.Terminal(2, ""), "█") ||
+		!strings.Contains(c.ASCII(1, ""), "##") {
 		t.Fatal("renderers")
 	}
 }
 
-func TestDump(t *testing.T) {
+func TestDumpCodesForExternalVerification(t *testing.T) {
 	dir := os.Getenv("QR_DUMP_DIR")
 	if dir == "" {
 		t.Skip("set QR_DUMP_DIR to export codes for external verification")

@@ -24,6 +24,8 @@ func TestCronSchedule(t *testing.T) {
 		{"30 2 * * MON-FRI", "2026-10-19 02:30", true},
 		{"30 2 * * MON-FRI", "2026-10-18 02:30", false},
 		{"0 0 1 JAN ?", "2027-01-01 00:00", true},
+		{"0 9 * * 7", "2026-10-18 09:00", true},
+		{"0 9 * * 7", "2026-10-19 09:00", false},
 		{"-", "2026-10-18 13:00", false},
 	}
 	for _, c := range cases {
@@ -31,7 +33,7 @@ func TestCronSchedule(t *testing.T) {
 			t.Errorf("%q at %s = %v, want %v", c.expr, c.when, got, c.want)
 		}
 	}
-	for _, bad := range []string{"* * *", "61 * * * *", "* 25 * * *", "a b c d e"} {
+	for _, bad := range []string{"* * *", "61 * * * *", "* 25 * * *", "* * 0 * *", "* * 32 * *", "* * * 13 *", "* * * * 8", "a b c d e"} {
 		if validSchedule(bad) == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -46,13 +48,16 @@ func TestRetentionAPIAndMissionArchive(t *testing.T) {
 		st, b := doReq(t, http.DefaultClient, method, plainURL(s, path), strings.NewReader(body), a)
 		return st, string(b)
 	}
-	if st, b := do("PUT", "/Marti/api/retention/policy", `{"cot":240,"geochat":48,"missionpackages":null,"files":25}`); st != 200 || !strings.Contains(b, `"cot":240`) || !strings.Contains(b, `"files":48`) {
+	if st, b := do("PUT", "/Marti/api/retention/policy", `{"cot":240,"geochat":48,"missionpackages":null,"files":25}`); st != 200 ||
+		!strings.Contains(b, `"cot":240`) ||
+		!strings.Contains(b, `"files":48`) {
 		t.Fatalf("policy: %d %s", st, b)
 	}
 	if r := s.Config().Retention; r.HistoryDays != 10 || r.GeoChatDays != 2 || r.FileDays != 2 {
 		t.Fatalf("policy not saved: %+v", r)
 	}
-	if st, _ := do("PUT", "/Marti/api/retention/service/schedule", `"0 0 3 * * *"`); st != 200 || s.Config().Retention.Schedule != "0 0 3 * * *" {
+	if st, _ := do("PUT", "/Marti/api/retention/service/schedule", `"0 0 3 * * *"`); st != 200 ||
+		s.Config().Retention.Schedule != "0 0 3 * * *" {
 		t.Fatalf("schedule: %d %q", st, s.Config().Retention.Schedule)
 	}
 	if st, _ := do("PUT", "/Marti/api/retention/service/schedule", `"nonsense"`); st != 400 {

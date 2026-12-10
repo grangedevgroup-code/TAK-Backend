@@ -21,9 +21,30 @@ func TestADSBEventMapping(t *testing.T) {
 		remark   string
 		hae      float64
 	}{
-		{`{"hex":"a1b2c3","flight":"UAL123  ","r":"N12345","t":"B738","alt_baro":35000,"alt_geom":35500,"gs":450,"track":90,"lat":40.7,"lon":-74.0,"squawk":"1200","category":"A3"}`, "ICAO-A1B2C3", "a-n-A-C-F", "UAL123", "Type B738", 35500 * feetToMeters},
-		{`{"hex":"ae1234","r":"12-3456","alt_baro":"ground","lat":38.8,"lon":-77.0,"category":"A7","dbFlags":1}`, "ICAO-AE1234", "a-n-A-M-H", "12-3456", "Military", 0},
-		{`{"hex":"~2d0001","flight":"","alt_baro":1200,"lat":1,"lon":2,"squawk":"7700","emergency":"general"}`, "ICAO-2D0001", "a-n-A-C-F", "2D0001", "EMERGENCY GENERAL", 1200 * feetToMeters},
+		{
+			`{"hex":"a1b2c3","flight":"UAL123  ","r":"N12345","t":"B738","alt_baro":35000,"alt_geom":35500,"gs":450,"track":90,"lat":40.7,"lon":-74.0,"squawk":"1200","category":"A3"}`,
+			"ICAO-A1B2C3",
+			"a-n-A-C-F",
+			"UAL123",
+			"Type B738",
+			35500 * feetToMeters,
+		},
+		{
+			`{"hex":"ae1234","r":"12-3456","alt_baro":"ground","lat":38.8,"lon":-77.0,"category":"A7","dbFlags":1}`,
+			"ICAO-AE1234",
+			"a-n-A-M-H",
+			"12-3456",
+			"Military",
+			0,
+		},
+		{
+			`{"hex":"~2d0001","flight":"","alt_baro":1200,"lat":1,"lon":2,"squawk":"7700","emergency":"general"}`,
+			"ICAO-2D0001",
+			"a-n-A-C-F",
+			"2D0001",
+			"EMERGENCY GENERAL",
+			1200 * feetToMeters,
+		},
 	}
 	for _, c := range cases {
 		var a adsbAircraft
@@ -64,7 +85,12 @@ func TestADSBEventMapping(t *testing.T) {
 
 func TestAISEventMapping(t *testing.T) {
 	var v map[string]any
-	json.Unmarshal([]byte(`{"MMSI":366999712,"TIME":"2026-10-07 20:00:00 GMT","LONGITUDE":-122.4,"LATITUDE":37.8,"COG":271.5,"SOG":12.3,"HEADING":270,"NAVSTAT":0,"IMO":9301234,"NAME":"PACIFIC TRADER@@","CALLSIGN":"WDC1234","TYPE":71,"DEST":"OAKLAND"}`), &v)
+	json.Unmarshal(
+		[]byte(
+			`{"MMSI":366999712,"TIME":"2026-10-07 20:00:00 GMT","LONGITUDE":-122.4,"LATITUDE":37.8,"COG":271.5,"SOG":12.3,"HEADING":270,"NAVSTAT":0,"IMO":9301234,"NAME":"PACIFIC TRADER@@","CALLSIGN":"WDC1234","TYPE":71,"DEST":"OAKLAND"}`,
+		),
+		&v,
+	)
 	e := aisEvent(v, time.Hour)
 	if e == nil || e.UID != "MMSI-366999712" || e.Type != "a-n-S-X-M-C" || e.Callsign() != "PACIFIC TRADER" {
 		t.Fatalf("event %v", e)
@@ -94,11 +120,23 @@ func TestADSBFeedPublishes(t *testing.T) {
 		gotPath.Store(r.URL.Path)
 		gotKey.Store(r.Header.Get("api-auth"))
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"ac":[{"hex":"c0ffee","flight":"TEST1","lat":45.5,"lon":-73.5,"alt_geom":1000,"gs":120,"track":10}],"msg":"No error"}`))
+		w.Write(
+			[]byte(
+				`{"ac":[{"hex":"c0ffee","flight":"TEST1","lat":45.5,"lon":-73.5,"alt_geom":1000,"gs":120,"track":10}],"msg":"No error"}`,
+			),
+		)
 	}))
 	defer fake.Close()
 	s := newTestServer(t, func(c *Config) {
-		c.Feeds.ADSB = ADSBFeed{Enabled: true, URL: fake.URL + "/v2/point", APIKey: "k1", Lat: 45.5, Lon: -73.5, RadiusNM: 10, IntervalSec: 5}
+		c.Feeds.ADSB = ADSBFeed{
+			Enabled:     true,
+			URL:         fake.URL + "/v2/point",
+			APIKey:      "k1",
+			Lat:         45.5,
+			Lon:         -73.5,
+			RadiusNM:    10,
+			IntervalSec: 5,
+		}
 	})
 	cl := dialTCP(t, s)
 	cl.send(saXML("ANDROID-feed", "FEED", 45, -73))

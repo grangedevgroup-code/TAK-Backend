@@ -50,7 +50,11 @@ func TestMessageFilters(t *testing.T) {
 	if e.D("contact") == nil {
 		t.Fatal("other details were removed")
 	}
-	rx.expectNone(func(e *cot.Event) bool { return e.UID == "filter-spi" || e.UID == "filter-unknown" }, "dropped types", 500*time.Millisecond)
+	rx.expectNone(
+		func(e *cot.Event) bool { return e.UID == "filter-spi" || e.UID == "filter-unknown" },
+		"dropped types",
+		500*time.Millisecond,
+	)
 }
 
 func TestLinkAreaFiltersBothWays(t *testing.T) {

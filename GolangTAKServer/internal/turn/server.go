@@ -26,6 +26,18 @@ const (
 	permissionLifetime = 5 * time.Minute
 	channelLifetime    = 10 * time.Minute
 	nonceLifetime      = time.Hour
+	janitorInterval    = 30 * time.Second
+	DefaultPort        = 3478
+	maxUDPBytes        = 65536
+	protocolUDP        = 17
+
+	// Default relay port range when none is configured.
+	DefaultRelayPortMin = 49160
+	DefaultRelayPortMax = 49200
+
+	// A nonce is a hex timestamp followed by the first 8 bytes of its keyed hash in hex.
+	nonceDigestBytes = 8
+	nonceDigestChars = 2 * nonceDigestBytes
 )
 
 type Config struct {
@@ -83,7 +95,7 @@ func Listen(addr string, cfg Config) (*Server, error) {
 		cfg.Realm = "golangtakserver"
 	}
 	if cfg.PortMin <= 0 || cfg.PortMax < cfg.PortMin {
-		cfg.PortMin, cfg.PortMax = 49160, 49200
+		cfg.PortMin, cfg.PortMax = DefaultRelayPortMin, DefaultRelayPortMax
 	}
 	if cfg.MaxPerUser <= 0 {
 		cfg.MaxPerUser = 10
@@ -127,7 +139,7 @@ func (s *Server) Allocations() int {
 
 func (s *Server) janitor() {
 	defer s.wg.Done()
-	t := time.NewTicker(30 * time.Second)
+	t := time.NewTicker(janitorInterval)
 	defer t.Stop()
 	for {
 		select {
@@ -148,7 +160,7 @@ func (s *Server) janitor() {
 
 func (s *Server) serve() {
 	defer s.wg.Done()
-	buf := make([]byte, 65536)
+	buf := make([]byte, maxUDPBytes)
 	for {
 		n, from, err := s.conn.ReadFromUDP(buf)
 		if err != nil {
@@ -184,16 +196,16 @@ func (s *Server) send(to *net.UDPAddr, b []byte) { s.conn.WriteToUDP(b, to) }
 func (s *Server) nonce() string {
 	ts := strconv.FormatInt(time.Now().Unix(), 16)
 	h := sha256.Sum256(append(append([]byte(nil), s.nonceK...), ts...))
-	return ts + hex.EncodeToString(h[:8])
+	return ts + hex.EncodeToString(h[:nonceDigestBytes])
 }
 
 func (s *Server) nonceOK(n string) bool {
-	if len(n) < 17 {
+	if len(n) < nonceDigestChars+1 {
 		return false
 	}
-	ts := n[:len(n)-16]
+	ts := n[:len(n)-nonceDigestChars]
 	h := sha256.Sum256(append(append([]byte(nil), s.nonceK...), ts...))
-	if hex.EncodeToString(h[:8]) != n[len(n)-16:] {
+	if hex.EncodeToString(h[:nonceDigestBytes]) != n[len(n)-nonceDigestChars:] {
 		return false
 	}
 	t, err := strconv.ParseInt(ts, 16, 64)
@@ -338,7 +350,7 @@ func (s *Server) allocate(from *net.UDPAddr, m *message, key []byte, user string
 		return
 	}
 	tr, ok := m.get(attrRequestedTransport)
-	if !ok || len(tr) < 1 || tr[0] != 17 {
+	if !ok || len(tr) < 1 || tr[0] != protocolUDP {
 		s.fail(from, m, 442, "Unsupported Transport Protocol", key)
 		return
 	}
@@ -363,8 +375,18 @@ func (s *Server) allocate(from *net.UDPAddr, m *message, key []byte, user string
 	if life == 0 {
 		life = defaultLifetime
 	}
-	a := &allocation{key: allocKey(from), user: user, client: from, relay: relay, expires: time.Now().Add(life),
-		perms: map[string]time.Time{}, channels: map[uint16]*net.UDPAddr{}, byPeer: map[string]uint16{}, chExpire: map[uint16]time.Time{}, authKey: key}
+	a := &allocation{
+		key:      allocKey(from),
+		user:     user,
+		client:   from,
+		relay:    relay,
+		expires:  time.Now().Add(life),
+		perms:    map[string]time.Time{},
+		channels: map[uint16]*net.UDPAddr{},
+		byPeer:   map[string]uint16{},
+		chExpire: map[uint16]time.Time{},
+		authKey:  key,
+	}
 	s.mu.Lock()
 	s.allocs[a.key] = a
 	s.mu.Unlock()
@@ -526,7 +548,7 @@ func (s *Server) channelData(from *net.UDPAddr, b []byte) {
 
 func (s *Server) relayLoop(a *allocation) {
 	defer s.wg.Done()
-	buf := make([]byte, 65536)
+	buf := make([]byte, maxUDPBytes)
 	for {
 		n, peer, err := a.relay.ReadFromUDP(buf)
 		if err != nil {
@@ -549,7 +571,7 @@ func (s *Server) relayLoop(a *allocation) {
 			s.send(a.client, out)
 			continue
 		}
-		var txid [12]byte
+		var txid [txidLen]byte
 		rand.Read(txid[:])
 		bd := newBuilder(methodData, classIndication, txid)
 		bd.add(attrXorPeerAddress, xorAddr(peer, txid))

@@ -26,7 +26,14 @@ func TestTAKExtraEndpoints(t *testing.T) {
 
 	doReq(t, http.DefaultClient, "PUT", base+"/properties/dev-1", strings.NewReader(`{"color":"red"}`), admin)
 	doReq(t, http.DefaultClient, "PUT", base+"/properties/dev-1", strings.NewReader(`{"color":"blue"}`), admin)
-	doReq(t, http.DefaultClient, "PUT", base+"/properties/dev-1", strings.NewReader(`{"key":"role","value":"medic"}`), admin)
+	doReq(
+		t,
+		http.DefaultClient,
+		"PUT",
+		base+"/properties/dev-1",
+		strings.NewReader(`{"key":"role","value":"medic"}`),
+		admin,
+	)
 	if b := get(base+"/properties/dev-1/color", nil); !strings.Contains(b, `["red","blue"]`) {
 		t.Fatalf("property values: %s", b)
 	}
@@ -99,10 +106,20 @@ func TestTAKExtraEndpoints(t *testing.T) {
 
 func TestToolProfiles(t *testing.T) {
 	s := newTestServer(t, nil)
-	s.profiles.PutItem(ProfileItem{Kind: "pref", Key: "missionSyncAuto", Class: "Boolean", Value: "true", Tool: "missions"})
+	s.profiles.PutItem(
+		ProfileItem{Kind: "pref", Key: "missionSyncAuto", Class: "Boolean", Value: "true", Tool: "missions"},
+	)
 	s.profiles.PutItem(ProfileItem{Kind: "pref", Key: "plainPref", Value: "x", Enrollment: true})
-	st, body := doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/device/profile/tool/missions?clientUid=x"), nil, nil)
-	if st != 200 || !strings.HasPrefix(string(body), "PK") || !strings.Contains(string(body), "missionSyncAuto") && !strings.Contains(string(body), "preference.pref") {
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		plainURL(s, "/Marti/api/device/profile/tool/missions?clientUid=x"),
+		nil,
+		nil,
+	)
+	if st != 200 || !strings.HasPrefix(string(body), "PK") ||
+		!strings.Contains(string(body), "missionSyncAuto") && !strings.Contains(string(body), "preference.pref") {
 		t.Fatalf("tool profile: %d %q", st, body[:min(len(body), 80)])
 	}
 	if st, _ := doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/device/profile/tool/other?clientUid=x"), nil, nil); st != http.StatusNoContent {

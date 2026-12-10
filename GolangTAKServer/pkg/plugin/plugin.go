@@ -28,6 +28,12 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
+const (
+	maxErrorBodyBytes = 4096
+	maxRetryDelay     = 30 * time.Second
+	dialTimeout       = 15 * time.Second
+)
+
 // Event is one CoT event from the live stream.
 type Event struct {
 	UID      string    `json:"uid"`
@@ -70,7 +76,9 @@ type Plugin struct {
 }
 
 // ErrNotPlugin is returned by Load when the program was not started by GolangTAKServer.
-var ErrNotPlugin = errors.New("not started by GolangTAKServer: add it with golangtakserver plugin add or golangtakserver plugin install")
+var ErrNotPlugin = errors.New(
+	"not started by GolangTAKServer: add it with golangtakserver plugin add or golangtakserver plugin install",
+)
 
 // Load reads the environment GolangTAKServer provides to plugins.
 func Load() (*Plugin, error) {
@@ -172,7 +180,7 @@ func (p *Plugin) Do(ctx context.Context, method, path string, body, out any) err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		return &APIError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
 	}
 	if out == nil {
@@ -240,13 +248,17 @@ func (p *Plugin) Events(ctx context.Context, full bool, fn func(Event)) error {
 			return ctx.Err()
 		case <-time.After(delay):
 		}
-		delay = min(delay*2, 30*time.Second)
+		delay = min(delay*2, maxRetryDelay)
 	}
 }
 
 func (p *Plugin) listen(ctx context.Context, u string, fn func(Event)) error {
-	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	conn, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{TLS: p.tls, Header: http.Header{"Authorization": {"Bearer " + p.Token}}})
+	dctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	conn, _, err := websocket.Dial(
+		dctx,
+		u,
+		&websocket.DialOptions{TLS: p.tls, Header: http.Header{"Authorization": {"Bearer " + p.Token}}},
+	)
 	cancel()
 	if err != nil {
 		return err
@@ -279,11 +291,25 @@ type Verdict struct {
 	XML  string
 }
 
-func (p *Plugin) Intercept(ctx context.Context, types []string, timeout time.Duration, fn func(Intercepted) Verdict) error {
+func (p *Plugin) Intercept(
+	ctx context.Context,
+	types []string,
+	timeout time.Duration,
+	fn func(Intercepted) Verdict,
+) error {
 	if p.StreamURL == "" {
 		return errors.New("the server has no HTTP port for interceptors")
 	}
-	u := strings.Replace(p.StreamURL, "/api/stream", "/api/plugins/intercept", 1) + "?types=" + url.QueryEscape(strings.Join(types, ",")) + "&timeoutMs=" + strconv.Itoa(int(timeout/time.Millisecond))
+	u := strings.Replace(
+		p.StreamURL,
+		"/api/stream",
+		"/api/plugins/intercept",
+		1,
+	) + "?types=" + url.QueryEscape(
+		strings.Join(types, ","),
+	) + "&timeoutMs=" + strconv.Itoa(
+		int(timeout/time.Millisecond),
+	)
 	delay := time.Second
 	for {
 		err := p.intercept(ctx, u, fn)
@@ -296,13 +322,17 @@ func (p *Plugin) Intercept(ctx context.Context, types []string, timeout time.Dur
 			return ctx.Err()
 		case <-time.After(delay):
 		}
-		delay = min(delay*2, 30*time.Second)
+		delay = min(delay*2, maxRetryDelay)
 	}
 }
 
 func (p *Plugin) intercept(ctx context.Context, u string, fn func(Intercepted) Verdict) error {
-	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	conn, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{TLS: p.tls, Header: http.Header{"Authorization": {"Bearer " + p.Token}}})
+	dctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	conn, _, err := websocket.Dial(
+		dctx,
+		u,
+		&websocket.DialOptions{TLS: p.tls, Header: http.Header{"Authorization": {"Bearer " + p.Token}}},
+	)
 	cancel()
 	if err != nil {
 		return err

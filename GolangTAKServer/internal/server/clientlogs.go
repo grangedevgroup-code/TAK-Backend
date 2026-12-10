@@ -127,9 +127,21 @@ func (s *Server) clientLogPost(w http.ResponseWriter, r *http.Request) {
 			writeText(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		l := ClientLog{ID: nextID(s.clientLogs.Collection), UID: q.Get("uid"), Callsign: q.Get("callsign"), Platform: q.Get("platform"),
-			MajorVersion: q.Get("majorVersion"), MinorVersion: q.Get("minorVersion"), Filename: safeFileName(name), Hash: hash,
-			Size: int64(len(files[name])), User: user, Time: time.Now().UTC()}
+		l := ClientLog{
+			ID:       nextID(s.clientLogs.Collection),
+			UID:      q.Get("uid"),
+			Callsign: q.Get("callsign"),
+			Platform: q.Get("platform"),
+			MajorVersion: q.Get(
+				"majorVersion",
+			),
+			MinorVersion: q.Get("minorVersion"),
+			Filename:     safeFileName(name),
+			Hash:         hash,
+			Size:         int64(len(files[name])),
+			User:         user,
+			Time:         time.Now().UTC(),
+		}
 		if err := s.clientLogs.Put(strconv.FormatInt(l.ID, 10), l); err != nil {
 			writeText(w, http.StatusInternalServerError, err.Error())
 			return
@@ -156,7 +168,9 @@ func (s *Server) alertClientLog(l ClientLog, data []byte) {
 	if len(text) > 64<<10 {
 		text = text[:64<<10] + "\n..."
 	}
-	body := "Device: " + l.Callsign + " (" + l.UID + ")\nPlatform: " + l.Platform + " " + l.MajorVersion + " " + l.MinorVersion + "\nFile: " + l.Filename + "\n\n" + text
+	body := "Device: " + l.Callsign + " (" + l.UID + ")\n" +
+		"Platform: " + l.Platform + " " + l.MajorVersion + " " + l.MinorVersion + "\n" +
+		"File: " + l.Filename + "\n\n" + text
 	go func() {
 		for _, to := range ec.LogAlertsTo {
 			if err := s.sendMail(to, subject, body); err != nil {
@@ -229,7 +243,18 @@ func (s *Server) clientLogGet(w http.ResponseWriter, r *http.Request) {
 	var entries []zipEntry
 	for _, l := range list {
 		if data, err := s.clientLogs.blobs.Read(l.Hash); err == nil {
-			entries = append(entries, zipEntry{strconv.FormatInt(l.ID, 10) + "_" + safeFileName(firstNonEmpty(l.Callsign, l.UID)) + "_" + l.Filename, data})
+			entries = append(
+				entries,
+				zipEntry{
+					strconv.FormatInt(
+						l.ID,
+						10,
+					) + "_" + safeFileName(
+						firstNonEmpty(l.Callsign, l.UID),
+					) + "_" + l.Filename,
+					data,
+				},
+			)
 		}
 	}
 	data, err := buildZip(entries)
@@ -238,7 +263,8 @@ func (s *Server) clientLogGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="logs_`+time.Now().UTC().Format("2006-01-02_15-04-05")+`.zip"`)
+	w.Header().
+		Set("Content-Disposition", `attachment; filename="logs_`+time.Now().UTC().Format("2006-01-02_15-04-05")+`.zip"`)
 	w.Write(data)
 }
 

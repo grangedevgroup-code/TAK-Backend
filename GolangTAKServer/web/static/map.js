@@ -5,6 +5,33 @@
   const MAX_LAT = 85.05112878;
   const MIN_ZOOM = 1;
   const MAX_ZOOM = 19;
+  const EARTH_CIRCUMFERENCE_METERS = 40075016.686;
+
+  // Where a new map opens, how far fitting a group of items may zoom, and how much of the view they may fill.
+  const DEFAULT_LAT_DEGREES = 20;
+  const MAX_FIT_ZOOM = 15;
+  const FIT_VIEW_FRACTION = 0.8;
+  const MAX_CACHED_TILES = 600;
+
+  // Shape drawing in pixels, with a wider line for routes and selected shapes.
+  const SHAPE_FILL_ALPHA = 0.35;
+  const LINE_WIDTH_PX = { shape: 2, route: 3, min: 1.5, max: 6, selectedExtra: 1.5 };
+  const VERTEX_RADIUS_PX = 3.5;
+  const HALF_PIXEL_PX = 0.5;
+
+  // Marker radii in pixels, how far past the view markers are still drawn, and the course line length.
+  const MARKER_RADIUS_PX = { dot: 6, symbol: 11, emergency: 8 };
+  const OFFSCREEN_MARGIN_PX = 50;
+  const COURSE_LINE_PX = 18;
+  const CROSS_HALF_WIDTH_PX = 1.5;
+  // Items slower than this in meters per second draw no course line.
+  const MIN_MOVING_SPEED_MPS = 0.5;
+  // Compass courses start at north while canvas angles start at east.
+  const NORTH_FROM_EAST_DEGREES = 90;
+
+  // A pinch zooms one level in or out once the fingers move this much farther apart or closer.
+  const PINCH_ZOOM_IN_RATIO = 1.5;
+  const PINCH_ZOOM_OUT_RATIO = 0.66;
 
   function clampLat(lat) {
     return Math.max(-MAX_LAT, Math.min(MAX_LAT, lat));
@@ -14,6 +41,7 @@
     return TILE * Math.pow(2, z);
   }
 
+  /* eslint-disable no-magic-numbers -- Web Mercator projection, the standard formulas for slippy map tiles. */
   function project(lat, lon, z) {
     const s = worldSize(z);
     const sin = Math.sin((clampLat(lat) * Math.PI) / 180);
@@ -28,6 +56,7 @@
     lon = ((((lon + 180) % 360) + 360) % 360) - 180;
     return [lat, lon];
   }
+  /* eslint-enable no-magic-numbers */
 
   class SlippyMap {
     constructor(canvas, opts) {
@@ -37,7 +66,7 @@
       this.tileUrl = opts.tileUrl || "";
       this.tileFilter = opts.tileFilter || "none";
       this.dark = !!opts.dark;
-      this.lat = opts.lat ?? 20;
+      this.lat = opts.lat ?? DEFAULT_LAT_DEGREES;
       this.lon = opts.lon ?? 0;
       this.zoom = opts.zoom ?? 3;
       this.markers = [];
@@ -131,20 +160,26 @@
     }
 
     fit(points, maxZoom) {
-      const pts = points.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon) && !(p.lat === 0 && p.lon === 0));
+      const pts = points.filter(
+        (p) => Number.isFinite(p.lat) && Number.isFinite(p.lon) && !(p.lat === 0 && p.lon === 0),
+      );
       if (!pts.length) return false;
-      let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+      let minLat = 90,
+        maxLat = -90,
+        minLon = 180,
+        maxLon = -180;
       for (const p of pts) {
         minLat = Math.min(minLat, p.lat);
         maxLat = Math.max(maxLat, p.lat);
         minLon = Math.min(minLon, p.lon);
         maxLon = Math.max(maxLon, p.lon);
       }
-      let z = maxZoom || 15;
+      let z = maxZoom || MAX_FIT_ZOOM;
       for (; z > MIN_ZOOM; z--) {
         const [x1, y1] = project(maxLat, minLon, z);
         const [x2, y2] = project(minLat, maxLon, z);
-        if (Math.abs(x2 - x1) < this.width * 0.8 && Math.abs(y2 - y1) < this.height * 0.8) break;
+        if (Math.abs(x2 - x1) < this.width * FIT_VIEW_FRACTION && Math.abs(y2 - y1) < this.height * FIT_VIEW_FRACTION)
+          break;
       }
       this.setView((minLat + maxLat) / 2, (minLon + maxLon) / 2, z);
       return true;
@@ -198,7 +233,7 @@
       };
       img.src = this.tileSrc(z, x, y);
       this.tiles.set(key, t);
-      while (this.tiles.size > 600) {
+      while (this.tiles.size > MAX_CACHED_TILES) {
         this.tiles.delete(this.tiles.keys().next().value);
       }
       return t;
@@ -215,7 +250,8 @@
 
     render() {
       const ctx = this.ctx;
-      const w = this.width, h = this.height;
+      const w = this.width,
+        h = this.height;
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       const pal = this.palette();
       ctx.fillStyle = pal.empty;
@@ -224,15 +260,19 @@
       const z = this.zoom;
       const n = Math.pow(2, z);
       const [cx, cy] = this.center();
-      const left = cx - w / 2, top = cy - h / 2;
-      const x0 = Math.floor(left / TILE), x1 = Math.floor((left + w) / TILE);
-      const y0 = Math.max(0, Math.floor(top / TILE)), y1 = Math.min(n - 1, Math.floor((top + h) / TILE));
+      const left = cx - w / 2,
+        top = cy - h / 2;
+      const x0 = Math.floor(left / TILE),
+        x1 = Math.floor((left + w) / TILE);
+      const y0 = Math.max(0, Math.floor(top / TILE)),
+        y1 = Math.min(n - 1, Math.floor((top + h) / TILE));
       ctx.strokeStyle = pal.grid;
       ctx.lineWidth = 1;
       for (let ty = y0; ty <= y1; ty++) {
         for (let tx = x0; tx <= x1; tx++) {
           const wx = ((tx % n) + n) % n;
-          const sx = Math.round(tx * TILE - left), sy = Math.round(ty * TILE - top);
+          const sx = Math.round(tx * TILE - left),
+            sy = Math.round(ty * TILE - top);
           const t = this.tile(z, wx, ty);
           if (t && t.ok) {
             ctx.drawImage(t.img, sx, sy, TILE, TILE);
@@ -256,7 +296,7 @@
     }
 
     metersToPx(lat, meters) {
-      return (meters * worldSize(this.zoom)) / (40075016.686 * Math.cos((clampLat(lat) * Math.PI) / 180));
+      return (meters * worldSize(this.zoom)) / (EARTH_CIRCUMFERENCE_METERS * Math.cos((clampLat(lat) * Math.PI) / 180));
     }
 
     shapePath(m) {
@@ -290,10 +330,12 @@
         const color = withAlpha(sh.stroke, 1) || (sh.route ? "#7fd3df" : pal.text);
         this.shapePath(m);
         if (sh.closed && sh.fill) {
-          ctx.fillStyle = withAlpha(sh.fill, 0.35, true);
+          ctx.fillStyle = withAlpha(sh.fill, SHAPE_FILL_ALPHA, true);
           ctx.fill();
         }
-        const w = Math.min(Math.max(sh.width || (sh.route ? 3 : 2), 1.5), 6) + (sel ? 1.5 : 0);
+        const wanted = sh.width || (sh.route ? LINE_WIDTH_PX.route : LINE_WIDTH_PX.shape);
+        const extra = sel ? LINE_WIDTH_PX.selectedExtra : 0;
+        const w = Math.min(Math.max(wanted, LINE_WIDTH_PX.min), LINE_WIDTH_PX.max) + extra;
         ctx.strokeStyle = pal.halo;
         ctx.lineWidth = w + 3;
         ctx.stroke();
@@ -306,7 +348,7 @@
           for (const p of sh.points) {
             const [x, y] = this.toScreen(p[0], p[1]);
             ctx.beginPath();
-            ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+            ctx.arc(x, y, VERTEX_RADIUS_PX, 0, Math.PI * 2);
             ctx.fillStyle = color;
             ctx.fill();
             ctx.strokeStyle = pal.ink;
@@ -329,13 +371,29 @@
           return;
         }
       }
-      ctx.strokeRect(sx + 0.5, sy + 0.5, TILE, TILE);
+      ctx.strokeRect(sx + HALF_PIXEL_PX, sy + HALF_PIXEL_PX, TILE, TILE);
     }
 
     palette() {
       return this.dark
-        ? { empty: "#1a1a1d", grid: "#2a2a2e", halo: "rgba(17,17,19,0.92)", text: "#f2f2f2", ink: "#111113", track: "#7fd3df", select: "#f2f2f2" }
-        : { empty: "#e7e7e5", grid: "#d2d2d0", halo: "rgba(255,255,255,0.95)", text: "#161618", ink: "#161618", track: "#1f7f8c", select: "#161618" };
+        ? {
+            empty: "#1a1a1d",
+            grid: "#2a2a2e",
+            halo: "rgba(17,17,19,0.92)",
+            text: "#f2f2f2",
+            ink: "#111113",
+            track: "#7fd3df",
+            select: "#f2f2f2",
+          }
+        : {
+            empty: "#e7e7e5",
+            grid: "#d2d2d0",
+            halo: "rgba(255,255,255,0.95)",
+            text: "#161618",
+            ink: "#161618",
+            track: "#1f7f8c",
+            select: "#161618",
+          };
     }
 
     setStyle(tileFilter, dark) {
@@ -396,10 +454,10 @@
 
     leader(x, y, r, course, pal) {
       const ctx = this.ctx;
-      const a = ((course - 90) * Math.PI) / 180;
+      const a = ((course - NORTH_FROM_EAST_DEGREES) * Math.PI) / 180;
       ctx.beginPath();
       ctx.moveTo(x + Math.cos(a) * (r + 1), y + Math.sin(a) * (r + 1));
-      ctx.lineTo(x + Math.cos(a) * (r + 18), y + Math.sin(a) * (r + 18));
+      ctx.lineTo(x + Math.cos(a) * (r + COURSE_LINE_PX), y + Math.sin(a) * (r + COURSE_LINE_PX));
       ctx.lineCap = "round";
       ctx.strokeStyle = pal.halo;
       ctx.lineWidth = 5;
@@ -412,7 +470,14 @@
     drawMarkers() {
       const ctx = this.ctx;
       const pal = this.palette();
-      const fill = { friend: "#80e0ff", hostile: "#ff8080", neutral: "#aaffaa", unknown: "#ffff80", emergency: "#ff4d4f", medevac: "#ffffff" };
+      const fill = {
+        friend: "#80e0ff",
+        hostile: "#ff8080",
+        neutral: "#aaffaa",
+        unknown: "#ffff80",
+        emergency: "#ff4d4f",
+        medevac: "#ffffff",
+      };
       const font = "'Atkinson Hyperlegible Next', system-ui, sans-serif";
       ctx.font = "600 12px " + font;
       ctx.textBaseline = "middle";
@@ -422,10 +487,16 @@
       for (const m of sorted) {
         if (!Number.isFinite(m.lat) || !Number.isFinite(m.lon)) continue;
         const [x, y] = this.toScreen(m.lat, m.lon);
-        if (x < -50 || y < -50 || x > this.width + 50 || y > this.height + 50) continue;
+        const margin = OFFSCREEN_MARGIN_PX;
+        if (x < -margin || y < -margin || x > this.width + margin || y > this.height + margin) continue;
         const typ = m.type || (m.v && m.v.type) || "";
-        const milsym = this.symbology !== "simple" && window.MilSym && (m.kind === "friend" || m.kind === "hostile" || m.kind === "neutral" || m.kind === "unknown") && typ.startsWith("a-");
-        const r = m.kind === "emergency" ? 8 : milsym ? 11 : 6;
+        const milsym =
+          this.symbology !== "simple" &&
+          window.MilSym &&
+          (m.kind === "friend" || m.kind === "hostile" || m.kind === "neutral" || m.kind === "unknown") &&
+          typ.startsWith("a-");
+        let r = milsym ? MARKER_RADIUS_PX.symbol : MARKER_RADIUS_PX.dot;
+        if (m.kind === "emergency") r = MARKER_RADIUS_PX.emergency;
         if (m.kind === "shape") {
           if (m.label) labels.push({ m: m, x: x + 6, y: y, r: 0, p: m.uid === this.selected ? -1 : 3 });
           continue;
@@ -441,8 +512,9 @@
         }
         if (milsym) {
           MilSym.draw(ctx, typ, x, y, 8, pal.ink);
-          if (Number.isFinite(m.course) && m.speed > 0.5) this.leader(x, y, r, m.course, pal);
-          if (m.label) labels.push({ m: m, x: x + r + 6, y: y, r: r, p: m.uid === this.selected ? -1 : rank[m.kind] ?? 3 });
+          if (Number.isFinite(m.course) && m.speed > MIN_MOVING_SPEED_MPS) this.leader(x, y, r, m.course, pal);
+          if (m.label)
+            labels.push({ m: m, x: x + r + 6, y: y, r: r, p: m.uid === this.selected ? -1 : (rank[m.kind] ?? 3) });
           continue;
         }
         this.shape(m.kind, x, y, r);
@@ -461,8 +533,9 @@
           ctx.stroke();
           if (m.kind === "medevac") {
             ctx.fillStyle = "#d92d20";
-            ctx.fillRect(x - 1.5, y - r + 1, 3, (r - 1) * 2);
-            ctx.fillRect(x - r + 1, y - 1.5, (r - 1) * 2, 3);
+            const arm = CROSS_HALF_WIDTH_PX;
+            ctx.fillRect(x - arm, y - r + 1, arm * 2, (r - 1) * 2);
+            ctx.fillRect(x - r + 1, y - arm, (r - 1) * 2, arm * 2);
           } else if (m.kind === "emergency") {
             ctx.beginPath();
             ctx.arc(x, y, r + 4, 0, Math.PI * 2);
@@ -472,18 +545,19 @@
             ctx.fillStyle = "#ffffff";
             ctx.textAlign = "center";
             ctx.font = "700 11px " + font;
-            ctx.fillText("!", x, y + 0.5);
+            ctx.fillText("!", x, y + HALF_PIXEL_PX);
             ctx.font = "600 12px " + font;
           } else if (m.kind === "unknown") {
             ctx.fillStyle = pal.ink;
             ctx.textAlign = "center";
             ctx.font = "700 9px " + font;
-            ctx.fillText("?", x, y + 0.5);
+            ctx.fillText("?", x, y + HALF_PIXEL_PX);
             ctx.font = "600 12px " + font;
           }
-          if (Number.isFinite(m.course) && m.speed > 0.5) this.leader(x, y, r, m.course, pal);
+          if (Number.isFinite(m.course) && m.speed > MIN_MOVING_SPEED_MPS) this.leader(x, y, r, m.course, pal);
         }
-        if (m.label) labels.push({ m: m, x: x + r + 6, y: y, r: r, p: m.uid === this.selected ? -1 : rank[m.kind] ?? 3 });
+        if (m.label)
+          labels.push({ m: m, x: x + r + 6, y: y, r: r, p: m.uid === this.selected ? -1 : (rank[m.kind] ?? 3) });
       }
       labels.sort((a, b) => a.p - b.p);
       const placed = [];
@@ -503,7 +577,8 @@
     }
 
     hit(px, py) {
-      let best = null, bestD = 14 * 14;
+      let best = null,
+        bestD = 14 * 14;
       for (const m of this.markers) {
         if (m.kind === "shape") continue;
         const [x, y] = this.toScreen(m.lat, m.lon);
@@ -569,10 +644,10 @@
           const [a, b] = [...this.pointers.values()];
           const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
           const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-          if (d / pinch.d > 1.5) {
+          if (d / pinch.d > PINCH_ZOOM_IN_RATIO) {
             this.zoomAt(1, mid[0], mid[1]);
             pinch.d = d;
-          } else if (d / pinch.d < 0.66) {
+          } else if (d / pinch.d < PINCH_ZOOM_OUT_RATIO) {
             this.zoomAt(-1, mid[0], mid[1]);
             pinch.d = d;
           }
@@ -580,7 +655,8 @@
           return;
         }
         if (last) {
-          const dx = p[0] - last[0], dy = p[1] - last[1];
+          const dx = p[0] - last[0],
+            dy = p[1] - last[1];
           if (Math.abs(dx) + Math.abs(dy) > 2 || this.dragged) {
             this.dragged = true;
             c.classList.add("dragging");
@@ -619,7 +695,7 @@
             wheelAcc = 0;
           }
         },
-        { passive: false }
+        { passive: false },
       );
       c.addEventListener("dblclick", (ev) => {
         const p = this.local(ev);
@@ -637,18 +713,21 @@
   }
 
   function segDist2(px, py, a, b) {
-    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const dx = b[0] - a[0],
+      dy = b[1] - a[1];
     const l = dx * dx + dy * dy;
     let t = l ? ((px - a[0]) * dx + (py - a[1]) * dy) / l : 0;
     t = Math.max(0, Math.min(1, t));
-    const x = a[0] + t * dx - px, y = a[1] + t * dy - py;
+    const x = a[0] + t * dx - px,
+      y = a[1] + t * dy - py;
     return x * x + y * y;
   }
 
   function inPoly(px, py, pts) {
     let inside = false;
     for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-      const [xi, yi] = pts[i], [xj, yj] = pts[j];
+      const [xi, yi] = pts[i],
+        [xj, yj] = pts[j];
       if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
     }
     return inside;

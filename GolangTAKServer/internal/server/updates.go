@@ -12,6 +12,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/update"
 )
 
+const updateCheckTimeout = 30 * time.Second
+
 type UpdatesConfig struct {
 	Auto bool `json:"auto"`
 	Hour int  `json:"hour"`
@@ -41,7 +43,7 @@ func (s *Server) updateBlocked() string {
 }
 
 func (s *Server) checkForUpdate(ctx context.Context) (update.Release, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 	defer cancel()
 	rel, err := update.Latest(ctx, &http.Client{Timeout: 30 * time.Second})
 	s.upd.mu.Lock()
@@ -131,7 +133,10 @@ func (s *Server) apiUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	s.upd.mu.Unlock()
 	out := map[string]any{
 		"current": s.Version, "latest": rel.Version, "url": rel.URL, "checked": checked, "error": errText,
-		"available": update.Newer(rel.Version, s.Version), "blocked": s.updateBlocked(), "settings": s.Config().Updates,
+		"available": update.Newer(
+			rel.Version,
+			s.Version,
+		), "blocked": s.updateBlocked(), "settings": s.Config().Updates,
 	}
 	if !rel.Published.IsZero() {
 		out["published"] = rel.Published

@@ -33,7 +33,13 @@ func TestPluginHelperProcess(t *testing.T) {
 	}
 	json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
-	fmt.Println("helper ok", resp.StatusCode, me.User, os.Getenv("GOLANGTAKSERVER_PLUGIN"), os.Getenv("PLUGIN_SETTING"))
+	fmt.Println(
+		"helper ok",
+		resp.StatusCode,
+		me.User,
+		os.Getenv("GOLANGTAKSERVER_PLUGIN"),
+		os.Getenv("PLUGIN_SETTING"),
+	)
 	if mode == "crash" {
 		os.Exit(3)
 	}
@@ -73,7 +79,13 @@ func TestServerPlugins(t *testing.T) {
 		t.Fatal(err)
 	}
 	helper := func(name, mode string) PluginConfig {
-		return PluginConfig{Name: name, Command: exe, Args: []string{"-test.run=^TestPluginHelperProcess$"}, Enabled: true, Env: map[string]string{"GOLANGTAKSERVER_TEST_HELPER": mode, "PLUGIN_SETTING": "configured"}}
+		return PluginConfig{
+			Name:    name,
+			Command: exe,
+			Args:    []string{"-test.run=^TestPluginHelperProcess$"},
+			Enabled: true,
+			Env:     map[string]string{"GOLANGTAKSERVER_TEST_HELPER": mode, "PLUGIN_SETTING": "configured"},
+		}
 	}
 	s := newTestServer(t, func(c *Config) {
 		c.Plugins = []PluginConfig{helper("steady", "run"), helper("crashy", "crash")}
@@ -103,7 +115,15 @@ func TestServerPlugins(t *testing.T) {
 	if st, b := doReq(t, http.DefaultClient, "PUT", base+"/api/server-plugins/evil", strings.NewReader(body), auth); st != http.StatusForbidden {
 		t.Fatalf("adding a plugin with an API token returned %d %s", st, b)
 	}
-	st, b, _ := s.LocalRequest("PUT", "/api/server-plugins/third", []byte(`{"name":"third","command":`+strconv.Quote(exe)+`,"args":["-test.run=^TestPluginHelperProcess$"],"env":{"GOLANGTAKSERVER_TEST_HELPER":"run"},"enabled":true}`))
+	st, b, _ := s.LocalRequest(
+		"PUT",
+		"/api/server-plugins/third",
+		[]byte(
+			`{"name":"third","command":`+strconv.Quote(
+				exe,
+			)+`,"args":["-test.run=^TestPluginHelperProcess$"],"env":{"GOLANGTAKSERVER_TEST_HELPER":"run"},"enabled":true}`,
+		),
+	)
 	if st != http.StatusOK {
 		t.Fatalf("adding a plugin from the command line returned %d %s", st, b)
 	}

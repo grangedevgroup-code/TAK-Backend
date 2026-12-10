@@ -15,6 +15,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
 
+const maxSettingKeyChars = 256
+
 type VBMConfig struct {
 	Enabled               bool   `json:"vbmEnabled"`
 	SADisabled            bool   `json:"saDisabled"`
@@ -50,7 +52,11 @@ func (s *Server) takExtraRoutes(m, a func(string, http.HandlerFunc)) {
 	m("GET /Marti/api/uidsearch", s.uidSearch)
 	m("GET /Marti/api/cot/matchUid", s.cotMatchUID)
 	a("GET /Marti/api/database/cotCount", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.envelope("java.util.Map", map[string]int{"cotEvents": len(s.hub.Cached()), "cotImages": 0}))
+		writeJSON(
+			w,
+			http.StatusOK,
+			s.envelope("java.util.Map", map[string]int{"cotEvents": len(s.hub.Cached()), "cotImages": 0}),
+		)
 	})
 	m("GET /Marti/api/missioncount", s.missionCount)
 	m("GET /Marti/api/sync/sequence/{key}", func(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +71,10 @@ func (s *Server) takExtraRoutes(m, a func(string, http.HandlerFunc)) {
 	})
 	m("GET /Marti/api/cops", s.copList)
 	m("GET /Marti/api/cops/hierarchy", s.copHierarchy)
-	m("GET /Marti/vbm/api/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Config().VBM) })
+	m(
+		"GET /Marti/vbm/api/config",
+		func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Config().VBM) },
+	)
 	a("POST /Marti/vbm/api/config", s.vbmSet)
 	m("GET /Marti/vbm/api/classification", func(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusOK, s.Config().VBM.NetworkClassification)
@@ -106,7 +115,7 @@ func (s *Server) propsPut(w http.ResponseWriter, r *http.Request) {
 			key, val = k, strings.TrimSpace(strings.Trim(jsonString(v), `"`))
 		}
 	}
-	if key == "" || len(key) > 256 || len(val) > 8192 {
+	if key == "" || len(key) > maxSettingKeyChars || len(val) > maxValueBytes {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "key and value are required"})
 		return
 	}
@@ -152,7 +161,11 @@ func (s *Server) uidSearch(w http.ResponseWriter, r *http.Request) {
 	start, err1 := time.Parse("2006-01-02", q.Get("startDate"))
 	end, err2 := time.Parse("2006-01-02", q.Get("endDate"))
 	if err1 != nil || err2 != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "startDate and endDate are required as YYYY-MM-DD"})
+		writeJSON(
+			w,
+			http.StatusBadRequest,
+			map[string]string{"error": "startDate and endDate are required as YYYY-MM-DD"},
+		)
 		return
 	}
 	end = end.Add(24 * time.Hour)
@@ -195,7 +208,7 @@ func (s *Server) missionCount(w http.ResponseWriter, r *http.Request) {
 		if !withPassword && m.PasswordHash != "" {
 			continue
 		}
-		if tool != "" && !strings.EqualFold(firstNonEmpty(m.Tool, "public"), tool) {
+		if !missionHasTool(m.Tool, tool) {
 			continue
 		}
 		n++
@@ -275,11 +288,14 @@ func (s *Server) vbmSet(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.UpdateConfig(func(c *Config) error {
+	_, err := s.UpdateConfig(func(c *Config) error {
 		v.CopTool = c.VBM.CopTool
 		c.VBM = v
 		return nil
 	})
+	if s.saveFailed(w, "classification settings", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -291,8 +307,19 @@ func (s *Server) activeConnections(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		links[p.Name] = true
-		out = append(out, map[string]any{"federateId": p.Name, "connectionId": p.URL, "remoteAddress": p.URL, "direction": strings.ToUpper(p.Direction),
-			"connectionStatusValue": "CONNECTED", "since": p.Since, "messagesReceived": p.Rx, "messagesSent": p.Tx})
+		out = append(
+			out,
+			map[string]any{
+				"federateId":            p.Name,
+				"connectionId":          p.URL,
+				"remoteAddress":         p.URL,
+				"direction":             strings.ToUpper(p.Direction),
+				"connectionStatusValue": "CONNECTED",
+				"since":                 p.Since,
+				"messagesReceived":      p.Rx,
+				"messagesSent":          p.Tx,
+			},
+		)
 	}
 	for _, fc := range s.fed.clients() {
 		if fc.dir != "inbound" || links[fc.name] {
@@ -302,8 +329,21 @@ func (s *Server) activeConnections(w http.ResponseWriter, r *http.Request) {
 		if fc.c.fedPol() != nil && fc.c.fedPol().id != "" {
 			id = colonFingerprint(fc.c.fedPol().id)
 		}
-		out = append(out, map[string]any{"federateId": id, "name": fc.name, "connectionId": fc.c.Remote, "remoteAddress": remoteIP(fc.c.Remote), "direction": "INBOUND",
-			"connectionStatusValue": "CONNECTED", "since": fc.since, "messagesReceived": fc.c.rx.Load(), "messagesSent": fc.c.tx.Load(), "version": fc.version})
+		out = append(
+			out,
+			map[string]any{
+				"federateId":            id,
+				"name":                  fc.name,
+				"connectionId":          fc.c.Remote,
+				"remoteAddress":         remoteIP(fc.c.Remote),
+				"direction":             "INBOUND",
+				"connectionStatusValue": "CONNECTED",
+				"since":                 fc.since,
+				"messagesReceived":      fc.c.rx.Load(),
+				"messagesSent":          fc.c.tx.Load(),
+				"version":               fc.version,
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.network.FederationApi.ConnectionInfoSummary", out))
 }

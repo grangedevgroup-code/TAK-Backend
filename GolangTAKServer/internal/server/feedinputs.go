@@ -22,6 +22,36 @@ import (
 
 var inputFeedDefaults = map[string]int{"sbs": 30003, "ais": 10110, "osmand": 5055}
 
+// Field positions in an SBS BaseStation message line.
+const (
+	sbsFieldHexIdent    = 4
+	sbsFieldCallsign    = 10
+	sbsFieldAltitude    = 11
+	sbsFieldGroundSpeed = 12
+	sbsFieldTrack       = 13
+	sbsFieldLatitude    = 14
+	sbsFieldLongitude   = 15
+	sbsFieldSquawk      = 17
+	sbsFieldEmergency   = 19
+	sbsFieldMinFields   = 11
+)
+
+const (
+	feedLineBytes   = 4096
+	udpPacketBytes  = 65536
+	feedPollTimeout = 30 * time.Second
+	// A failing feed is logged on its first failure and then every twentieth, so the log stays readable.
+	logEveryFailures   = 20
+	maxTrackedAircraft = 5000
+	// Tracker positions are dropped when they would go stale within this long.
+	minTrackerLife = 30 * time.Second
+	// Positions pushed by a tracker app stay on the map this long.
+	trackerPushStale = 15 * time.Minute
+	// Polled Traccar positions last six polling intervals, and at least 15 minutes.
+	traccarStaleIntervals  = 6
+	minTraccarStaleSeconds = 900
+)
+
 func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, error) {
 	proto := strings.ToLower(f.Protocol)
 	switch proto {
@@ -29,12 +59,11 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 		if f.Port == 0 {
 			f.Port = inputFeedDefaults[proto]
 		}
-		if f.Port < 0 || f.Port > 65535 {
+		if f.Port < 0 || f.Port > maxPort {
 			return true, fmt.Errorf("port %d is not valid", f.Port)
 		}
 	case "dump1090", "traccar":
-		u, err := url.Parse(f.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if !isWebURL(f.URL) {
 			return true, fmt.Errorf("%s feeds need an http or https URL", proto)
 		}
 	default:
@@ -55,7 +84,7 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 			c := s.feedClient(f, target)
 			s.feedDialLoop(fctx, f, c, target, func(r io.Reader) error {
 				sc := bufio.NewScanner(r)
-				sc.Buffer(make([]byte, 4096), 4096)
+				sc.Buffer(make([]byte, feedLineBytes), feedLineBytes)
 				for sc.Scan() {
 					s.aisLine(f, c, dec, sc.Text(), target)
 				}
@@ -75,7 +104,7 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 		go func() {
 			defer s.wg.Done()
 			defer s.hub.Remove(c)
-			buf := make([]byte, 65536)
+			buf := make([]byte, udpPacketBytes)
 			last := time.Now()
 			for {
 				n, from, err := pc.ReadFrom(buf)
@@ -105,7 +134,13 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 			return true, err
 		}
 		c := s.feedClient(f, s.addr(f.Port))
-		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.osmandReport(f, c, w, r) }), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
+		hs := &http.Server{
+			Handler: http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) { s.osmandReport(f, c, w, r) },
+			),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+		}
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -133,7 +168,7 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 			hc := &http.Client{Timeout: 20 * time.Second}
 			failures := 0
 			for {
-				ctx, cancel := context.WithTimeout(fctx, 30*time.Second)
+				ctx, cancel := context.WithTimeout(fctx, feedPollTimeout)
 				err := poll(ctx, hc, f, c)
 				cancel()
 				if fctx.Err() != nil {
@@ -143,7 +178,7 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 				if err != nil {
 					failures++
 					s.dfeeds.setError(f.UUID, err.Error())
-					if failures == 1 || failures%20 == 0 {
+					if failures == 1 || failures%logEveryFailures == 0 {
 						s.log.Warn("data feed poll failed", "feed", f.Name, "err", err)
 					}
 					wait = min(wait*time.Duration(1<<min(failures, 5)), 5*time.Minute)
@@ -164,7 +199,13 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 	return true, nil
 }
 
-func (s *Server) feedDialLoop(fctx context.Context, f DataFeedConfig, c *Client, target string, read func(io.Reader) error) {
+func (s *Server) feedDialLoop(
+	fctx context.Context,
+	f DataFeedConfig,
+	c *Client,
+	target string,
+	read func(io.Reader) error,
+) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -250,10 +291,10 @@ func sbsFloat(v string) *float64 {
 
 func (st *sbsState) line(line string, now time.Time) *adsbAircraft {
 	fs := strings.Split(strings.TrimSpace(line), ",")
-	if len(fs) < 11 || fs[0] != "MSG" {
+	if len(fs) < sbsFieldMinFields || fs[0] != "MSG" {
 		return nil
 	}
-	hex := strings.ToLower(strings.TrimSpace(fs[4]))
+	hex := strings.ToLower(strings.TrimSpace(fs[sbsFieldHexIdent]))
 	if len(hex) < 6 {
 		return nil
 	}
@@ -261,7 +302,7 @@ func (st *sbsState) line(line string, now time.Time) *adsbAircraft {
 	defer st.mu.Unlock()
 	t := st.tracks[hex]
 	if t == nil {
-		if len(st.tracks) > 5000 {
+		if len(st.tracks) > maxTrackedAircraft {
 			for k, x := range st.tracks {
 				if now.Sub(x.touched) > 5*time.Minute {
 					delete(st.tracks, k)
@@ -278,29 +319,29 @@ func (st *sbsState) line(line string, now time.Time) *adsbAircraft {
 		}
 		return ""
 	}
-	if v := get(10); v != "" {
+	if v := get(sbsFieldCallsign); v != "" {
 		t.a.Flight = v
 	}
-	if v := get(11); v != "" {
+	if v := get(sbsFieldAltitude); v != "" {
 		t.a.AltBaro = json.RawMessage(v)
 		if _, err := strconv.ParseFloat(v, 64); err != nil {
 			t.a.AltBaro = nil
 		}
 	}
-	if v := sbsFloat(get(12)); v != nil {
+	if v := sbsFloat(get(sbsFieldGroundSpeed)); v != nil {
 		t.a.Speed = v
 	}
-	if v := sbsFloat(get(13)); v != nil {
+	if v := sbsFloat(get(sbsFieldTrack)); v != nil {
 		t.a.Track = v
 	}
-	lat, lon := sbsFloat(get(14)), sbsFloat(get(15))
+	lat, lon := sbsFloat(get(sbsFieldLatitude)), sbsFloat(get(sbsFieldLongitude))
 	if lat != nil && lon != nil && (*lat != 0 || *lon != 0) {
 		t.a.Lat, t.a.Lon, t.posAt = lat, lon, now
 	}
-	if v := get(17); v != "" {
+	if v := get(sbsFieldSquawk); v != "" {
 		t.a.Squawk = v
 	}
-	if v := get(19); v == "-1" || v == "1" {
+	if v := get(sbsFieldEmergency); v == "-1" || v == "1" {
 		t.a.Emergency = "general"
 	} else if v == "0" {
 		t.a.Emergency = ""
@@ -318,7 +359,7 @@ func (st *sbsState) line(line string, now time.Time) *adsbAircraft {
 func (s *Server) readSBS(f DataFeedConfig, c *Client, r io.Reader, from string) error {
 	st := &sbsState{tracks: map[string]*sbsTrack{}}
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 4096), 4096)
+	sc.Buffer(make([]byte, feedLineBytes), feedLineBytes)
 	for sc.Scan() {
 		a := st.line(sc.Text(), time.Now())
 		if a == nil {
@@ -426,14 +467,14 @@ func trackerType(category string) string {
 }
 
 func trackerEvent(fx trackerFix, stale time.Duration) *cot.Event {
-	if fx.ID == "" || fx.Lat < -90 || fx.Lat > 90 || fx.Lon < -180 || fx.Lon > 180 || (fx.Lat == 0 && fx.Lon == 0) {
+	if fx.ID == "" || !onGlobe(fx.Lat, fx.Lon) || (fx.Lat == 0 && fx.Lon == 0) {
 		return nil
 	}
 	if fx.Time.IsZero() || fx.Time.After(time.Now().Add(time.Minute)) {
 		fx.Time = time.Now()
 	}
 	until := fx.Time.Add(stale)
-	if time.Until(until) < 30*time.Second {
+	if time.Until(until) < minTrackerLife {
 		return nil
 	}
 	e := cot.New("traccar-"+fx.ID, trackerType(fx.Category), "m-g", time.Until(until))
@@ -515,7 +556,15 @@ func osmandFix(r *http.Request, body []byte) (trackerFix, bool) {
 			return fx, false
 		}
 		co := j.Location.Coords
-		fx = trackerFix{ID: j.DeviceID, Lat: co.Latitude, Lon: co.Longitude, Alt: co.Altitude, Accuracy: co.Accuracy, Course: co.Heading, Time: parseFixTime(j.Location.Timestamp)}
+		fx = trackerFix{
+			ID:       j.DeviceID,
+			Lat:      co.Latitude,
+			Lon:      co.Longitude,
+			Alt:      co.Altitude,
+			Accuracy: co.Accuracy,
+			Course:   co.Heading,
+			Time:     parseFixTime(j.Location.Timestamp),
+		}
 		if co.Speed != nil && *co.Speed >= 0 {
 			kn := *co.Speed / knotsToMS
 			fx.Speed = &kn
@@ -550,7 +599,13 @@ func osmandFix(r *http.Request, body []byte) (trackerFix, bool) {
 	fx.Lat, fx.Lon = *lat, *lon
 	fx.Name = q.Get("name")
 	fx.Time = parseFixTime(q.Get("timestamp"))
-	fx.Alt, fx.Speed, fx.Course = optFloat(q.Get("altitude")), optFloat(q.Get("speed")), optFloat(firstNonEmpty(q.Get("bearing"), q.Get("heading")))
+	fx.Alt, fx.Speed, fx.Course = optFloat(
+		q.Get("altitude"),
+	), optFloat(
+		q.Get("speed"),
+	), optFloat(
+		firstNonEmpty(q.Get("bearing"), q.Get("heading")),
+	)
 	fx.Accuracy = optFloat(firstNonEmpty(q.Get("accuracy"), q.Get("hdop")))
 	fx.Battery = optFloat(q.Get("batt"))
 	return fx, true
@@ -571,7 +626,7 @@ func (s *Server) osmandReport(f DataFeedConfig, c *Client, w http.ResponseWriter
 		http.Error(w, "unknown key", http.StatusUnauthorized)
 		return
 	}
-	if e := trackerEvent(fx, 15*time.Minute); e != nil {
+	if e := trackerEvent(fx, trackerPushStale); e != nil {
 		c.touch()
 		s.ingestFeed(c, f, e, r.RemoteAddr)
 	}
@@ -610,14 +665,26 @@ func (s *Server) pollTraccar(ctx context.Context, hc *http.Client, f DataFeedCon
 	for i, d := range devices {
 		byID[d.ID] = i
 	}
-	stale := time.Duration(max(f.Interval*6, 900)) * time.Second
+	stale := time.Duration(max(f.Interval*traccarStaleIntervals, minTraccarStaleSeconds)) * time.Second
 	for _, p := range positions {
 		i, ok := byID[p.DeviceID]
 		if !ok || devices[i].Disabled {
 			continue
 		}
 		d := devices[i]
-		fx := trackerFix{ID: firstNonEmpty(d.UniqueID, strconv.FormatInt(d.ID, 10)), Name: d.Name, Category: d.Category, Status: d.Status, Time: parseFixTime(p.FixTime), Lat: p.Latitude, Lon: p.Longitude, Alt: p.Altitude, Speed: p.Speed, Course: p.Course, Accuracy: p.Accuracy}
+		fx := trackerFix{
+			ID:       firstNonEmpty(d.UniqueID, strconv.FormatInt(d.ID, 10)),
+			Name:     d.Name,
+			Category: d.Category,
+			Status:   d.Status,
+			Time:     parseFixTime(p.FixTime),
+			Lat:      p.Latitude,
+			Lon:      p.Longitude,
+			Alt:      p.Altitude,
+			Speed:    p.Speed,
+			Course:   p.Course,
+			Accuracy: p.Accuracy,
+		}
 		if b, ok := anyNum(p.Attributes["batteryLevel"]); ok {
 			fx.Battery = &b
 		}

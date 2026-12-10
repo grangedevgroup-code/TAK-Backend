@@ -47,13 +47,16 @@ func TestParseUAS(t *testing.T) {
 	if !u.HasSensor || !near(u.SensorLat, 38.8895, 1e-6) || !near(u.SensorLon, -77.0353, 1e-6) {
 		t.Fatalf("sensor %v %v %v", u.HasSensor, u.SensorLat, u.SensorLon)
 	}
-	if !near(u.Heading, 90, 0.01) || !near(u.Pitch, -5, 0.01) || !near(u.SensorAlt, 350, 0.5) || !near(u.HFOV, 30, 0.01) || !near(u.VFOV, 20, 0.01) {
+	if !near(u.Heading, 90, 0.01) || !near(u.Pitch, -5, 0.01) || !near(u.SensorAlt, 350, 0.5) ||
+		!near(u.HFOV, 30, 0.01) ||
+		!near(u.VFOV, 20, 0.01) {
 		t.Fatalf("attitude %+v", u)
 	}
 	if !near(u.SensorAzimuth(), 135, 0.01) || !near(u.SensorRelElev, -30, 0.01) || !near(u.SlantRange, 800, 1) {
 		t.Fatalf("sensor pointing %v %v %v", u.SensorAzimuth(), u.SensorRelElev, u.SlantRange)
 	}
-	if !u.HasFrame || !near(u.FrameLat, 38.8945, 1e-6) || len(u.Corners) != 4 || !near(u.Corners[0].Lat, 38.8955, 1e-5) {
+	if !u.HasFrame || !near(u.FrameLat, 38.8945, 1e-6) || len(u.Corners) != 4 ||
+		!near(u.Corners[0].Lat, 38.8955, 1e-5) {
 		t.Fatalf("frame %v %v %v", u.HasFrame, u.FrameLat, u.Corners)
 	}
 	if u.Name() != "RAVEN 1" || u.SensorName != "EO" || u.GroundSpeed != 25 || u.Time.Year() != 2026 {

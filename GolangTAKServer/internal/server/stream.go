@@ -18,6 +18,13 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
 
+const (
+	authTimeout = 30 * time.Second
+
+	// Accuracy written into protocol negotiation events, which carry no real position.
+	noFixAccuracy = 999999
+)
+
 type clientState struct {
 }
 
@@ -84,7 +91,7 @@ func (s *Server) acceptLoop(ln net.Listener, kind string, tlsCfg *tls.Config) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) || s.ctx.Err() != nil {
+			if s.stopping(err) {
 				return
 			}
 			if delay == 0 {
@@ -130,7 +137,7 @@ func (s *Server) serveStreamInput(conn net.Conn, kind string, in *InputConfig, i
 	var id *Identity
 	var peer []*x509.Certificate
 	if tc, ok := conn.(*tls.Conn); ok {
-		tc.SetDeadline(time.Now().Add(20 * time.Second))
+		tc.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
 		if err := tc.Handshake(); err != nil {
 			s.log.Debug("tls handshake failed", "remote", remote, "err", err)
 			conn.Close()
@@ -184,7 +191,7 @@ func (s *Server) serveStreamInput(conn net.Conn, kind string, in *InputConfig, i
 		conn.Close()
 		return
 	}
-	s.log.Info("client connected", "kind", kind, "remote", remote, "user", c.User())
+	s.log.Info("client connected", c.LogAttrs()...)
 	go s.streamWriter(c, conn)
 	if cfg.Protobuf {
 		c.Send(s.controlMessage(protocolAnnouncement(s.Version), true, false))
@@ -192,7 +199,7 @@ func (s *Server) serveStreamInput(conn net.Conn, kind string, in *InputConfig, i
 	if c.authed.Load() {
 		s.afterAuth(c)
 	}
-	authDeadline := time.Now().Add(30 * time.Second)
+	authDeadline := time.Now().Add(authTimeout)
 	idle := time.Duration(cfg.Limits.IdleTimeoutSec) * time.Second
 	r := takproto.NewReader(conn, cfg.Limits.MaxMessageBytes)
 	var readErr error
@@ -220,7 +227,7 @@ func (s *Server) serveStreamInput(conn net.Conn, kind string, in *InputConfig, i
 	if !c.authed.Load() {
 		reason = "no authentication received"
 	}
-	s.log.Info("client disconnected", "kind", kind, "remote", remote, "user", c.User(), "callsign", c.Callsign(), "reason", reason)
+	s.log.Info("client disconnected", append(c.LogAttrs(), "reason", reason)...)
 }
 
 func (s *Server) afterAuth(c *Client) {
@@ -341,7 +348,7 @@ func (s *Server) handleAuth(c *Client, n *xmltree.Node) error {
 	wasAuthed := c.authed.Load()
 	c.SetIdentity(id)
 	c.authed.Store(true)
-	s.log.Info("client signed in", "remote", c.Remote, "user", user)
+	s.log.Info("client signed in", c.LogAttrs()...)
 	if !wasAuthed {
 		s.afterAuth(c)
 	}
@@ -358,7 +365,7 @@ func (s *Server) controlMessage(e *cot.Event, forceXML, switchProto bool) *Messa
 
 func protocolAnnouncement(version string) *cot.Event {
 	e := cot.New(cot.NewUID(), "t-x-takp-v", "m-g", time.Minute)
-	e.Point.Hae, e.Point.Ce, e.Point.Le = 0, 999999, 999999
+	e.Point.Hae, e.Point.Ce, e.Point.Le = 0, noFixAccuracy, noFixAccuracy
 	tc := e.Detail.AddNew("TakControl")
 	tc.AddNew("TakProtocolSupport", "version", "1")
 	tc.AddNew("TakServerVersionInfo", "serverVersion", "GolangTAKServer "+version, "apiVersion", "3")
@@ -367,13 +374,13 @@ func protocolAnnouncement(version string) *cot.Event {
 
 func protocolResponse(uid string, ok bool) *cot.Event {
 	e := cot.New(uid, "t-x-takp-r", "m-g", time.Minute)
-	e.Point.Hae, e.Point.Ce, e.Point.Le = 0, 999999, 999999
+	e.Point.Hae, e.Point.Ce, e.Point.Le = 0, noFixAccuracy, noFixAccuracy
 	e.Detail.AddNew("TakControl").AddNew("TakResponse", "status", strconv.FormatBool(ok))
 	return e
 }
 
 func pongEvent() *cot.Event {
-	e := cot.New("takPong", "t-x-c-t-r", "h-g-i-g-o", 20*time.Second)
+	e := cot.New("takPong", "t-x-c-t-r", "h-g-i-g-o", cot.ControlStale)
 	e.Point.Hae = 0
 	return e
 }

@@ -50,7 +50,14 @@ func TestConnLimiter(t *testing.T) {
 
 func TestRateLimitsOnStreams(t *testing.T) {
 	s := newTestServer(t, func(c *Config) {
-		c.RateLimits = RateLimitConfig{Enabled: true, ReadPerSec: 1, ReadBurst: 5, DeliveryPerSec: 1000, DeliveryBurst: 1000, ConnectPerMinute: 4}
+		c.RateLimits = RateLimitConfig{
+			Enabled:          true,
+			ReadPerSec:       1,
+			ReadBurst:        5,
+			DeliveryPerSec:   1000,
+			DeliveryBurst:    1000,
+			ConnectPerMinute: 4,
+		}
 	})
 	rx := dialTCP(t, s)
 	rx.send(saXML("rate-rx", "RX", 1, 1))

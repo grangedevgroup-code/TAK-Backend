@@ -24,7 +24,14 @@ func TestSignAWSListUsersExample(t *testing.T) {
 	if got := sha256Hex([]byte(cr)); got != "f536975d06c0309214f805bb90ccff089219ecd68b2577efef23edd43b7e1a59" {
 		t.Fatalf("canonical request hash %s\n%s", got, cr)
 	}
-	Sign(r, nil, Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"}, "us-east-1", "iam", now)
+	Sign(
+		r,
+		nil,
+		Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"},
+		"us-east-1",
+		"iam",
+		now,
+	)
 	want := "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
 	if got := r.Header.Get("Authorization"); got != want {
 		t.Fatalf("authorization\n got %s\nwant %s", got, want)
@@ -32,9 +39,21 @@ func TestSignAWSListUsersExample(t *testing.T) {
 }
 
 func TestSessionTokenIsSigned(t *testing.T) {
-	r, _ := http.NewRequest("POST", "https://monitoring.eu-west-1.amazonaws.com/", strings.NewReader("Action=PutMetricData"))
-	Sign(r, []byte("Action=PutMetricData"), Credentials{AccessKeyID: "AK", SecretAccessKey: "SK", SessionToken: "TOKEN"}, "eu-west-1", "monitoring", time.Now())
-	if r.Header.Get("X-Amz-Security-Token") != "TOKEN" || !strings.Contains(r.Header.Get("Authorization"), "SignedHeaders=host;x-amz-date;x-amz-security-token") {
+	r, _ := http.NewRequest(
+		"POST",
+		"https://monitoring.eu-west-1.amazonaws.com/",
+		strings.NewReader("Action=PutMetricData"),
+	)
+	Sign(
+		r,
+		[]byte("Action=PutMetricData"),
+		Credentials{AccessKeyID: "AK", SecretAccessKey: "SK", SessionToken: "TOKEN"},
+		"eu-west-1",
+		"monitoring",
+		time.Now(),
+	)
+	if r.Header.Get("X-Amz-Security-Token") != "TOKEN" ||
+		!strings.Contains(r.Header.Get("Authorization"), "SignedHeaders=host;x-amz-date;x-amz-security-token") {
 		t.Fatalf("headers %v", r.Header)
 	}
 }

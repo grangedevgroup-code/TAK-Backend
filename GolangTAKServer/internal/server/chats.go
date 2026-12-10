@@ -60,7 +60,15 @@ func (s *Server) storeOffline(d cot.Dest, m *Message) {
 	if m.Source != nil {
 		from = m.Source.UID()
 	}
-	sc := StoredChat{ID: cot.NewUID(), UID: d.UID, Callsign: d.Callsign, XML: string(m.XML()), From: from, Created: time.Now().UTC(), Expires: time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour)}
+	sc := StoredChat{
+		ID:       cot.NewUID(),
+		UID:      d.UID,
+		Callsign: d.Callsign,
+		XML:      string(m.XML()),
+		From:     from,
+		Created:  time.Now().UTC(),
+		Expires:  time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour),
+	}
 	if err := s.chats.db.Put(sc.ID, sc); err == nil {
 		s.log.Info("message stored for offline recipient", "to", firstNonEmpty(d.Callsign, d.UID), "from", from)
 	}
@@ -77,7 +85,8 @@ func (s *Server) deliverStored(c *Client) {
 			s.chats.db.Delete(sc.ID)
 			continue
 		}
-		match := (sc.UID != "" && sc.UID == info.UID) || (sc.UID == "" && sc.Callsign != "" && strings.EqualFold(sc.Callsign, info.Callsign))
+		match := (sc.UID != "" && sc.UID == info.UID) ||
+			(sc.UID == "" && sc.Callsign != "" && strings.EqualFold(sc.Callsign, info.Callsign))
 		if !match {
 			continue
 		}

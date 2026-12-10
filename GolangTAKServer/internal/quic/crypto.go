@@ -12,7 +12,31 @@ import (
 	"hash"
 )
 
-var initialSaltV1 = []byte{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a}
+// Every QUIC packet cipher uses a 12-byte nonce.
+const aeadNonceBytes = 12
+
+var initialSaltV1 = []byte{
+	0x38,
+	0x76,
+	0x2c,
+	0xf7,
+	0xf5,
+	0x59,
+	0x34,
+	0xb3,
+	0x4d,
+	0x17,
+	0x9a,
+	0xe6,
+	0xa4,
+	0xc8,
+	0x0c,
+	0xad,
+	0xcc,
+	0xbb,
+	0x7f,
+	0x0a,
+}
 
 func hkdfExpandLabel(h func() hash.Hash, secret []byte, label string, context []byte, length int) []byte {
 	full := "tls13 " + label
@@ -73,7 +97,7 @@ func newKeys(suite uint16, secret []byte) (*keys, error) {
 	default:
 		return nil, errors.New("quic: unsupported cipher suite")
 	}
-	k.iv = hkdfExpandLabel(h, secret, "quic iv", nil, 12)
+	k.iv = hkdfExpandLabel(h, secret, "quic iv", nil, aeadNonceBytes)
 	return k, nil
 }
 
@@ -102,10 +126,10 @@ func (k *keys) mask(sample []byte) [5]byte {
 }
 
 func (k *keys) nonce(pn uint64) []byte {
-	n := make([]byte, 12)
+	n := make([]byte, aeadNonceBytes)
 	copy(n, k.iv)
 	for i := 0; i < 8; i++ {
-		n[11-i] ^= byte(pn >> (8 * i))
+		n[aeadNonceBytes-1-i] ^= byte(pn >> (8 * i))
 	}
 	return n
 }

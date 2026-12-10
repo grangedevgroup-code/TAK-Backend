@@ -8,7 +8,7 @@ import (
 
 var ErrTooLarge = errors.New("takproto: message exceeds size limit")
 
-const DefaultMax = 8 << 20
+const DefaultMaxBytes = 8 << 20
 
 type Frame struct {
 	Proto bool
@@ -55,7 +55,7 @@ type Reader struct {
 
 func NewReader(r io.Reader, max int) *Reader {
 	if max <= 0 {
-		max = DefaultMax
+		max = DefaultMaxBytes
 	}
 	size := 64 << 10
 	if size > max+64 {

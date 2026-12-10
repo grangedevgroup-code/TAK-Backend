@@ -32,7 +32,7 @@ func (m *TSMuxer) packets(pid int, payload []byte, pusi bool) []byte {
 	first := true
 	for len(payload) > 0 || first {
 		pkt := make([]byte, tsPacketSize)
-		pkt[0] = 0x47
+		pkt[0] = tsSyncByte
 		pkt[1] = byte(pid>>8) & 0x1f
 		if first && pusi {
 			pkt[1] |= 0x40
@@ -71,19 +71,40 @@ func (m *TSMuxer) psi(pid int, table []byte) []byte {
 }
 
 func (m *TSMuxer) Tables() []byte {
-	pat := []byte{0x00, 0xb0, 13, 0x00, 0x01, 0xc1, 0x00, 0x00, 0x00, 0x01, 0xe0 | byte(tsPMTPID>>8), byte(tsPMTPID & 0xff)}
+	pat := []byte{
+		0x00,
+		0xb0,
+		13,
+		0x00,
+		0x01,
+		0xc1,
+		0x00,
+		0x00,
+		0x00,
+		0x01,
+		0xe0 | byte(tsPMTPID>>8),
+		byte(tsPMTPID & 0xff),
+	}
 	klvDesc := []byte{0x05, 0x04, 'K', 'L', 'V', 'A'}
 	streams := []byte{tsStreamH264, 0xe0 | byte(tsVideoPID>>8), byte(tsVideoPID & 0xff), 0xf0, 0x00}
 	streams = append(streams, tsStreamPrivPS, 0xe0|byte(tsKLVPID>>8), byte(tsKLVPID&0xff), 0xf0, byte(len(klvDesc)))
 	streams = append(streams, klvDesc...)
-	body := append([]byte{0x00, 0x01, 0xc1, 0x00, 0x00, 0xe0 | byte(tsVideoPID>>8), byte(tsVideoPID & 0xff), 0xf0, 0x00}, streams...)
+	body := append(
+		[]byte{0x00, 0x01, 0xc1, 0x00, 0x00, 0xe0 | byte(tsVideoPID>>8), byte(tsVideoPID & 0xff), 0xf0, 0x00},
+		streams...)
 	n := len(body) + 4
-	pmt := append([]byte{0x02, 0xb0 | byte(n>>8), byte(n)}, body...)
+	pmt := append([]byte{pmtTableID, 0xb0 | byte(n>>8), byte(n)}, body...)
 	return append(m.psi(0, pat), m.psi(tsPMTPID, pmt)...)
 }
 
 func ptsBytes(pts int64, marker byte) []byte {
-	return []byte{marker<<4 | byte(pts>>29)&0x0e | 1, byte(pts >> 22), byte(pts>>14)&0xfe | 1, byte(pts >> 7), byte(pts<<1) | 1}
+	return []byte{
+		marker<<4 | byte(pts>>29)&0x0e | 1,
+		byte(pts >> 22),
+		byte(pts>>14)&0xfe | 1,
+		byte(pts >> 7),
+		byte(pts<<1) | 1,
+	}
 }
 
 func (m *TSMuxer) pes(pid int, streamID byte, pts int64, data []byte) []byte {

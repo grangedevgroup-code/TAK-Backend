@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -97,14 +98,28 @@ func cmdUser(a *args) error {
 						certs++
 					}
 				}
-				fmt.Fprintf(t, "%s\t%s\t%s\t%d\t%d\t%s\n", u.Name, role, groupsText(u.In, u.Out), certs, u.Online, when(u.LastLogin))
+				fmt.Fprintf(
+					t,
+					"%s\t%s\t%s\t%d\t%d\t%s\n",
+					u.Name,
+					role,
+					groupsText(u.In, u.Out),
+					certs,
+					u.Online,
+					when(u.LastLogin),
+				)
 			}
 			return t.Flush()
 		case "add", "create", "new":
 			if name == "" {
 				return errUsage
 			}
-			body := map[string]any{"name": name, "password": a.val("password"), "admin": a.on("admin"), "groups": splitList(a.val("groups"))}
+			body := map[string]any{
+				"name":     name,
+				"password": a.val("password"),
+				"admin":    a.on("admin"),
+				"groups":   splitList(a.val("groups")),
+			}
 			if v := a.val("callsign"); v != "" {
 				body["callsign"] = v
 			}
@@ -205,7 +220,13 @@ func cmdUser(a *args) error {
 			if err := c.call("GET", "/api/users/"+esc, nil, &u); err != nil {
 				return err
 			}
-			fmt.Printf("%s receives from: %s\n%s sends to:     %s\n", u.Name, orDash(strings.Join(u.In, ", ")), u.Name, orDash(strings.Join(u.Out, ", ")))
+			fmt.Printf(
+				"%s receives from: %s\n%s sends to:     %s\n",
+				u.Name,
+				orDash(strings.Join(u.In, ", ")),
+				u.Name,
+				orDash(strings.Join(u.Out, ", ")),
+			)
 			return nil
 		case "revoke":
 			if name == "" {
@@ -266,11 +287,12 @@ func download(c *client, path, out string) error {
 	if err != nil {
 		return err
 	}
-	if st >= 400 {
+	if st >= http.StatusBadRequest {
 		return apiError(st, body)
 	}
 	if out == "" {
-		if _, params, err := mime.ParseMediaType(h.Get("Content-Disposition")); err == nil && params["filename"] != "" {
+		if _, params, err := mime.ParseMediaType(h.Get("Content-Disposition")); err == nil &&
+			params["filename"] != "" {
 			out = filepath.Base(params["filename"])
 		} else {
 			out = "golangtakserver-download.zip"
@@ -278,7 +300,8 @@ func download(c *client, path, out string) error {
 	}
 	if fi, err := os.Stat(out); err == nil && fi.IsDir() {
 		name := "golangtakserver-download.zip"
-		if _, params, err := mime.ParseMediaType(h.Get("Content-Disposition")); err == nil && params["filename"] != "" {
+		if _, params, err := mime.ParseMediaType(h.Get("Content-Disposition")); err == nil &&
+			params["filename"] != "" {
 			name = filepath.Base(params["filename"])
 		}
 		out = filepath.Join(out, name)
@@ -325,7 +348,10 @@ func printEnrollQR(c *client, user, host string) error {
 	if err := c.call("POST", "/api/connect/enroll", map[string]any{"user": user, "host": host, "hours": 24}, &res); err != nil {
 		return err
 	}
-	fmt.Printf("\n  ATAK / WinTAK: scan with ATAK (Settings > Network > Servers > Add > Scan QR) to enroll %s:\n\n", user)
+	fmt.Printf(
+		"\n  ATAK / WinTAK: scan with ATAK (Settings > Network > Servers > Add > Scan QR) to enroll %s:\n\n",
+		user,
+	)
 	printQR(os.Stdout, res.ATAK)
 	fmt.Printf("\n  iTAK: scan, then sign in as %s with the one-time code %s\n\n", user, res.Token)
 	printQR(os.Stdout, res.ITAK)
@@ -482,7 +508,13 @@ func cmdPeer(a *args) error {
 			if err := c.call("POST", "/api/links/invite", map[string]any{"name": name, "groups": splitList(a.val("groups"))}, &inv); err != nil {
 				return err
 			}
-			fmt.Printf("Link code for %s (connects to %s, valid until %s):\n\n%s\n\nOn the other GolangTAKServer instance run:\n  golangtakserver peer join CODE\nor paste it under Server links, Use a link code. Anyone with the code can link to this server, so send it privately.\n", name, inv.URL, inv.Expires.Format("2006-01-02"), inv.Code)
+			fmt.Printf(
+				"Link code for %s (connects to %s, valid until %s):\n\n%s\n\nOn the other GolangTAKServer instance run:\n  golangtakserver peer join CODE\nor paste it under Server links, Use a link code. Anyone with the code can link to this server, so send it privately.\n",
+				name,
+				inv.URL,
+				inv.Expires.Format("2006-01-02"),
+				inv.Code,
+			)
 			return nil
 		})
 	case "join":
@@ -548,7 +580,13 @@ func cmdPeer(a *args) error {
 			if find() >= 0 {
 				return fmt.Errorf("a peer named %s already exists", name)
 			}
-			p := map[string]any{"name": name, "url": a.arg(2), "enabled": true, "direction": firstNonEmpty(a.val("direction"), "both"), "groups": splitList(a.val("groups"))}
+			p := map[string]any{
+				"name":      name,
+				"url":       a.arg(2),
+				"enabled":   true,
+				"direction": firstNonEmpty(a.val("direction"), "both"),
+				"groups":    splitList(a.val("groups")),
+			}
 			for flag, key := range map[string]string{"user": "username", "password": "password", "cert-password": "certPassword", "protocol": "protocol"} {
 				if v := a.val(flag); v != "" {
 					p[key] = v
@@ -823,7 +861,9 @@ func cmdCert(a *args) error {
 			return err
 		}
 		fmt.Printf("Imported CA %s (%s).\n", ca.Subject.CommonName, pki.Fingerprint(ca))
-		fmt.Println("Certificates issued by the previous CA are no longer trusted; devices need new connection packages.")
+		fmt.Println(
+			"Certificates issued by the previous CA are no longer trusted; devices need new connection packages.",
+		)
 		if online {
 			defer c.close()
 			if err := c.call("POST", "/api/restart", nil, nil); err != nil {
@@ -932,7 +972,15 @@ func cmdPlugin(a *args) error {
 				if p.PID > 0 {
 					pid = strconv.Itoa(p.PID)
 				}
-				fmt.Fprintf(t, "%s\t%s\t%s\t%d\t%s\n", p.Name, state, pid, p.Restarts, strings.TrimSpace(p.Command+" "+strings.Join(p.Args, " ")))
+				fmt.Fprintf(
+					t,
+					"%s\t%s\t%s\t%d\t%s\n",
+					p.Name,
+					state,
+					pid,
+					p.Restarts,
+					strings.TrimSpace(p.Command+" "+strings.Join(p.Args, " ")),
+				)
 			}
 			return t.Flush()
 		case "add", "set":
@@ -947,7 +995,15 @@ func cmdPlugin(a *args) error {
 				}
 				command = abs
 			}
-			p := server.PluginConfig{Name: name, Command: command, Args: a.pos[3:], Dir: a.val("dir"), Enabled: !a.on("disabled"), Admin: a.on("admin"), Groups: splitList(a.val("groups"))}
+			p := server.PluginConfig{
+				Name:    name,
+				Command: command,
+				Args:    a.pos[3:],
+				Dir:     a.val("dir"),
+				Enabled: !a.on("disabled"),
+				Admin:   a.on("admin"),
+				Groups:  splitList(a.val("groups")),
+			}
 			if p.Dir != "" {
 				abs, err := filepath.Abs(p.Dir)
 				if err != nil {

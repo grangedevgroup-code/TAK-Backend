@@ -8,6 +8,7 @@ import (
 	"math/bits"
 )
 
+//nolint:mnd // This follows the ChaCha20 and Poly1305 standard step by step.
 func quarterRound(a, b, c, d uint32) (uint32, uint32, uint32, uint32) {
 	a += b
 	d ^= a
@@ -24,6 +25,7 @@ func quarterRound(a, b, c, d uint32) (uint32, uint32, uint32, uint32) {
 	return a, b, c, d
 }
 
+//nolint:mnd // This follows the ChaCha20 and Poly1305 standard step by step.
 func chachaBlock(key *[8]uint32, counter uint32, nonce *[3]uint32, out *[64]byte) {
 	var s, x [16]uint32
 	s[0], s[1], s[2], s[3] = 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574
@@ -55,7 +57,11 @@ func chachaKey(k []byte) *[8]uint32 {
 }
 
 func chachaNonce(n []byte) *[3]uint32 {
-	return &[3]uint32{binary.LittleEndian.Uint32(n[0:]), binary.LittleEndian.Uint32(n[4:]), binary.LittleEndian.Uint32(n[8:])}
+	return &[3]uint32{
+		binary.LittleEndian.Uint32(n[0:]),
+		binary.LittleEndian.Uint32(n[4:]),
+		binary.LittleEndian.Uint32(n[8:]),
+	}
 }
 
 func chachaXOR(key []byte, counter uint32, nonce []byte, dst, src []byte) {
@@ -76,6 +82,7 @@ type poly1305 struct {
 	s0, s1, s2, s3     uint64
 }
 
+//nolint:mnd // This follows the ChaCha20 and Poly1305 standard step by step.
 func newPoly1305(key []byte) *poly1305 {
 	p := &poly1305{}
 	t0 := binary.LittleEndian.Uint32(key[0:])
@@ -95,6 +102,7 @@ func newPoly1305(key []byte) *poly1305 {
 	return p
 }
 
+//nolint:mnd // This follows the ChaCha20 and Poly1305 standard step by step.
 func (p *poly1305) block(m []byte, final bool) {
 	var buf [17]byte
 	copy(buf[:], m)
@@ -163,6 +171,7 @@ func (p *poly1305) writePadded(m []byte) {
 	}
 }
 
+//nolint:mnd // This follows the ChaCha20 and Poly1305 standard step by step.
 func (p *poly1305) sum() [16]byte {
 	h0, h1, h2, h3, h4 := p.h0, p.h1, p.h2, p.h3, p.h4
 	c := h1 >> 26
@@ -238,8 +247,13 @@ func newChaCha20Poly1305(key []byte) (cipher.AEAD, error) {
 	return a, nil
 }
 
-func (a *chacha20poly1305) NonceSize() int { return 12 }
-func (a *chacha20poly1305) Overhead() int  { return 16 }
+const (
+	chachaNonceBytes = 12
+	poly1305TagBytes = 16
+)
+
+func (a *chacha20poly1305) NonceSize() int { return chachaNonceBytes }
+func (a *chacha20poly1305) Overhead() int  { return poly1305TagBytes }
 
 func (a *chacha20poly1305) tag(nonce, ciphertext, ad []byte) [16]byte {
 	var polyKey [64]byte

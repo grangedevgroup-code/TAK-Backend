@@ -7,9 +7,19 @@ import (
 
 const (
 	tsPacketSize   = 188
+	tsSyncByte     = 0x47
 	tsStreamH264   = 0x1b
 	tsStreamKLV    = 0x15
 	tsStreamPrivPS = 0x06
+
+	// Program map table layout up to its stream list.
+	pmtTableID     = 2
+	pmtInfoLength  = 10
+	pmtHeaderBytes = 12
+
+	// Fixed PES header size, and the size of the timestamp that follows it.
+	pesHeaderBytes = 9
+	ptsFieldBytes  = 5
 )
 
 type TSDemuxer struct {
@@ -32,8 +42,8 @@ func (d *TSDemuxer) Write(b []byte) {
 		d.carry = nil
 	}
 	for len(b) >= tsPacketSize {
-		if b[0] != 0x47 {
-			i := bytes.IndexByte(b[1:], 0x47)
+		if b[0] != tsSyncByte {
+			i := bytes.IndexByte(b[1:], tsSyncByte)
 			if i < 0 {
 				return
 			}
@@ -129,11 +139,11 @@ func (d *TSDemuxer) pat(payload []byte, pusi bool) {
 
 func (d *TSDemuxer) pmt(payload []byte, pusi bool) {
 	s := section(payload, pusi)
-	if s == nil || s[0] != 2 || len(s) < 12 {
+	if s == nil || s[0] != pmtTableID || len(s) < pmtHeaderBytes {
 		return
 	}
-	infoLen := int(s[10]&0x0f)<<8 | int(s[11])
-	i := 12 + infoLen
+	infoLen := int(s[pmtInfoLength]&0x0f)<<8 | int(s[pmtInfoLength+1])
+	i := pmtHeaderBytes + infoLen
 	end := len(s) - 4
 	for i+5 <= end {
 		st := s[i]
@@ -177,7 +187,7 @@ func (d *TSDemuxer) finish(pid int) {
 	streamID := b[3]
 	var pts int64 = -1
 	data := b[6:]
-	if streamID != 0xbc && streamID != 0xbe && streamID != 0xbf && streamID != 0xf0 && streamID != 0xf1 && streamID != 0xff && streamID != 0xf2 && streamID != 0xf8 {
+	if hasPESHeader(streamID) {
 		if len(b) < 9 {
 			return
 		}
@@ -186,7 +196,7 @@ func (d *TSDemuxer) finish(pid int) {
 			return
 		}
 		if b[7]&0x80 != 0 && hl >= 5 {
-			pts = parsePTS(b[9:14])
+			pts = parsePTS(b[pesHeaderBytes : pesHeaderBytes+ptsFieldBytes])
 		}
 		data = b[9+hl:]
 	}
@@ -231,4 +241,13 @@ func SplitAnnexB(b []byte) [][]byte {
 		out = append(out, b[start:])
 	}
 	return out
+}
+
+// hasPESHeader reports whether a PES stream ID carries the optional header with timestamps.
+func hasPESHeader(streamID byte) bool {
+	switch streamID {
+	case 0xbc, 0xbe, 0xbf, 0xf0, 0xf1, 0xf2, 0xf8, 0xff:
+		return false
+	}
+	return true
 }

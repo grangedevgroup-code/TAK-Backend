@@ -46,12 +46,13 @@ func TestParseSA(t *testing.T) {
 	if again.String() != out {
 		t.Fatalf("unstable:\n%s\n%s", out, again.String())
 	}
-	if !strings.Contains(out, `time="2026-01-02T03:04:05.123Z"`) || !strings.Contains(out, `hae="1600.5"`) || !strings.Contains(out, `ce="9999999.0"`) {
+	if !strings.Contains(out, `time="2026-01-02T03:04:05.123Z"`) || !strings.Contains(out, `hae="1600.5"`) ||
+		!strings.Contains(out, `ce="9999999.0"`) {
 		t.Fatalf("formatting: %s", out)
 	}
 }
 
-func TestTimes(t *testing.T) {
+func TestParsesEveryTimestampFormat(t *testing.T) {
 	cases := map[string]time.Time{
 		"2026-01-02T03:04:05Z":           time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		"2026-01-02T03:04:05.5Z":         time.Date(2026, 1, 2, 3, 4, 5, 5e8, time.UTC),
@@ -82,11 +83,14 @@ func TestMissingFields(t *testing.T) {
 	if _, err := Parse([]byte(`<auth/>`)); err != ErrNotEvent {
 		t.Fatalf("want ErrNotEvent got %v", err)
 	}
-	e, err := Parse([]byte(`<event uid="u" type="a-f-G" time="2026-01-02T03:04:05Z"><point lat="NaN" lon="x"/></event>`))
+	e, err := Parse(
+		[]byte(`<event uid="u" type="a-f-G" time="2026-01-02T03:04:05Z"><point lat="NaN" lon="x"/></event>`),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Start != e.Time || e.Stale.Sub(e.Start) != 2*time.Minute || e.Point.Lat != 0 || e.Point.Hae != Unknown || e.Detail == nil {
+	if e.Start != e.Time || e.Stale.Sub(e.Start) != 2*time.Minute || e.Point.Lat != 0 || e.Point.Hae != Unknown ||
+		e.Detail == nil {
 		t.Fatalf("defaults: %+v", e)
 	}
 	if !strings.Contains(e.String(), "<detail/>") {
@@ -94,7 +98,7 @@ func TestMissingFields(t *testing.T) {
 	}
 }
 
-func TestBuilders(t *testing.T) {
+func TestBuildersMakeDeleteAndChatEvents(t *testing.T) {
 	d := DeleteFor("ANDROID-1", "a-f-G-U-C")
 	if !d.IsDelete() || len(d.Links()) != 1 || d.Links()[0].UID != "ANDROID-1" {
 		t.Fatal("delete")

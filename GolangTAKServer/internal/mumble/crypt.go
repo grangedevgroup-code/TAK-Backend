@@ -12,15 +12,37 @@ import (
 	"time"
 )
 
-const blockSize = 16
+const (
+	blockSize = 16
+	lastByte  = blockSize - 1
+
+	// Constant folded in when doubling a block in GF(2^128).
+	gfReduction = 0x87
+
+	// Offset of the 32-bit bit length in the final OCB length block.
+	lengthWordOffset = blockSize - 4
+
+	// Values a single IV byte can take, and half of that for wraparound.
+	ivByteValues = 256
+	halfIVRange  = ivByteValues / 2
+
+	// How far back a packet may arrive and still count as late instead of replayed.
+	maxLatePackets = 30
+
+	udpBufferBytes = 2048
+
+	// An unencrypted UDP ping is four zero bytes then an eight-byte client timestamp.
+	pingPacketBytes = 12
+	pingHeaderBytes = 4
+)
 
 type cryptState struct {
 	mu        sync.Mutex
 	key       [16]byte
 	encryptIV [16]byte
 	decryptIV [16]byte
-	history   [256]byte
-	seen      [256]bool
+	history   [ivByteValues]byte
+	seen      [ivByteValues]bool
 	block     cipher.Block
 	good      atomic.Uint32
 	late      atomic.Uint32
@@ -38,10 +60,10 @@ func newCryptState() *cryptState {
 
 func s2(b *[16]byte) {
 	carry := b[0] >> 7
-	for i := 0; i < 15; i++ {
+	for i := 0; i < lastByte; i++ {
 		b[i] = b[i]<<1 | b[i+1]>>7
 	}
-	b[15] = b[15]<<1 ^ carry*0x87
+	b[lastByte] = b[lastByte]<<1 ^ carry*gfReduction
 }
 
 func s3(b *[16]byte) {
@@ -88,7 +110,7 @@ func (c *cryptState) ocbEncrypt(plain, enc []byte, nonce [16]byte) [16]byte {
 	}
 	s2(&delta)
 	tmp = [16]byte{}
-	binary.BigEndian.PutUint32(tmp[12:], uint32(n*8))
+	binary.BigEndian.PutUint32(tmp[lengthWordOffset:], uint32(n*8))
 	xor(tmp[:], tmp[:], delta[:])
 	c.block.Encrypt(pad[:], tmp[:])
 	copy(tmp[:], plain[off:off+n])
@@ -119,7 +141,7 @@ func (c *cryptState) ocbDecrypt(enc, plain []byte, nonce [16]byte) ([16]byte, bo
 	}
 	s2(&delta)
 	tmp = [16]byte{}
-	binary.BigEndian.PutUint32(tmp[12:], uint32(n*8))
+	binary.BigEndian.PutUint32(tmp[lengthWordOffset:], uint32(n*8))
 	xor(tmp[:], tmp[:], delta[:])
 	c.block.Encrypt(pad[:], tmp[:])
 	tmp = [16]byte{}
@@ -179,17 +201,17 @@ func (c *cryptState) decrypt(src []byte) ([]byte, error) {
 		}
 	} else {
 		diff := int(ivbyte) - int(c.decryptIV[0])
-		if diff > 128 {
-			diff -= 256
-		} else if diff < -128 {
-			diff += 256
+		if diff > halfIVRange {
+			diff -= ivByteValues
+		} else if diff < -halfIVRange {
+			diff += ivByteValues
 		}
 		switch {
-		case ivbyte < c.decryptIV[0] && diff > -30 && diff < 0:
+		case ivbyte < c.decryptIV[0] && diff > -maxLatePackets && diff < 0:
 			late, lost = 1, -1
 			c.decryptIV[0] = ivbyte
 			restore = true
-		case ivbyte > c.decryptIV[0] && diff > -30 && diff < 0:
+		case ivbyte > c.decryptIV[0] && diff > -maxLatePackets && diff < 0:
 			late, lost = 1, -1
 			c.decryptIV[0] = ivbyte
 			for i := 1; i < 16; i++ {
@@ -203,7 +225,7 @@ func (c *cryptState) decrypt(src []byte) ([]byte, error) {
 			lost = int(ivbyte) - int(c.decryptIV[0]) - 1
 			c.decryptIV[0] = ivbyte
 		case ivbyte < c.decryptIV[0] && diff > 0:
-			lost = 256 - int(c.decryptIV[0]) + int(ivbyte) - 1
+			lost = ivByteValues - int(c.decryptIV[0]) + int(ivbyte) - 1
 			c.decryptIV[0] = ivbyte
 			for i := 1; i < 16; i++ {
 				c.decryptIV[i]++
@@ -247,7 +269,7 @@ func (s *Server) ListenUDP(pc *net.UDPConn) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		buf := make([]byte, 2048)
+		buf := make([]byte, udpBufferBytes)
 		byAddr := map[string]*user{}
 		lastClean := time.Now()
 		for {
@@ -259,15 +281,15 @@ func (s *Server) ListenUDP(pc *net.UDPConn) {
 				continue
 			}
 			pkt := buf[:n]
-			if n == 12 && binary.BigEndian.Uint32(pkt) == 0 {
+			if n == pingPacketBytes && binary.BigEndian.Uint32(pkt) == 0 {
 				s.mu.Lock()
 				count := len(s.users)
 				s.mu.Unlock()
 				reply := binary.BigEndian.AppendUint32(nil, serverVersion)
-				reply = append(reply, pkt[4:12]...)
+				reply = append(reply, pkt[pingHeaderBytes:pingPacketBytes]...)
 				reply = binary.BigEndian.AppendUint32(reply, uint32(count))
 				reply = binary.BigEndian.AppendUint32(reply, uint32(s.MaxUsers))
-				reply = binary.BigEndian.AppendUint32(reply, maxBandwidth)
+				reply = binary.BigEndian.AppendUint32(reply, maxBandwidthBPS)
 				pc.WriteToUDP(reply, addr)
 				continue
 			}

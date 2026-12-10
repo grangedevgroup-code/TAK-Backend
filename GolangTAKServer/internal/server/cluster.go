@@ -31,6 +31,15 @@ import (
 const (
 	KindCluster       = "cluster"
 	clusterCodePrefix = "golangtakserver-cluster:"
+
+	clusterQueueWait     = 30 * time.Second
+	clusterHelloTimeout  = 20 * time.Second
+	clusterWriteTimeout  = 30 * time.Second
+	clusterPingInterval  = 20 * time.Second
+	clusterDialTimeout   = 20 * time.Second
+	clusterMaxRetryDelay = 30 * time.Second
+	clusterLinkQueue     = 8192
+	clusterForwardQueue  = 16384
 )
 
 type ClusterConfig struct {
@@ -115,7 +124,12 @@ func (s *Server) openCluster() error {
 	if err != nil {
 		return err
 	}
-	cs := &clusterState{colls: map[string]*replColl{}, versions: v, links: map[string]*clusterLink{}, dialErr: map[string]string{}}
+	cs := &clusterState{
+		colls:    map[string]*replColl{},
+		versions: v,
+		links:    map[string]*clusterLink{},
+		dialErr:  map[string]string{},
+	}
 	s.cluster = cs
 	d := s.dir
 	add := func(r *replColl) { cs.colls[r.name] = r }
@@ -323,7 +337,7 @@ func (l *clusterLink) send(m clusterMsg) bool {
 		return true
 	case <-l.done:
 		return false
-	case <-time.After(30 * time.Second):
+	case <-time.After(clusterQueueWait):
 		return false
 	}
 }
@@ -402,8 +416,16 @@ func (s *Server) clusterDownload(base, hash string) error {
 	if err != nil {
 		return err
 	}
-	hc := &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{TLSClientConfig: s.clusterTLS(u.Hostname())}}
-	req, _ := http.NewRequestWithContext(s.ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/cluster/blob/"+hash, nil)
+	hc := &http.Client{
+		Timeout:   10 * time.Minute,
+		Transport: &http.Transport{TLSClientConfig: s.clusterTLS(u.Hostname())},
+	}
+	req, _ := http.NewRequestWithContext(
+		s.ctx,
+		http.MethodGet,
+		strings.TrimRight(base, "/")+"/api/cluster/blob/"+hash,
+		nil,
+	)
 	req.Header.Set("Authorization", "Cluster "+s.Config().Cluster.Secret)
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -430,7 +452,8 @@ func (s *Server) clusterAuthorized(r *http.Request) bool {
 		return false
 	}
 	scheme, cred, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	return ok && strings.EqualFold(scheme, "cluster") && subtle.ConstantTimeCompare([]byte(cred), []byte(cfg.Secret)) == 1
+	return ok && strings.EqualFold(scheme, "cluster") &&
+		subtle.ConstantTimeCompare([]byte(cred), []byte(cfg.Secret)) == 1
 }
 
 func (s *Server) apiClusterBlob(w http.ResponseWriter, r *http.Request) {
@@ -464,7 +487,7 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 	conn.MaxMessage = 64 << 20
 	cfg := s.Config()
 	hello, _ := json.Marshal(clusterMsg{T: "hello", Node: cfg.NodeID, Name: cfg.Name, URL: s.nodeURL()})
-	conn.SetWriteDeadline(time.Now().Add(20 * time.Second))
+	conn.SetWriteDeadline(time.Now().Add(clusterHelloTimeout))
 	if err := conn.WriteText(string(hello)); err != nil {
 		return
 	}
@@ -476,22 +499,31 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 	if json.Unmarshal(b, &h) != nil || h.T != "hello" || h.Node == "" || h.Node == cfg.NodeID {
 		return
 	}
-	l := &clusterLink{node: h.Node, name: firstNonEmpty(h.Name, h.Node), url: firstNonEmpty(h.URL, dialURL), out: make(chan []byte, 8192), since: time.Now(), dialer: dialer, here: map[string]string{}, done: make(chan struct{})}
+	link := &clusterLink{
+		node:   h.Node,
+		name:   firstNonEmpty(h.Name, h.Node),
+		url:    firstNonEmpty(h.URL, dialURL),
+		out:    make(chan []byte, clusterLinkQueue),
+		since:  time.Now(),
+		dialer: dialer,
+		here:   map[string]string{},
+		done:   make(chan struct{}),
+	}
 	if dialer && dialURL != "" {
-		l.url = dialURL
+		link.url = dialURL
 	}
 	cs := s.cluster
 	cs.mu.Lock()
 	if old := cs.links[h.Node]; old != nil {
 		cs.mu.Unlock()
-		s.log.Debug("duplicate cluster link ignored", "node", l.name)
+		s.log.Debug("duplicate cluster link ignored", "node", link.name)
 		return
 	}
-	l.client = s.relayClient(KindCluster, "cluster-"+l.name, conn.RemoteAddr().String(), nil)
-	l.client.filter = func(*Message) bool { return false }
-	cs.links[h.Node] = l
+	link.client = s.relayClient(KindCluster, "cluster-"+link.name, conn.RemoteAddr().String(), nil)
+	link.client.filter = func(*Message) bool { return false }
+	cs.links[h.Node] = link
 	cs.mu.Unlock()
-	s.hub.Add(l.client)
+	s.hub.Add(link.client)
 	if !dialer && h.URL != "" {
 		self := s.nodeURL()
 		s.UpdateConfig(func(c *Config) error {
@@ -506,20 +538,20 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 				others = append(others, u)
 			}
 		}
-		l.send(clusterMsg{T: "members", URLs: others})
+		link.send(clusterMsg{T: "members", URLs: others})
 	}
-	s.log.Info("cluster node connected", "node", l.name, "url", l.url)
+	s.log.Info("cluster node connected", "node", link.name, "url", link.url)
 	defer func() {
-		l.close()
+		link.close()
 		cs.mu.Lock()
-		if cs.links[h.Node] == l {
+		if cs.links[h.Node] == link {
 			delete(cs.links, h.Node)
 		}
 		cs.mu.Unlock()
-		s.hub.Remove(l.client)
-		s.log.Info("cluster node disconnected", "node", l.name)
+		s.hub.Remove(link.client)
+		s.log.Info("cluster node disconnected", "node", link.name)
 	}()
-	go s.clusterSnapshot(l)
+	go s.clusterSnapshot(link)
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
@@ -528,21 +560,21 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 			if err != nil {
 				return
 			}
-			l.rx.Add(1)
+			link.rx.Add(1)
 			var m clusterMsg
 			if json.Unmarshal(data, &m) != nil {
 				continue
 			}
-			s.clusterReceive(l, m)
+			s.clusterReceive(link, m)
 		}
 	}()
-	ping := time.NewTicker(20 * time.Second)
+	ping := time.NewTicker(clusterPingInterval)
 	defer ping.Stop()
 	for {
 		select {
 		case <-readDone:
 			return
-		case <-l.done:
+		case <-link.done:
 			return
 		case <-s.ctx.Done():
 			conn.Close(websocket.CloseGoingAway, "server stopping")
@@ -551,8 +583,8 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 			if conn.Ping(nil) != nil {
 				return
 			}
-		case b := <-l.out:
-			conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		case b := <-link.out:
+			conn.SetWriteDeadline(time.Now().Add(clusterWriteTimeout))
 			if conn.WriteText(string(b)) != nil {
 				return
 			}
@@ -572,7 +604,8 @@ func (s *Server) clusterReceive(l *clusterLink, m clusterMsg) {
 		self := s.nodeURL()
 		s.UpdateConfig(func(c *Config) error {
 			for _, u := range m.URLs {
-				if u != "" && u != self && !slices.Contains(c.Cluster.Dial, u) && !slices.Contains(c.Cluster.Members, u) {
+				if u != "" && u != self && !slices.Contains(c.Cluster.Dial, u) &&
+					!slices.Contains(c.Cluster.Members, u) {
 					c.Cluster.Dial = append(c.Cluster.Dial, u)
 					added = true
 				}
@@ -647,7 +680,7 @@ func (s *Server) clusterHasDest(d cot.Dest) bool {
 func fromCluster(m *Message) bool { return m != nil && m.Source != nil && m.Source.Kind == KindCluster }
 
 func (s *Server) clusterForward() {
-	sub := s.hub.Subscribe(16384, func(m *Message) bool { return !fromCluster(m) })
+	sub := s.hub.Subscribe(clusterForwardQueue, func(m *Message) bool { return !fromCluster(m) })
 	defer s.hub.Unsubscribe(sub)
 	for {
 		select {
@@ -704,9 +737,13 @@ func (s *Server) clusterDial(target string) {
 				ws := strings.Replace(strings.TrimRight(target, "/"), "https://", "wss://", 1) + "/api/cluster/ws"
 				h := http.Header{}
 				h.Set("Authorization", "Cluster "+s.Config().Cluster.Secret)
-				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+				ctx, cancel := context.WithTimeout(s.ctx, clusterDialTimeout)
 				var conn *websocket.Conn
-				conn, _, err = websocket.Dial(ctx, ws, &websocket.DialOptions{TLS: s.clusterTLS(u.Hostname()), Header: h})
+				conn, _, err = websocket.Dial(
+					ctx,
+					ws,
+					&websocket.DialOptions{TLS: s.clusterTLS(u.Hostname()), Header: h},
+				)
 				cancel()
 				if err == nil {
 					cs.mu.Lock()
@@ -724,7 +761,7 @@ func (s *Server) clusterDial(target string) {
 			case <-s.ctx.Done():
 			case <-time.After(delay):
 			}
-			delay = min(delay*2, 30*time.Second)
+			delay = min(delay*2, clusterMaxRetryDelay)
 		}
 		cs.mu.Lock()
 		delete(cs.dialErr, target)
@@ -864,7 +901,20 @@ func (s *Server) ClusterStatus() map[string]any {
 			l.hereMu.Lock()
 			n := len(l.here)
 			l.hereMu.Unlock()
-			nodes = append(nodes, ClusterNodeStatus{Name: l.name, Node: l.node, URL: l.url, State: "connected", Since: l.since, Synced: l.synced.Load(), Received: l.rx.Load(), Sent: l.tx.Load(), Devices: n})
+			nodes = append(
+				nodes,
+				ClusterNodeStatus{
+					Name:     l.name,
+					Node:     l.node,
+					URL:      l.url,
+					State:    "connected",
+					Since:    l.since,
+					Synced:   l.synced.Load(),
+					Received: l.rx.Load(),
+					Sent:     l.tx.Load(),
+					Devices:  n,
+				},
+			)
 			seen[l.url] = true
 		}
 		for u, e := range cs.dialErr {

@@ -110,10 +110,21 @@ func installTailscale() error {
 			}
 			return runShown(cli, "install-system-daemon")
 		}
-		return errors.New("install Homebrew (https://brew.sh) or the Tailscale app from the App Store, then run this again")
+		return errors.New(
+			"install Homebrew (https://brew.sh) or the Tailscale app from the App Store, then run this again",
+		)
 	case "windows":
 		if _, err := exec.LookPath("winget"); err == nil {
-			if runShown("winget", "install", "--id", "Tailscale.Tailscale", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements") == nil {
+			if runShown(
+				"winget",
+				"install",
+				"--id",
+				"Tailscale.Tailscale",
+				"-e",
+				"--silent",
+				"--accept-package-agreements",
+				"--accept-source-agreements",
+			) == nil {
 				return nil
 			}
 		}
@@ -124,7 +135,10 @@ func installTailscale() error {
 		case "386":
 			arch = "x86"
 		}
-		msi, cleanup, err := fetchToTemp("https://pkgs.tailscale.com/stable/tailscale-setup-latest-"+arch+".msi", "tailscale-setup.msi")
+		msi, cleanup, err := fetchToTemp(
+			"https://pkgs.tailscale.com/stable/tailscale-setup-latest-"+arch+".msi",
+			"tailscale-setup.msi",
+		)
 		if err != nil {
 			return err
 		}
@@ -214,7 +228,10 @@ func tailscaleUp(dir, key, hostname string, wait time.Duration) ([]string, error
 			if err != nil {
 				return nil, err
 			}
-			return nil, fmt.Errorf("tailscale is %s; check the auth key or run 'golangtakserver tailscale up'", firstNonEmpty(st.BackendState, "not connected"))
+			return nil, fmt.Errorf(
+				"tailscale is %s; check the auth key or run 'golangtakserver tailscale up'",
+				firstNonEmpty(st.BackendState, "not connected"),
+			)
 		}
 		time.Sleep(2 * time.Second)
 	}
@@ -229,7 +246,7 @@ func cmdTailscale(a *args) error {
 		return elevate(invocation)
 	}
 	dir := dataDir(a)
-	if !a.has("data") && server.DataEnv() == "" && server.SystemDataDir() != "" {
+	if usesSystemData(a) {
 		if _, err := os.Stat(server.ConfigPath(server.SystemDataDir())); err == nil {
 			dir = server.SystemDataDir()
 		}
@@ -241,7 +258,10 @@ func cmdTailscale(a *args) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Devices on your tailnet can connect to %s. It was added to the server certificate.\n", strings.Join(names, ", "))
+		fmt.Printf(
+			"Devices on your tailnet can connect to %s. It was added to the server certificate.\n",
+			strings.Join(names, ", "),
+		)
 		return nil
 	case "down", "leave":
 		if _, err := tsRun("down"); err != nil {

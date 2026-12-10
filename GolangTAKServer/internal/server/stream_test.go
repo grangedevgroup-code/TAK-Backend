@@ -60,7 +60,16 @@ func newTestServerIn(t *testing.T, dir string, mutate func(*Config)) *Server {
 	cfg := DefaultConfig()
 	cfg.Address = "127.0.0.1"
 	cfg.Bind = "127.0.0.1"
-	cfg.Ports = Ports{TCP: freePort(t), TLS: freePort(t), UDP: 0, HTTP: freePort(t), HTTPS: freePort(t), Enroll: freePort(t), WebSocket: freePort(t), API: freePort(t)}
+	cfg.Ports = Ports{
+		TCP:       freePort(t),
+		TLS:       freePort(t),
+		UDP:       0,
+		HTTP:      freePort(t),
+		HTTPS:     freePort(t),
+		Enroll:    freePort(t),
+		WebSocket: freePort(t),
+		API:       freePort(t),
+	}
 	cfg.Ports.TCPAlt = cfg.Ports.TCP
 	cfg.Mesh.Enabled = false
 	cfg.Video.Enabled = false
@@ -108,7 +117,12 @@ func dialTLS(t *testing.T, s *Server, cert *tls.Certificate) (*testClient, error
 	if cert != nil {
 		cfg.Certificates = []tls.Certificate{*cert}
 	}
-	c, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", "127.0.0.1:"+strconv.Itoa(s.Config().Ports.TLS), cfg)
+	c, err := tls.DialWithDialer(
+		&net.Dialer{Timeout: 5 * time.Second},
+		"tcp",
+		"127.0.0.1:"+strconv.Itoa(s.Config().Ports.TLS),
+		cfg,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -173,8 +187,16 @@ func (c *testClient) expectNone(pred func(*cot.Event) bool, what string, wait ti
 
 func saXML(uid, callsign string, lat, lon float64) string {
 	now := time.Now().UTC()
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><event version="2.0" uid="%s" type="a-f-G-U-C" how="m-g" time="%s" start="%s" stale="%s"><point lat="%f" lon="%f" hae="10" ce="5" le="5"/><detail><takv os="34" version="5.4.0" device="TEST" platform="ATAK-CIV"/><contact endpoint="*:-1:stcp" callsign="%s"/><__group name="Cyan" role="Team Member"/><status battery="90"/></detail></event>`,
-		uid, cot.FormatTime(now), cot.FormatTime(now), cot.FormatTime(now.Add(2*time.Minute)), lat, lon, callsign)
+	return fmt.Sprintf(
+		`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><event version="2.0" uid="%s" type="a-f-G-U-C" how="m-g" time="%s" start="%s" stale="%s"><point lat="%f" lon="%f" hae="10" ce="5" le="5"/><detail><takv os="34" version="5.4.0" device="TEST" platform="ATAK-CIV"/><contact endpoint="*:-1:stcp" callsign="%s"/><__group name="Cyan" role="Team Member"/><status battery="90"/></detail></event>`,
+		uid,
+		cot.FormatTime(now),
+		cot.FormatTime(now),
+		cot.FormatTime(now.Add(2*time.Minute)),
+		lat,
+		lon,
+		callsign,
+	)
 }
 
 func chatXML(fromUID, fromCS, toCS, toUID, text string) string {
@@ -199,7 +221,10 @@ func TestStreamRouting(t *testing.T) {
 	c.send(saXML("ANDROID-C", "CHARLIE", 42, -107))
 	got := map[string]bool{}
 	for len(got) < 2 {
-		e := c.expect(func(e *cot.Event) bool { return e.UID == "ANDROID-A" || e.UID == "ANDROID-B" }, "replayed positions")
+		e := c.expect(
+			func(e *cot.Event) bool { return e.UID == "ANDROID-A" || e.UID == "ANDROID-B" },
+			"replayed positions",
+		)
 		got[e.UID] = true
 	}
 	a.send(chatXML("ANDROID-A", "ALPHA", "BRAVO", "ANDROID-B", "secret-for-bravo"))
@@ -215,7 +240,9 @@ func TestStreamRouting(t *testing.T) {
 	if s.hub.ByUID("ANDROID-B") != nil {
 		t.Fatal("B still registered")
 	}
-	if cl := s.hub.ByUID("ANDROID-A"); cl == nil || cl.Info().Callsign != "ALPHA" || cl.Info().Platform != "ATAK-CIV" || cl.Info().Battery != "90" {
+	if cl := s.hub.ByUID("ANDROID-A"); cl == nil || cl.Info().Callsign != "ALPHA" ||
+		cl.Info().Platform != "ATAK-CIV" ||
+		cl.Info().Battery != "90" {
 		t.Fatalf("identity not tracked: %+v", cl)
 	}
 }
@@ -319,7 +346,11 @@ func TestTLSCertsGroupsAndRevocation(t *testing.T) {
 	k, _ := pki.NewKey(2048)
 	foreign, _ := other.IssueClient("red1", &k.PublicKey, false, time.Hour)
 	fc := tls.Certificate{Certificate: [][]byte{foreign.Raw}, PrivateKey: k}
-	forced := &tls.Config{RootCAs: s.pki.ClientPool(), ServerName: "127.0.0.1", GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &fc, nil }}
+	forced := &tls.Config{
+		RootCAs:              s.pki.ClientPool(),
+		ServerName:           "127.0.0.1",
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &fc, nil },
+	}
 	if fcConn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", "127.0.0.1:"+strconv.Itoa(s.Config().Ports.TLS), forced); err == nil {
 		fcConn.SetReadDeadline(time.Now().Add(3 * time.Second))
 		buf := make([]byte, 16)
@@ -361,7 +392,11 @@ func TestGeofenceAndEmergency(t *testing.T) {
 	a.send(cancel.String())
 	b.expect(func(e *cot.Event) bool { return e.Type == "b-a-o-can" }, "cancel")
 	time.Sleep(300 * time.Millisecond)
-	b.expectNone(func(e *cot.Event) bool { return e.Type == "b-a-o-tbl" }, "repeat after cancel", 2500*time.Millisecond)
+	b.expectNone(
+		func(e *cot.Event) bool { return e.Type == "b-a-o-tbl" },
+		"repeat after cancel",
+		2500*time.Millisecond,
+	)
 }
 
 func x509Name(cn string) pkix.Name { return pkix.Name{CommonName: cn} }

@@ -33,7 +33,11 @@ func (s *Server) startVoice() {
 		s.log.Error("voice server could not start; change its port under Settings", "port", vc.Port, "err", err)
 		return
 	}
-	tcfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.pki.ServerCert(), nil }, ClientAuth: tls.RequestClientCert}
+	tcfg := &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.pki.ServerCert(), nil },
+		ClientAuth:     tls.RequestClientCert,
+	}
 	host := s.Config().Bind
 	if uc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(host), Port: vc.Port}); err != nil {
 		s.log.Warn("voice UDP unavailable, clients use TCP", "port", vc.Port, "err", err)

@@ -236,11 +236,18 @@ func validateHubPolicy(c *FederationHubConfig) error {
 			}
 		case hubNodeOutgoing, hubNodeFederate:
 			if strings.TrimSpace(n.Federate) == "" {
-				return fmt.Errorf("federation hub node %s needs a federate name or certificate fingerprint", firstNonEmpty(n.Name, n.ID))
+				return fmt.Errorf(
+					"federation hub node %s needs a federate name or certificate fingerprint",
+					firstNonEmpty(n.Name, n.ID),
+				)
 			}
 		case hubNodeToken:
 		default:
-			return fmt.Errorf("federation hub node %s has unknown type %q; use ca, token, outgoing or federate", firstNonEmpty(n.Name, n.ID), n.Type)
+			return fmt.Errorf(
+				"federation hub node %s has unknown type %q; use ca, token, outgoing or federate",
+				firstNonEmpty(n.Name, n.ID),
+				n.Type,
+			)
 		}
 	}
 	for _, e := range c.Edges {
@@ -248,7 +255,12 @@ func validateHubPolicy(c *FederationHubConfig) error {
 			return fmt.Errorf("federation hub rule %s -> %s refers to a node that does not exist", e.From, e.To)
 		}
 		if !validHubFilter(e.Filter) {
-			return fmt.Errorf("federation hub rule %s -> %s has unknown filter %q; use all, allowed, disallowed or both", e.From, e.To, e.Filter)
+			return fmt.Errorf(
+				"federation hub rule %s -> %s has unknown filter %q; use all, allowed, disallowed or both",
+				e.From,
+				e.To,
+				e.Filter,
+			)
 		}
 		for _, gs := range append(slices.Clone(e.AllowedGroupSets), e.DisallowedGroupSets...) {
 			if _, ok := c.GroupSets[gs]; !ok {
@@ -305,7 +317,15 @@ func (s *Server) apiFedHubPolicyUpdate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.log.Info("federation hub policy updated", "by", identityOf(r).Name, "nodes", len(next.FederationHub.Nodes), "rules", len(next.FederationHub.Edges))
+	s.log.Info(
+		"federation hub policy updated",
+		"by",
+		identityOf(r).Name,
+		"nodes",
+		len(next.FederationHub.Nodes),
+		"rules",
+		len(next.FederationHub.Edges),
+	)
 	s.enforceHubAdmission()
 	writeJSON(w, http.StatusOK, next.FederationHub)
 }
@@ -359,9 +379,26 @@ func (s *Server) apiFedHubTokenCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, err)
 		return
 	}
-	claims := fedTokenClaims{Name: firstNonEmpty(node.Name, node.ID) + ": " + tok.Name, Group: node.ID, Jti: tok.ID, Exp: tok.Expires}
-	s.log.Info("federation hub token generated", "group", firstNonEmpty(node.Name, node.ID), "token", tok.Name, "by", identityOf(r).Name)
-	writeJSON(w, http.StatusOK, map[string]any{"token": s.signFedToken(claims), "id": tok.ID, "name": tok.Name, "expires": tok.Expires})
+	claims := fedTokenClaims{
+		Name:  firstNonEmpty(node.Name, node.ID) + ": " + tok.Name,
+		Group: node.ID,
+		Jti:   tok.ID,
+		Exp:   tok.Expires,
+	}
+	s.log.Info(
+		"federation hub token generated",
+		"group",
+		firstNonEmpty(node.Name, node.ID),
+		"token",
+		tok.Name,
+		"by",
+		identityOf(r).Name,
+	)
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{"token": s.signFedToken(claims), "id": tok.ID, "name": tok.Name, "expires": tok.Expires},
+	)
 }
 
 func (s *Server) apiFedHubTokenDelete(w http.ResponseWriter, r *http.Request) {

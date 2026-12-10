@@ -24,7 +24,14 @@ func TestCloudWatchExport(t *testing.T) {
 		when, _ := time.Parse("20060102T150405Z", r.Header.Get("X-Amz-Date"))
 		check, _ := http.NewRequest(r.Method, "http://"+r.Host+r.URL.RequestURI(), bytes.NewReader(body))
 		check.Header.Set("Content-Type", r.Header.Get("Content-Type"))
-		aws.Sign(check, body, aws.Credentials{AccessKeyID: "AKIDTEST", SecretAccessKey: "secret-key-value"}, "us-west-2", "monitoring", when)
+		aws.Sign(
+			check,
+			body,
+			aws.Credentials{AccessKeyID: "AKIDTEST", SecretAccessKey: "secret-key-value"},
+			"us-west-2",
+			"monitoring",
+			when,
+		)
 		form, _ := url.ParseQuery(string(body))
 		mu.Lock()
 		if check.Header.Get("Authorization") != r.Header.Get("Authorization") {
@@ -36,8 +43,17 @@ func TestCloudWatchExport(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := newTestServer(t, func(c *Config) {
-		c.Metrics.CloudWatch = CloudWatchConfig{Enabled: true, Namespace: "takserver-test", Name: "test-node", Region: "us-west-2", StepSeconds: 1, BatchSize: 5,
-			Endpoint: srv.URL + "/", AccessKeyID: "AKIDTEST", SecretAccessKey: "secret-key-value"}
+		c.Metrics.CloudWatch = CloudWatchConfig{
+			Enabled:         true,
+			Namespace:       "takserver-test",
+			Name:            "test-node",
+			Region:          "us-west-2",
+			StepSeconds:     1,
+			BatchSize:       5,
+			Endpoint:        srv.URL + "/",
+			AccessKeyID:     "AKIDTEST",
+			SecretAccessKey: "secret-key-value",
+		}
 	})
 	deadline := time.Now().Add(15 * time.Second)
 	var counterSeen bool
@@ -62,7 +78,8 @@ func TestCloudWatchExport(t *testing.T) {
 		t.Fatalf("no counter after two pushes; %d requests", len(forms))
 	}
 	f := forms[0]
-	if f.Get("Action") != "PutMetricData" || f.Get("Namespace") != "takserver-test" || f.Get("Version") != "2010-08-01" {
+	if f.Get("Action") != "PutMetricData" || f.Get("Namespace") != "takserver-test" ||
+		f.Get("Version") != "2010-08-01" {
 		t.Fatalf("request %v", f)
 	}
 	members := 0
@@ -72,7 +89,8 @@ func TestCloudWatchExport(t *testing.T) {
 			members++
 			pre := strings.TrimSuffix(k, "MetricName")
 			if v[0] == "golangtakserver_users" {
-				users = f.Get(pre+"Unit") == "None" && f.Get(pre+"Dimensions.member.1.Name") == "Name" && f.Get(pre+"Dimensions.member.1.Value") == "test-node"
+				users = f.Get(pre+"Unit") == "None" && f.Get(pre+"Dimensions.member.1.Name") == "Name" &&
+					f.Get(pre+"Dimensions.member.1.Value") == "test-node"
 			}
 			if strings.HasSuffix(v[0], "_info") {
 				t.Fatalf("info metric sent: %s", v[0])
@@ -98,7 +116,8 @@ func TestCloudWatchExport(t *testing.T) {
 	st, b := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/metrics/cloudwatch"), nil, admin)
 	var status map[string]any
 	json.Unmarshal(b, &status)
-	if st != http.StatusOK || status["lastError"] != "" || status["lastPush"] == nil || status["metricsSent"].(float64) == 0 {
+	if st != http.StatusOK || status["lastError"] != "" || status["lastPush"] == nil ||
+		status["metricsSent"].(float64) == 0 {
 		t.Fatalf("status %d %s", st, b)
 	}
 	st, b = doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/settings"), nil, admin)

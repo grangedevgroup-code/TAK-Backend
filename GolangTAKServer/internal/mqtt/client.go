@@ -14,6 +14,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
 )
 
+const ackTimeout = 20 * time.Second
+
 type ClientOptions struct {
 	ClientID  string
 	Username  string
@@ -87,7 +89,15 @@ func Dial(ctx context.Context, rawURL string, o ClientOptions) (*Client, error) 
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{conn: conn, r: bufio.NewReader(conn), msgs: make(chan Message, 1024), done: make(chan struct{}), acks: map[uint16]chan []byte{}, keep: o.KeepAlive, maxBytes: 1 << 20}
+	c := &Client{
+		conn:     conn,
+		r:        bufio.NewReader(conn),
+		msgs:     make(chan Message, 1024),
+		done:     make(chan struct{}),
+		acks:     map[uint16]chan []byte{},
+		keep:     o.KeepAlive,
+		maxBytes: 1 << 20,
+	}
 	flags := byte(0x02)
 	payload := [][]byte{str(o.ClientID)}
 	if o.Username != "" {
@@ -115,7 +125,13 @@ func Dial(ctx context.Context, rawURL string, o ClientOptions) (*Client, error) 
 	}
 	if code := p.body[1]; code != 0 {
 		conn.Close()
-		reasons := map[byte]string{1: "unsupported protocol version", 2: "client id rejected", 3: "server unavailable", 4: "bad user name or password", 5: "not authorized"}
+		reasons := map[byte]string{
+			1: "unsupported protocol version",
+			2: "client id rejected",
+			3: "server unavailable",
+			4: "bad user name or password",
+			5: "not authorized",
+		}
 		return nil, fmt.Errorf("mqtt: connection refused: %s", reasons[code])
 	}
 	conn.SetDeadline(time.Time{})
@@ -149,7 +165,7 @@ func (c *Client) Close() {
 func (c *Client) write(p []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	c.conn.SetWriteDeadline(time.Now().Add(20 * time.Second))
+	c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	_, err := c.conn.Write(p)
 	if err != nil {
 		c.fail(err)
@@ -180,7 +196,7 @@ func (c *Client) wait(id uint16, ch chan []byte) ([]byte, error) {
 		return b, nil
 	case <-c.done:
 		return nil, c.err
-	case <-time.After(20 * time.Second):
+	case <-time.After(ackTimeout):
 		return nil, errors.New("mqtt: no acknowledgement from the broker")
 	}
 }

@@ -55,9 +55,18 @@ func fakeHub(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-func TestBench(t *testing.T) {
+func TestBenchConnectsAndSendsMessages(t *testing.T) {
 	addr := fakeHub(t)
-	res := runBench(benchOptions{addr: addr, clients: 8, every: 100 * time.Millisecond, duration: 2 * time.Second, ramp: 200 * time.Millisecond, out: io.Discard})
+	res := runBench(
+		benchOptions{
+			addr:     addr,
+			clients:  8,
+			every:    100 * time.Millisecond,
+			duration: 2 * time.Second,
+			ramp:     200 * time.Millisecond,
+			out:      io.Discard,
+		},
+	)
 	if res.Connected != 8 || res.Failed != 0 {
 		t.Fatalf("connected %d, failed %d: %s", res.Connected, res.Failed, res.FirstError)
 	}
@@ -71,7 +80,9 @@ func TestBench(t *testing.T) {
 		t.Fatalf("latency %v %v %v", res.P50, res.P99, res.Max)
 	}
 
-	dead := runBench(benchOptions{addr: "127.0.0.1:1", clients: 2, every: time.Second, duration: time.Second, out: io.Discard})
+	dead := runBench(
+		benchOptions{addr: "127.0.0.1:1", clients: 2, every: time.Second, duration: time.Second, out: io.Discard},
+	)
 	if dead.Connected != 0 || dead.Failed != 2 || dead.FirstError == "" {
 		t.Fatalf("unreachable server: %+v", dead)
 	}

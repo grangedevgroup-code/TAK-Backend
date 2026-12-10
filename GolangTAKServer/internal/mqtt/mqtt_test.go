@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestMatch(t *testing.T) {
+func TestTopicFiltersMatchWildcards(t *testing.T) {
 	cases := []struct {
 		f, t string
 		ok   bool
@@ -59,7 +59,8 @@ func TestBrokerAndClient(t *testing.T) {
 	}
 	url := startBroker(t, b)
 	ctx := context.Background()
-	if _, err := Dial(ctx, url, ClientOptions{ClientID: "bad", Username: "node", Password: "wrong"}); err == nil || !strings.Contains(err.Error(), "not authorized") {
+	if _, err := Dial(ctx, url, ClientOptions{ClientID: "bad", Username: "node", Password: "wrong"}); err == nil ||
+		!strings.Contains(err.Error(), "not authorized") {
 		t.Fatalf("bad password: %v", err)
 	}
 	sub, err := Dial(ctx, url, ClientOptions{ClientID: "sub", Username: "node", Password: "secret"})

@@ -25,7 +25,11 @@ func (s *Server) martiVersionConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) martiVersionInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.envelope("ServerVersion", map[string]any{"version": s.Version, "name": "GolangTAKServer"}))
+	writeJSON(
+		w,
+		http.StatusOK,
+		s.envelope("ServerVersion", map[string]any{"version": s.Version, "name": "GolangTAKServer"}),
+	)
 }
 
 func (s *Server) martiNodeID(w http.ResponseWriter, r *http.Request) {
@@ -303,7 +307,15 @@ func (s *Server) applyActiveGroups(w http.ResponseWriter, r *http.Request, user 
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.log.Info("channel selection changed", "user", user, "client", r.URL.Query().Get("clientUid"), "by", identityOf(r).Name)
+	s.log.Info(
+		"channel selection changed",
+		"user",
+		user,
+		"client",
+		r.URL.Query().Get("clientUid"),
+		"by",
+		identityOf(r).Name,
+	)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -371,7 +383,9 @@ func (s *Server) martiCotXML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.history != nil {
-		if evs := s.history.Query(historyQuery{UID: uid, Limit: 1, Latest: true, Can: s.historyFilter(identityOf(r))}); len(evs) > 0 {
+		if evs := s.history.Query(historyQuery{UID: uid, Limit: 1, Latest: true, Can: s.historyFilter(identityOf(r))}); len(
+			evs,
+		) > 0 {
 			writeXML(w, http.StatusOK, evs[len(evs)-1].String())
 			return
 		}
@@ -397,7 +411,8 @@ func (s *Server) martiCotXMLAll(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><events>`)
 	if s.history != nil {
-		for _, e := range s.history.Query(historyQuery{UID: uid, Start: start, End: end, Limit: 10000, Can: s.historyFilter(identityOf(r))}) {
+		query := historyQuery{UID: uid, Start: start, End: end, Limit: 10000, Can: s.historyFilter(identityOf(r))}
+		for _, e := range s.history.Query(query) {
 			b.Write(e.XML())
 		}
 	}

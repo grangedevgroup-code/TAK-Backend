@@ -56,11 +56,36 @@ func TestExternalIdentityProviderTokens(t *testing.T) {
 	idp, sign := fakeIdP(t)
 	s := newTestServer(t, func(c *Config) {
 		c.AllowAnonymous = false
-		c.OAuth = OAuthConfig{Enabled: true, Name: "Keycloak", Issuer: idp.URL + "/realms/tak", ClientID: "tak", AdminGroup: "tak-admins", GroupsClaim: "groups", CallsignClaim: "callsign"}
+		c.OAuth = OAuthConfig{
+			Enabled:       true,
+			Name:          "Keycloak",
+			Issuer:        idp.URL + "/realms/tak",
+			ClientID:      "tak",
+			AdminGroup:    "tak-admins",
+			GroupsClaim:   "groups",
+			CallsignClaim: "callsign",
+		}
 	})
 	now := time.Now().Unix()
-	good := sign(map[string]any{"iss": idp.URL + "/realms/tak", "sub": "abc", "preferred_username": "medic7", "groups": []string{"/Blue", "/tak-admins"}, "callsign": "MEDIC-7", "exp": now + 300, "iat": now})
-	st, b := doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/util/isAdmin"), nil, map[string]string{"Authorization": "Bearer " + good})
+	good := sign(
+		map[string]any{
+			"iss":                idp.URL + "/realms/tak",
+			"sub":                "abc",
+			"preferred_username": "medic7",
+			"groups":             []string{"/Blue", "/tak-admins"},
+			"callsign":           "MEDIC-7",
+			"exp":                now + 300,
+			"iat":                now,
+		},
+	)
+	st, b := doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		plainURL(s, "/Marti/api/util/isAdmin"),
+		nil,
+		map[string]string{"Authorization": "Bearer " + good},
+	)
 	if st != 200 || strings.TrimSpace(string(b)) != "true" {
 		t.Fatalf("idp admin token: %d %s", st, b)
 	}
@@ -85,12 +110,16 @@ func TestExternalIdentityProviderTokens(t *testing.T) {
 		t.Fatalf("authserver: %d %s", st, b)
 	}
 	req, _ := http.NewRequest("GET", plainURL(s, "/login/auth"), nil)
-	resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(
+		req,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if loc := resp.Header.Get("Location"); resp.StatusCode != http.StatusFound || !strings.HasPrefix(loc, idp.URL+"/realms/tak/auth?") || !strings.Contains(loc, "code_challenge=") {
+	if loc := resp.Header.Get("Location"); resp.StatusCode != http.StatusFound ||
+		!strings.HasPrefix(loc, idp.URL+"/realms/tak/auth?") ||
+		!strings.Contains(loc, "code_challenge=") {
 		t.Fatalf("login redirect: %d %s", resp.StatusCode, loc)
 	}
 }
@@ -99,7 +128,14 @@ func TestOAuthTokenListAndRevoke(t *testing.T) {
 	s := newTestServer(t, nil)
 	a := adminHeaders(t, s)
 	s.dir.AddUser("pilot", "pilot-password-1", false, nil)
-	st, b := doReq(t, http.DefaultClient, "POST", plainURL(s, "/oauth/token"), strings.NewReader("grant_type=password&username=pilot&password=pilot-password-1"), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	st, b := doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		plainURL(s, "/oauth/token"),
+		strings.NewReader("grant_type=password&username=pilot&password=pilot-password-1"),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+	)
 	var tok struct {
 		Access string `json:"access_token"`
 		JTI    string `json:"jti"`
@@ -121,7 +157,16 @@ func TestOAuthTokenListAndRevoke(t *testing.T) {
 	if st, _ := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/me"), nil, bearer); st != http.StatusUnauthorized {
 		t.Fatalf("revoked token still accepted: %d", st)
 	}
-	st, b = doReq(t, http.DefaultClient, "GET", plainURL(s, "/token/access"), nil, map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("pilot:pilot-password-1"))})
+	st, b = doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		plainURL(s, "/token/access"),
+		nil,
+		map[string]string{
+			"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("pilot:pilot-password-1")),
+		},
+	)
 	if st != 200 || !looksLikeJWT(string(b)) {
 		t.Fatalf("token/access: %d %s", st, b)
 	}

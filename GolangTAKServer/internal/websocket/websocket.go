@@ -30,6 +30,20 @@ const (
 )
 
 const (
+	// Frame payload lengths up to 125 fit the first length byte, 126 and 127 mark 16-bit and 64-bit lengths.
+	maxShortLength = 125
+	length16       = 126
+	length64       = 127
+	maxHeaderBytes = 14
+
+	// Payloads up to this size are sent in one write together with the header.
+	singleWriteBytes = 4096
+
+	// A close frame holds at most 125 bytes, 2 of them the status code.
+	maxCloseReason = 120
+)
+
+const (
 	CloseNormal          = 1000
 	CloseGoingAway       = 1001
 	CloseProtocolError   = 1002
@@ -126,7 +140,9 @@ func Accept(w http.ResponseWriter, r *http.Request, subprotocols []string) (*Con
 		return nil, err
 	}
 	var resp strings.Builder
-	resp.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+	resp.WriteString(
+		"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ",
+	)
 	resp.WriteString(acceptKey(key))
 	resp.WriteString("\r\n")
 	if chosen != "" {
@@ -202,13 +218,17 @@ func Dial(ctx context.Context, rawURL string, opts *DialOptions) (*Conn, *http.R
 	key := base64.StdEncoding.EncodeToString(keyRaw)
 	path := u.RequestURI()
 	var req strings.Builder
-	req.WriteString("GET " + path + " HTTP/1.1\r\nHost: " + u.Host + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n")
+	req.WriteString(
+		"GET " + path + " HTTP/1.1\r\nHost: " + u.Host + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n",
+	)
 	if len(opts.Subprotocols) > 0 {
 		req.WriteString("Sec-WebSocket-Protocol: " + strings.Join(opts.Subprotocols, ", ") + "\r\n")
 	}
 	if u.User != nil && opts.Header.Get("Authorization") == "" {
 		pw, _ := u.User.Password()
-		req.WriteString("Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+pw)) + "\r\n")
+		req.WriteString(
+			"Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+pw)) + "\r\n",
+		)
 	}
 	for k, vs := range opts.Header {
 		for _, v := range vs {
@@ -231,12 +251,19 @@ func Dial(ctx context.Context, rawURL string, opts *DialOptions) (*Conn, *http.R
 		conn.Close()
 		return nil, nil, err
 	}
-	if resp.StatusCode != http.StatusSwitchingProtocols || !headerContains(resp.Header, "Upgrade", "websocket") || resp.Header.Get("Sec-Websocket-Accept") != acceptKey(key) {
+	if resp.StatusCode != http.StatusSwitchingProtocols || !headerContains(resp.Header, "Upgrade", "websocket") ||
+		resp.Header.Get("Sec-Websocket-Accept") != acceptKey(key) {
 		conn.Close()
 		return nil, resp, fmt.Errorf("%w: status %s", ErrBadHandshake, resp.Status)
 	}
 	conn.SetDeadline(time.Time{})
-	return &Conn{conn: conn, br: br, client: true, MaxMessage: 16 << 20, subprotocol: resp.Header.Get("Sec-Websocket-Protocol")}, resp, nil
+	return &Conn{
+		conn:        conn,
+		br:          br,
+		client:      true,
+		MaxMessage:  16 << 20,
+		subprotocol: resp.Header.Get("Sec-Websocket-Protocol"),
+	}, resp, nil
 }
 
 func (c *Conn) Subprotocol() string { return c.subprotocol }
@@ -260,7 +287,7 @@ func (c *Conn) writeFrame(op int, payload []byte) error {
 	if op == OpClose {
 		c.sentClose = true
 	}
-	hdr := make([]byte, 0, 14)
+	hdr := make([]byte, 0, maxHeaderBytes)
 	hdr = append(hdr, 0x80|byte(op))
 	mask := byte(0)
 	if c.client {
@@ -268,12 +295,12 @@ func (c *Conn) writeFrame(op int, payload []byte) error {
 	}
 	n := len(payload)
 	switch {
-	case n < 126:
+	case n <= maxShortLength:
 		hdr = append(hdr, mask|byte(n))
 	case n < 1<<16:
-		hdr = append(hdr, mask|126, byte(n>>8), byte(n))
+		hdr = append(hdr, mask|length16, byte(n>>8), byte(n))
 	default:
-		hdr = append(hdr, mask|127)
+		hdr = append(hdr, mask|length64)
 		hdr = binary.BigEndian.AppendUint64(hdr, uint64(n))
 	}
 	if c.client {
@@ -286,7 +313,7 @@ func (c *Conn) writeFrame(op int, payload []byte) error {
 		}
 		payload = masked
 	}
-	if len(payload) <= 4096 {
+	if len(payload) <= singleWriteBytes {
 		buf := append(hdr, payload...)
 		_, err := c.conn.Write(buf)
 		return err
@@ -307,8 +334,8 @@ func (c *Conn) Ping(data []byte) error { return c.writeFrame(OpPing, data) }
 func (c *Conn) Close(code int, reason string) error {
 	var err error
 	c.closeOnce.Do(func() {
-		if len(reason) > 120 {
-			reason = reason[:120]
+		if len(reason) > maxCloseReason {
+			reason = reason[:maxCloseReason]
 		}
 		payload := binary.BigEndian.AppendUint16(nil, uint16(code))
 		payload = append(payload, reason...)
@@ -377,7 +404,7 @@ func (c *Conn) readFrame(limit int64) (frame, error) {
 		n = int64(v)
 	}
 	if f.op >= 8 {
-		if !f.fin || n > 125 {
+		if !f.fin || n > maxShortLength {
 			return f, ErrProtocol
 		}
 	} else if limit > 0 && n > limit {

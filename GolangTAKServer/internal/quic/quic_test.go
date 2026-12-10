@@ -50,7 +50,10 @@ func TestInitialKeysRFC9001(t *testing.T) {
 }
 
 func TestChaChaShortHeaderRFC9001(t *testing.T) {
-	k, err := newKeys(tls.TLS_CHACHA20_POLY1305_SHA256, unhex(t, "9ac312a7f877468ebe69422748ad00a15443f18203a07d6060f688f30f21632b"))
+	k, err := newKeys(
+		tls.TLS_CHACHA20_POLY1305_SHA256,
+		unhex(t, "9ac312a7f877468ebe69422748ad00a15443f18203a07d6060f688f30f21632b"),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +83,9 @@ func TestChaChaShortHeaderRFC9001(t *testing.T) {
 
 func TestChaCha20Poly1305RFC8439(t *testing.T) {
 	a, _ := newChaCha20Poly1305(unhex(t, "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"))
-	pt := []byte("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+	pt := []byte(
+		"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.",
+	)
 	nonce := unhex(t, "070000004041424344454647")
 	ad := unhex(t, "50515253c0c1c2c3c4c5c6c7")
 	out := a.Seal(nil, nonce, pt, ad)
@@ -170,8 +175,15 @@ func (l *lossyConn) ReadFrom(b []byte) (int, net.Addr, error) {
 func testPKI(t *testing.T) (server, client tls.Certificate, pool *x509.CertPool) {
 	t.Helper()
 	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test CA"}, NotBefore: time.Now().Add(-time.Hour),
-		NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
 	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)
@@ -181,8 +193,14 @@ func testPKI(t *testing.T) (server, client tls.Certificate, pool *x509.CertPool)
 	pool.AddCert(ca)
 	leaf := func(cn string, usage x509.ExtKeyUsage, serial int64) tls.Certificate {
 		k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn}, NotBefore: time.Now().Add(-time.Hour),
-			NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{usage}, DNSNames: []string{cn}}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: cn},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+			ExtKeyUsage:  []x509.ExtKeyUsage{usage},
+			DNSNames:     []string{cn},
+		}
 		der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &k.PublicKey, caKey)
 		if err != nil {
 			t.Fatal(err)
@@ -198,7 +216,15 @@ func runEcho(t *testing.T, drop int64, size int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := Listen(&lossyConn{PacketConn: pc, drop: drop}, &tls.Config{Certificates: []tls.Certificate{srvCert}, ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert}, 30*time.Second)
+	l := Listen(
+		&lossyConn{PacketConn: pc, drop: drop},
+		&tls.Config{
+			Certificates: []tls.Certificate{srvCert},
+			ClientCAs:    pool,
+			ClientAuth:   tls.RequireAndVerifyClientCert,
+		},
+		30*time.Second,
+	)
 	defer l.Close()
 	cnCh := make(chan string, 1)
 	go func() {
@@ -217,7 +243,12 @@ func runEcho(t *testing.T, drop int64, size int) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	st, err := Dial(ctx, l.Addr().String(), &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cliCert}, ServerName: "localhost"}, 30*time.Second)
+	st, err := Dial(
+		ctx,
+		l.Addr().String(),
+		&tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cliCert}, ServerName: "localhost"},
+		30*time.Second,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +276,7 @@ func runEcho(t *testing.T, drop int64, size int) {
 	}
 }
 
-func TestEcho(t *testing.T) {
+func TestEchoSmallStreamWithoutLoss(t *testing.T) {
 	runEcho(t, 0, 64<<10)
 }
 
@@ -257,7 +288,15 @@ func TestRejectsUntrustedClient(t *testing.T) {
 	srvCert, _, pool := testPKI(t)
 	_, otherCli, _ := testPKI(t)
 	pc, _ := net.ListenPacket("udp", "127.0.0.1:0")
-	l := Listen(pc, &tls.Config{Certificates: []tls.Certificate{srvCert}, ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert}, 30*time.Second)
+	l := Listen(
+		pc,
+		&tls.Config{
+			Certificates: []tls.Certificate{srvCert},
+			ClientCAs:    pool,
+			ClientAuth:   tls.RequireAndVerifyClientCert,
+		},
+		30*time.Second,
+	)
 	defer l.Close()
 	accepted := make(chan struct{}, 1)
 	go func() {
@@ -267,7 +306,12 @@ func TestRejectsUntrustedClient(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	st, err := Dial(ctx, l.Addr().String(), &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{otherCli}, ServerName: "localhost"}, 30*time.Second)
+	st, err := Dial(
+		ctx,
+		l.Addr().String(),
+		&tls.Config{RootCAs: pool, Certificates: []tls.Certificate{otherCli}, ServerName: "localhost"},
+		30*time.Second,
+	)
 	if err == nil {
 		st.Write([]byte("hello"))
 		st.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -285,11 +329,24 @@ func TestRejectsUntrustedClient(t *testing.T) {
 func TestIdleTimeout(t *testing.T) {
 	srvCert, cliCert, pool := testPKI(t)
 	pc, _ := net.ListenPacket("udp", "127.0.0.1:0")
-	l := Listen(pc, &tls.Config{Certificates: []tls.Certificate{srvCert}, ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert}, 300*time.Millisecond)
+	l := Listen(
+		pc,
+		&tls.Config{
+			Certificates: []tls.Certificate{srvCert},
+			ClientCAs:    pool,
+			ClientAuth:   tls.RequireAndVerifyClientCert,
+		},
+		300*time.Millisecond,
+	)
 	defer l.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	st, err := Dial(ctx, l.Addr().String(), &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cliCert}, ServerName: "localhost"}, 300*time.Millisecond)
+	st, err := Dial(
+		ctx,
+		l.Addr().String(),
+		&tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cliCert}, ServerName: "localhost"},
+		300*time.Millisecond,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +382,15 @@ func TestIdleTimeout(t *testing.T) {
 func TestJunkDatagramsDoNotStopTheListener(t *testing.T) {
 	srvCert, cliCert, pool := testPKI(t)
 	pc, _ := net.ListenPacket("udp", "127.0.0.1:0")
-	l := Listen(pc, &tls.Config{Certificates: []tls.Certificate{srvCert}, ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert}, 30*time.Second)
+	l := Listen(
+		pc,
+		&tls.Config{
+			Certificates: []tls.Certificate{srvCert},
+			ClientCAs:    pool,
+			ClientAuth:   tls.RequireAndVerifyClientCert,
+		},
+		30*time.Second,
+	)
 	defer l.Close()
 	c, err := net.Dial("udp", l.Addr().String())
 	if err != nil {
@@ -338,7 +403,12 @@ func TestJunkDatagramsDoNotStopTheListener(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	st, err := Dial(ctx, l.Addr().String(), &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cliCert}, ServerName: "localhost"}, 30*time.Second)
+	st, err := Dial(
+		ctx,
+		l.Addr().String(),
+		&tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cliCert}, ServerName: "localhost"},
+		30*time.Second,
+	)
 	if err != nil {
 		t.Fatalf("listener stopped after junk datagrams: %v", err)
 	}

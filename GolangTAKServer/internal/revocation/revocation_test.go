@@ -31,8 +31,15 @@ type testCA struct {
 func newCA(t *testing.T, cn string) *testCA {
 	t.Helper()
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
 	if err != nil {
 		t.Fatal(err)
@@ -41,13 +48,25 @@ func newCA(t *testing.T, cn string) *testCA {
 	return &testCA{cert: c, key: k}
 }
 
-func (ca *testCA) issue(t *testing.T, cn string, serial int64, ocspURL string, eku ...x509.ExtKeyUsage) *x509.Certificate {
+func (ca *testCA) issue(
+	t *testing.T,
+	cn string,
+	serial int64,
+	ocspURL string,
+	eku ...x509.ExtKeyUsage,
+) *x509.Certificate {
 	t.Helper()
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if len(eku) == 0 {
 		eku = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), ExtKeyUsage: eku}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(serial),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		ExtKeyUsage:  eku,
+	}
 	if ocspURL != "" {
 		tmpl.OCSPServer = []string{ocspURL}
 	}
@@ -63,13 +82,26 @@ func (ca *testCA) crl(t *testing.T, next time.Time, serials ...int64) []byte {
 	t.Helper()
 	var entries []x509.RevocationListEntry
 	for _, s := range serials {
-		entries = append(entries, x509.RevocationListEntry{SerialNumber: big.NewInt(s), RevocationTime: time.Now().Add(-time.Minute)})
+		entries = append(
+			entries,
+			x509.RevocationListEntry{SerialNumber: big.NewInt(s), RevocationTime: time.Now().Add(-time.Minute)},
+		)
 	}
 	this := time.Now().Add(-time.Minute)
 	if !this.Before(next) {
 		this = next.Add(-time.Hour)
 	}
-	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(time.Now().UnixNano()), ThisUpdate: this, NextUpdate: next, RevokedCertificateEntries: entries}, ca.cert, ca.key)
+	der, err := x509.CreateRevocationList(
+		rand.Reader,
+		&x509.RevocationList{
+			Number:                    big.NewInt(time.Now().UnixNano()),
+			ThisUpdate:                this,
+			NextUpdate:                next,
+			RevokedCertificateEntries: entries,
+		},
+		ca.cert,
+		ca.key,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +153,15 @@ func (ca *testCA) crlV1(t *testing.T, serials ...int64) []byte {
 	for _, s := range serials {
 		revoked = append(revoked, entry{big.NewInt(s), time.Now().Add(-time.Minute).UTC().Truncate(time.Second)})
 	}
-	body, err := asn1.Marshal(tbs{Signature: alg, Issuer: asn1.RawValue{FullBytes: ca.cert.RawSubject}, ThisUpdate: time.Now().Add(-time.Minute).UTC().Truncate(time.Second), NextUpdate: time.Now().Add(time.Hour).UTC().Truncate(time.Second), Revoked: revoked})
+	body, err := asn1.Marshal(
+		tbs{
+			Signature:  alg,
+			Issuer:     asn1.RawValue{FullBytes: ca.cert.RawSubject},
+			ThisUpdate: time.Now().Add(-time.Minute).UTC().Truncate(time.Second),
+			NextUpdate: time.Now().Add(time.Hour).UTC().Truncate(time.Second),
+			Revoked:    revoked,
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +170,13 @@ func (ca *testCA) crlV1(t *testing.T, serials ...int64) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := asn1.Marshal(certificateList{TBS: asn1.RawValue{FullBytes: body}, SignatureAlgorithm: alg, Signature: asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}})
+	der, err := asn1.Marshal(
+		certificateList{
+			TBS:                asn1.RawValue{FullBytes: body},
+			SignatureAlgorithm: alg,
+			Signature:          asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)},
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +238,14 @@ func TestCRLFromOtherIssuerIgnoredUnlessStrict(t *testing.T) {
 	}
 }
 
-func ocspServer(t *testing.T, ca *testCA, responder *x509.Certificate, rkey crypto.Signer, revoked map[int64]bool, hits *atomic.Int64) *httptest.Server {
+func ocspServer(
+	t *testing.T,
+	ca *testCA,
+	responder *x509.Certificate,
+	rkey crypto.Signer,
+	revoked map[int64]bool,
+	hits *atomic.Int64,
+) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		body, _ := io.ReadAll(r.Body)
@@ -205,7 +258,21 @@ func ocspServer(t *testing.T, ca *testCA, responder *x509.Certificate, rkey cryp
 		if revoked[serial.Int64()] {
 			st = Revoked
 		}
-		resp, err := CreateResponse(ca.cert, responder, rkey, serial, nh, kh, oid, ResponseTemplate{Status: st, ThisUpdate: time.Now().Add(-time.Minute), NextUpdate: time.Now().Add(time.Hour), RevokedAt: time.Now().Add(-time.Hour)})
+		resp, err := CreateResponse(
+			ca.cert,
+			responder,
+			rkey,
+			serial,
+			nh,
+			kh,
+			oid,
+			ResponseTemplate{
+				Status:     st,
+				ThisUpdate: time.Now().Add(-time.Minute),
+				NextUpdate: time.Now().Add(time.Hour),
+				RevokedAt:  time.Now().Add(-time.Hour),
+			},
+		)
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -238,7 +305,13 @@ func TestOCSPGoodRevokedAndCache(t *testing.T) {
 func TestOCSPDelegatedResponderAndOverride(t *testing.T) {
 	ca, other := newCA(t, "CA"), newCA(t, "Other")
 	rk, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(99), Subject: pkix.Name{CommonName: "ocsp"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning}}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(99),
+		Subject:      pkix.Name{CommonName: "ocsp"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+	}
 	der, _ := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &rk.PublicKey, ca.key)
 	responder, _ := x509.ParseCertificate(der)
 	var hits atomic.Int64

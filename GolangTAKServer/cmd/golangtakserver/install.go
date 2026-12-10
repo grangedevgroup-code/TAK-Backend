@@ -52,7 +52,14 @@ func serviceConfig(exe, dir string) service.Config {
 	if runtime.GOOS == "windows" {
 		args = []string{"service", "--data", dir}
 	}
-	return service.Config{Name: serviceName(), DisplayName: "GolangTAKServer", Description: "GolangTAKServer for TAK clients", Executable: exe, Args: args, DataDir: dir}
+	return service.Config{
+		Name:        serviceName(),
+		DisplayName: "GolangTAKServer",
+		Description: "GolangTAKServer for TAK clients",
+		Executable:  exe,
+		Args:        args,
+		DataDir:     dir,
+	}
 }
 
 func installedService(dir string) service.Config {
@@ -163,8 +170,16 @@ func firewallRules(cfg server.Config) []firewall.Rule {
 		rules = append(rules, firewall.Rule{Port: port, Proto: "tcp"})
 	}
 	if cfg.Federation.Enabled {
-		rules = append(rules, firewall.Rule{Port: p.Federation, Proto: "tcp"}, firewall.Rule{Port: p.FederationV2, Proto: "tcp"},
-			firewall.Rule{Port: cfg.FederationHTTPSPort(), Proto: "tcp"}, firewall.Rule{Port: cfg.FederationTokenPort(), Proto: "tcp"})
+		rules = append(
+			rules,
+			firewall.Rule{Port: p.Federation, Proto: "tcp"},
+			firewall.Rule{Port: p.FederationV2, Proto: "tcp"},
+			firewall.Rule{
+				Port:  cfg.FederationHTTPSPort(),
+				Proto: "tcp",
+			},
+			firewall.Rule{Port: cfg.FederationTokenPort(), Proto: "tcp"},
+		)
 	}
 	for _, in := range cfg.Inputs {
 		if in.Disabled || in.Port <= 0 {
@@ -178,9 +193,18 @@ func firewallRules(cfg server.Config) []firewall.Rule {
 		rules = append(rules, firewall.Rule{Port: in.Port, Proto: proto})
 	}
 	if v := cfg.Video; v.Enabled {
-		rules = append(rules, firewall.Rule{Port: v.RTSPPort, Proto: "tcp"}, firewall.Rule{Port: v.RTSPSPort, Proto: "tcp"}, firewall.Rule{Port: v.RTMPPort, Proto: "tcp"})
+		rules = append(
+			rules,
+			firewall.Rule{Port: v.RTSPPort, Proto: "tcp"},
+			firewall.Rule{Port: v.RTSPSPort, Proto: "tcp"},
+			firewall.Rule{Port: v.RTMPPort, Proto: "tcp"},
+		)
 		if v.RTPPort > 0 {
-			rules = append(rules, firewall.Rule{Port: v.RTPPort, Proto: "udp"}, firewall.Rule{Port: v.RTPPort + 1, Proto: "udp"})
+			rules = append(
+				rules,
+				firewall.Rule{Port: v.RTPPort, Proto: "udp"},
+				firewall.Rule{Port: v.RTPPort + 1, Proto: "udp"},
+			)
 		}
 		for _, src := range v.Sources {
 			if !src.Enabled || !media.IsTSURL(src.URL) {
@@ -206,13 +230,22 @@ func firewallRules(cfg server.Config) []firewall.Rule {
 			turnPort = 3478
 		}
 		lo, hi := server.RelayRange(cc)
-		rules = append(rules, firewall.Rule{Port: turnPort, Proto: "udp"}, firewall.Rule{Port: lo, End: hi, Proto: "udp"})
+		rules = append(
+			rules,
+			firewall.Rule{Port: turnPort, Proto: "udp"},
+			firewall.Rule{Port: lo, End: hi, Proto: "udp"},
+		)
 	}
 	if cfg.Voice.Enabled && cfg.Voice.Port > 0 {
-		rules = append(rules, firewall.Rule{Port: cfg.Voice.Port, Proto: "tcp"}, firewall.Rule{Port: cfg.Voice.Port, Proto: "udp"})
+		rules = append(
+			rules,
+			firewall.Rule{Port: cfg.Voice.Port, Proto: "tcp"},
+			firewall.Rule{Port: cfg.Voice.Port, Proto: "udp"},
+		)
 	}
 	for _, f := range cfg.DataFeeds {
-		if !f.Enabled || f.Protocol == "sbs" || f.Protocol == "dump1090" || f.Protocol == "traccar" || (f.Protocol == "ais" && f.Address != "") {
+		if !f.Enabled || f.Protocol == "sbs" || f.Protocol == "dump1090" || f.Protocol == "traccar" ||
+			(f.Protocol == "ais" && f.Address != "") {
 			continue
 		}
 		proto := "tcp"
@@ -253,7 +286,7 @@ func ruleStrings(rules []firewall.Rule) []string {
 func prepareData(a *args, dir string) (server.Config, string, string, bool, error) {
 	var s *server.Server
 	var err error
-	deadline := time.Now().Add(45 * time.Second)
+	deadline := time.Now().Add(dataPrepTimeout)
 	for {
 		s, err = server.New(dir, server.Options{Version: version})
 		if err == nil {
@@ -263,7 +296,11 @@ func prepareData(a *args, dir string) (server.Config, string, string, bool, erro
 			return server.Config{}, "", "", false, err
 		}
 		if time.Now().After(deadline) {
-			return server.Config{}, "", "", false, fmt.Errorf("another GolangTAKServer (process %d) is using %s; stop it and run install again", flock.Owner(server.LockPath(dir)), dir)
+			return server.Config{}, "", "", false, fmt.Errorf(
+				"another GolangTAKServer (process %d) is using %s; stop it and run install again",
+				flock.Owner(server.LockPath(dir)),
+				dir,
+			)
 		}
 		time.Sleep(time.Second)
 	}
@@ -315,7 +352,7 @@ func waitRunning(dir string, timeout time.Duration) bool {
 		} else if _, err := os.Stat(server.ControlTokenPath(dir)); err == nil {
 			return true
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(pollInterval)
 	}
 	return false
 }
@@ -344,7 +381,7 @@ func cmdInstall(a *args) error {
 		exe = r
 	}
 	dir := dataDir(a)
-	if !a.has("data") && server.DataEnv() == "" && server.SystemDataDir() != "" {
+	if usesSystemData(a) {
 		dir = server.SystemDataDir()
 	}
 	dest := installPath()
@@ -361,7 +398,7 @@ func cmdInstall(a *args) error {
 		if err := service.Stop(svc); err != nil {
 			warn("could not stop the service: %v", err)
 		}
-		service.WaitFor(svc, service.StatusStopped, 30*time.Second)
+		service.WaitFor(svc, service.StatusStopped, serviceStopTimeout)
 	}
 
 	step("Installing the program to %s", dest)
@@ -422,7 +459,7 @@ func cmdInstall(a *args) error {
 	}
 	if !waitRunning(dir, 60*time.Second) {
 		fmt.Println()
-		for _, l := range tailFile(filepath.Join(dir, "logs", "golangtakserver.log"), 15) {
+		for _, l := range tailFile(filepath.Join(dir, "logs", "golangtakserver.log"), logTailLines) {
 			fmt.Println("    " + l)
 		}
 		return fmt.Errorf("GolangTAKServer did not come up within 60 seconds; check '%s'", service.LogHint(svc))
@@ -448,12 +485,14 @@ func cmdInstall(a *args) error {
 		case len(ips) > 0:
 			step("ZeroTier address %s (added to the server certificate)", strings.Join(ips, ", "))
 		default:
-			warn("ZeroTier has not assigned an address yet; authorize this node, then run 'golangtakserver zerotier status'")
+			warn(
+				"ZeroTier has not assigned an address yet; authorize this node, then run 'golangtakserver zerotier status'",
+			)
 		}
 	}
 	if key := a.val("tailscale"); key != "" {
 		step("Connecting to Tailscale")
-		names, err := tailscaleUp(dir, key, a.val("tailscale-hostname"), 90*time.Second)
+		names, err := tailscaleUp(dir, key, a.val("tailscale-hostname"), networkJoinTimeout)
 		if err != nil {
 			warn("Tailscale: %v", err)
 		} else {
@@ -478,7 +517,9 @@ func cmdInstall(a *args) error {
 		fmt.Println("\n  It restarts itself if it stops. Run 'golangtakserver start' after a reboot, or run it with a process manager.")
 	}
 	fmt.Println("  Cloud servers: also allow the ports above in your provider's firewall or security group.")
-	fmt.Println("  Manage it with: golangtakserver status | golangtakserver user add NAME | golangtakserver qr NAME | golangtakserver logs -f")
+	fmt.Println(
+		"  Manage it with: golangtakserver status | golangtakserver user add NAME | golangtakserver qr NAME | golangtakserver logs -f",
+	)
 	return nil
 }
 
@@ -487,7 +528,7 @@ func cmdUninstall(a *args) error {
 		return elevate(invocation)
 	}
 	dir := dataDir(a)
-	if !a.has("data") && server.DataEnv() == "" && server.SystemDataDir() != "" {
+	if usesSystemData(a) {
 		dir = server.SystemDataDir()
 	}
 	svc := installedService(dir)
@@ -553,7 +594,9 @@ func requireService(svc service.Config) error {
 		return err
 	}
 	if st == service.StatusNotInstalled {
-		return errors.New("GolangTAKServer is not installed as a service; run 'golangtakserver install' (or 'golangtakserver run' to run it in this window)")
+		return errors.New(
+			"GolangTAKServer is not installed as a service; run 'golangtakserver install' (or 'golangtakserver run' to run it in this window)",
+		)
 	}
 	return nil
 }
@@ -588,7 +631,9 @@ func cmdStop(a *args) error {
 	if err := service.Stop(svc); err != nil {
 		return err
 	}
-	fmt.Println("GolangTAKServer is stopped. It will start again at the next boot; use 'golangtakserver uninstall' to remove it.")
+	fmt.Println(
+		"GolangTAKServer is stopped. It will start again at the next boot; use 'golangtakserver uninstall' to remove it.",
+	)
 	return nil
 }
 
@@ -668,7 +713,19 @@ func cmdStatus(a *args) error {
 	row("Files", strconv.Itoa(s.Files))
 	row("Events", strconv.FormatInt(s.Events, 10))
 	row("Memory", fmt.Sprintf("%.1f MB", float64(s.Memory)/(1<<20)))
-	row("Ports", fmt.Sprintf("tcp %d  ssl %d  http %d  https %d  enroll %d  websocket %d  udp %d", s.Ports.TCP, s.Ports.TLS, s.Ports.HTTP, s.Ports.HTTPS, s.Ports.Enroll, s.Ports.WebSocket, s.Ports.UDP))
+	row(
+		"Ports",
+		fmt.Sprintf(
+			"tcp %d  ssl %d  http %d  https %d  enroll %d  websocket %d  udp %d",
+			s.Ports.TCP,
+			s.Ports.TLS,
+			s.Ports.HTTP,
+			s.Ports.HTTPS,
+			s.Ports.Enroll,
+			s.Ports.WebSocket,
+			s.Ports.UDP,
+		),
+	)
 	row("Server cert", "valid until "+s.CertExpires.Format("2006-01-02"))
 	row("CA", "valid until "+s.CAExpires.Format("2006-01-02"))
 	row("Data", dir)

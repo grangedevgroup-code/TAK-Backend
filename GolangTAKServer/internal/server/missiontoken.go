@@ -1,15 +1,12 @@
 package server
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -42,33 +39,25 @@ func loadTokenKey(dataDir string) ([]byte, error) {
 
 func (s *Server) signMissionToken(c missionClaims) string {
 	if c.JTI == "" {
-		c.JTI = NewSecret(12)
+		c.JTI = NewSecret(tokenIDBytes)
 	}
 	if c.IAT == 0 {
 		c.IAT = time.Now().Unix()
 	}
 	c.Iss = "GolangTAKServer"
 	payload, _ := json.Marshal(c)
-	body := jwtHeader + "." + base64.RawURLEncoding.EncodeToString(payload)
-	m := hmac.New(sha256.New, s.tokenKey)
-	m.Write([]byte(body))
-	return body + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+	return s.signToken(payload)
 }
 
 func (s *Server) parseMissionToken(t string) (missionClaims, error) {
 	var c missionClaims
-	parts := strings.Split(t, ".")
-	if len(parts) != 3 || parts[0] != jwtHeader || len(s.tokenKey) == 0 {
+	payload, err := s.verifyToken(t)
+	switch {
+	case errors.Is(err, errNotSignedToken):
 		return c, errors.New("not a mission token")
-	}
-	m := hmac.New(sha256.New, s.tokenKey)
-	m.Write([]byte(parts[0] + "." + parts[1]))
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || !hmac.Equal(sig, m.Sum(nil)) {
+	case errors.Is(err, errBadTokenSignature):
 		return c, errors.New("bad mission token signature")
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
+	case err != nil:
 		return c, err
 	}
 	if err := json.Unmarshal(payload, &c); err != nil {

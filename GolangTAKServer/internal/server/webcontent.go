@@ -53,7 +53,11 @@ func (s *Server) webContent(w http.ResponseWriter, r *http.Request) {
 			deny(w, r, "sign in to open this page")
 			return
 		}
-		if len(rule.Groups) > 0 && !id.Admin && !slices.ContainsFunc(s.identityGroups(id), func(g string) bool { return slices.Contains(rule.Groups, g) }) {
+		if len(rule.Groups) > 0 && !id.Admin &&
+			!slices.ContainsFunc(
+				s.identityGroups(id),
+				func(g string) bool { return slices.Contains(rule.Groups, g) },
+			) {
 			writeText(w, http.StatusForbidden, "your groups do not include this page")
 			return
 		}
@@ -75,7 +79,12 @@ func (s *Server) webContent(w http.ResponseWriter, r *http.Request) {
 	}
 	if st.IsDir() {
 		if !strings.HasSuffix(r.URL.Path, "/") {
-			redirectLocal(w, r, (&url.URL{Path: strings.TrimSuffix(p, "/") + "/"}).EscapedPath(), http.StatusMovedPermanently)
+			redirectLocal(
+				w,
+				r,
+				(&url.URL{Path: strings.TrimSuffix(p, "/") + "/"}).EscapedPath(),
+				http.StatusMovedPermanently,
+			)
 			return
 		}
 		name = filepath.Join(name, "index.html")

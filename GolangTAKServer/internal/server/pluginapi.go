@@ -23,7 +23,7 @@ func (s *Server) martiPluginToggle(w http.ResponseWriter, r *http.Request) {
 	on := strings.EqualFold(q.Get("status"), "true")
 	name := q.Get("name")
 	found := false
-	s.UpdateConfig(func(c *Config) error {
+	_, err := s.UpdateConfig(func(c *Config) error {
 		for i := range c.Plugins {
 			if name == "" || strings.EqualFold(c.Plugins[i].Name, name) {
 				c.Plugins[i].Enabled = on
@@ -32,6 +32,9 @@ func (s *Server) martiPluginToggle(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if s.saveFailed(w, "plugin settings", err) {
+		return
+	}
 	if !found && name != "" {
 		writeJSON(w, http.StatusNotFound, s.envelope("java.lang.Boolean", false))
 		return

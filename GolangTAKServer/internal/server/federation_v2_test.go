@@ -35,7 +35,17 @@ func fed2Pair(t *testing.T, tweak func(c *Config)) (*Server, *Server) {
 	if err := os.WriteFile(trust, b.pki.CA.CertPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addPeer(t, a, PeerConfig{Name: "fed2-b", URL: "fed2://127.0.0.1:" + strconv.Itoa(b.Config().Ports.FederationV2), Enabled: true, Direction: "both", TrustFile: trust})
+	addPeer(
+		t,
+		a,
+		PeerConfig{
+			Name:      "fed2-b",
+			URL:       "fed2://127.0.0.1:" + strconv.Itoa(b.Config().Ports.FederationV2),
+			Enabled:   true,
+			Direction: "both",
+			TrustFile: trust,
+		},
+	)
 	waitPeer(t, a, "fed2-b")
 	return a, b
 }
@@ -94,7 +104,8 @@ func TestFederationV2Missions(t *testing.T) {
 	waitFor(t, "a mission made on the listening server to reach the linking server", 10*time.Second, func() bool {
 		return strings.Contains(missionBody(t, a, "backops"), "FromB")
 	})
-	if strings.Contains(missionBody(t, b, "fedops"), "fedops") && strings.Count(missionBody(t, b, "fedops"), "federated log line") != 1 {
+	if strings.Contains(missionBody(t, b, "fedops"), "fedops") &&
+		strings.Count(missionBody(t, b, "fedops"), "federated log line") != 1 {
 		t.Fatal("log entry was duplicated by a federation loop")
 	}
 
@@ -121,7 +132,17 @@ func TestFederationV2MissionSnapshot(t *testing.T) {
 	})
 	trust := filepath.Join(t.TempDir(), "b-ca.pem")
 	os.WriteFile(trust, b.pki.CA.CertPEM, 0o600)
-	addPeer(t, a, PeerConfig{Name: "fed2-b", URL: "fed2://127.0.0.1:" + strconv.Itoa(b.Config().Ports.FederationV2), Enabled: true, Direction: "both", TrustFile: trust})
+	addPeer(
+		t,
+		a,
+		PeerConfig{
+			Name:      "fed2-b",
+			URL:       "fed2://127.0.0.1:" + strconv.Itoa(b.Config().Ports.FederationV2),
+			Enabled:   true,
+			Direction: "both",
+			TrustFile: trust,
+		},
+	)
 	waitFor(t, "missions that existed before the link to be shared", 10*time.Second, func() bool {
 		return strings.Contains(missionBody(t, b, "early"), "BeforeLink")
 	})

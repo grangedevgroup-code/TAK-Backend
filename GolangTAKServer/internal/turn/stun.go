@@ -14,6 +14,19 @@ const (
 	magicCookie = 0x2112A442
 	headerLen   = 20
 
+	// The transaction id fills the last 12 bytes of the header.
+	txidLen    = 12
+	txidOffset = headerLen - txidLen
+
+	attrHeaderBytes  = 4
+	builderCapacity  = 256
+	hmacSHA1Bytes    = 20
+	addressFamilyIP4 = 0x01
+	addressFamilyIP6 = 0x02
+
+	// An IPv6 address attribute is a 4-byte family and port header then the 16-byte address.
+	xorAddrIP6Bytes = 4 + net.IPv6len
+
 	methodBinding          = 0x001
 	methodAllocate         = 0x003
 	methodRefresh          = 0x004
@@ -52,7 +65,7 @@ type attr struct {
 type message struct {
 	method uint16
 	class  uint16
-	txid   [12]byte
+	txid   [txidLen]byte
 	attrs  []attr
 	raw    []byte
 }
@@ -81,7 +94,7 @@ func parse(b []byte) (*message, error) {
 	}
 	m := &message{raw: b[:headerLen+n]}
 	m.method, m.class = splitType(binary.BigEndian.Uint16(b[0:2]))
-	copy(m.txid[:], b[8:20])
+	copy(m.txid[:], b[txidOffset:headerLen])
 	p := b[headerLen : headerLen+n]
 	for len(p) >= 4 {
 		t := binary.BigEndian.Uint16(p[0:2])
@@ -112,11 +125,11 @@ type builder struct {
 	buf []byte
 }
 
-func newBuilder(method, class uint16, txid [12]byte) *builder {
-	b := &builder{buf: make([]byte, headerLen, 256)}
+func newBuilder(method, class uint16, txid [txidLen]byte) *builder {
+	b := &builder{buf: make([]byte, headerLen, builderCapacity)}
 	binary.BigEndian.PutUint16(b.buf[0:2], msgType(method, class))
 	binary.BigEndian.PutUint32(b.buf[4:8], magicCookie)
-	copy(b.buf[8:20], txid[:])
+	copy(b.buf[txidOffset:headerLen], txid[:])
 	return b
 }
 
@@ -153,19 +166,19 @@ func errorCode(code int, reason string) []byte {
 	return append(v, reason...)
 }
 
-func xorAddr(addr *net.UDPAddr, txid [12]byte) []byte {
+func xorAddr(addr *net.UDPAddr, txid [txidLen]byte) []byte {
 	ip4 := addr.IP.To4()
 	port := uint16(addr.Port) ^ uint16(magicCookie>>16)
 	if ip4 != nil {
 		v := make([]byte, 8)
-		v[1] = 0x01
+		v[1] = addressFamilyIP4
 		binary.BigEndian.PutUint16(v[2:4], port)
 		binary.BigEndian.PutUint32(v[4:8], binary.BigEndian.Uint32(ip4)^magicCookie)
 		return v
 	}
 	ip := addr.IP.To16()
-	v := make([]byte, 20)
-	v[1] = 0x02
+	v := make([]byte, xorAddrIP6Bytes)
+	v[1] = addressFamilyIP6
 	binary.BigEndian.PutUint16(v[2:4], port)
 	var mask [16]byte
 	binary.BigEndian.PutUint32(mask[0:4], magicCookie)
@@ -176,18 +189,18 @@ func xorAddr(addr *net.UDPAddr, txid [12]byte) []byte {
 	return v
 }
 
-func parseXorAddr(v []byte, txid [12]byte) (*net.UDPAddr, error) {
+func parseXorAddr(v []byte, txid [txidLen]byte) (*net.UDPAddr, error) {
 	if len(v) < 8 {
 		return nil, errors.New("short address")
 	}
 	port := int(binary.BigEndian.Uint16(v[2:4]) ^ uint16(magicCookie>>16))
 	switch v[1] {
-	case 0x01:
+	case addressFamilyIP4:
 		ip := make(net.IP, 4)
 		binary.BigEndian.PutUint32(ip, binary.BigEndian.Uint32(v[4:8])^magicCookie)
 		return &net.UDPAddr{IP: ip, Port: port}, nil
-	case 0x02:
-		if len(v) < 20 {
+	case addressFamilyIP6:
+		if len(v) < xorAddrIP6Bytes {
 			return nil, errors.New("short address")
 		}
 		var mask [16]byte
@@ -213,7 +226,7 @@ func (m *message) checkIntegrity(key []byte) bool {
 		t := binary.BigEndian.Uint16(m.raw[pos : pos+2])
 		l := int(binary.BigEndian.Uint16(m.raw[pos+2 : pos+4]))
 		if t == attrMessageIntegrity {
-			if l != 20 || pos+24 > len(m.raw) {
+			if l != hmacSHA1Bytes || pos+attrHeaderBytes+hmacSHA1Bytes > len(m.raw) {
 				return false
 			}
 			cp := append([]byte(nil), m.raw[:pos]...)

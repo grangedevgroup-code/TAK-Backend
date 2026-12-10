@@ -42,6 +42,7 @@ func apkInfo(path string) apkMeta {
 	return meta
 }
 
+//nolint:mnd // This reads fixed offsets from the Android binary XML chunk layout.
 func parseAXML(b []byte, meta *apkMeta) {
 	u16 := func(off int) int {
 		if off+2 > len(b) {

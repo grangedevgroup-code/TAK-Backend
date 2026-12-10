@@ -170,6 +170,10 @@ func newServer(dataDir string, opts Options) (*Server, error) {
 	s.level.Set(ParseLevel(cfg.LogLevel))
 	s.logs = NewLogBuffer(filepath.Join(dataDir, "logs", "golangtakserver.log"), opts.Console)
 	s.log = NewLogger(s.logs, s.level)
+	store.OnWriteError(func(path, key string, err error) {
+		s.log.Error("a change could not be saved to disk and will be lost on restart; check free space and permissions",
+			"file", path, "key", key, "err", err)
+	})
 	jsonLogs.Store(cfg.Web.JSONLogs)
 	s.openWebLogs()
 	if s.dir, err = OpenDirectory(filepath.Join(dataDir, "db"), cfg.AnonymousGroup); err != nil {
@@ -234,6 +238,7 @@ func (s *Server) UpdateConfig(fn func(c *Config) error) (Config, error) {
 	next.fill()
 	if err := SaveConfig(s.DataDir, next); err != nil {
 		s.cfgMu.Unlock()
+		s.log.Error("the settings file could not be saved, so the change was not applied", "err", err)
 		return s.cfg, err
 	}
 	s.cfg = next
@@ -283,10 +288,19 @@ func (s *Server) refreshUser(name string) {
 func portError(network, addr string, err error) error {
 	msg := strings.ToLower(err.Error())
 	if errors.Is(err, errAddrInUse) || strings.Contains(msg, "in use") || strings.Contains(msg, "only one usage") {
-		return fmt.Errorf("port %s/%s is already in use by another program; stop that program or change the port in config.json", strings.TrimPrefix(addr, ":"), network)
+		return fmt.Errorf(
+			"port %s/%s is already in use by another program; stop that program or change the port in config.json",
+			strings.TrimPrefix(addr, ":"),
+			network,
+		)
 	}
 	if strings.Contains(msg, "permission") || strings.Contains(msg, "access") {
-		return fmt.Errorf("not allowed to listen on %s/%s: %w", addr, network, err)
+		return fmt.Errorf(
+			"port %s/%s needs administrator rights on this system; run the server as a service or choose a port above 1024 in config.json: %w",
+			strings.TrimPrefix(addr, ":"),
+			network,
+			err,
+		)
 	}
 	return fmt.Errorf("cannot listen on %s/%s: %w", addr, network, err)
 }
@@ -361,8 +375,27 @@ func (s *Server) Start(ctx context.Context) error {
 	go s.maintenance()
 	go s.perfLoop()
 	s.startPlugins()
-	s.log.Info("GolangTAKServer started", "version", s.Version, "address", cfg.Address, "data", s.DataDir,
-		"tcp", cfg.Ports.TCP, "tls", cfg.Ports.TLS, "http", cfg.Ports.HTTP, "https", cfg.Ports.HTTPS, "enroll", cfg.Ports.Enroll, "fips", fips140.Enabled())
+	s.log.Info(
+		"GolangTAKServer started",
+		"version",
+		s.Version,
+		"address",
+		cfg.Address,
+		"data",
+		s.DataDir,
+		"tcp",
+		cfg.Ports.TCP,
+		"tls",
+		cfg.Ports.TLS,
+		"http",
+		cfg.Ports.HTTP,
+		"https",
+		cfg.Ports.HTTPS,
+		"enroll",
+		cfg.Ports.Enroll,
+		"fips",
+		fips140.Enabled(),
+	)
 	return nil
 }
 

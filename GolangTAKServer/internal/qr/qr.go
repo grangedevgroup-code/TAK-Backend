@@ -19,20 +19,365 @@ const (
 	H
 )
 
+const (
+	levelCount = 4
+	maxVersion = 40
+
+	// A version 1 code is 21 modules wide and each version adds 4.
+	versionSizeStep = 4
+	version0Size    = 17
+)
+
 var ErrTooLong = errors.New("qr: data too long")
 
-var eccCodewordsPerBlock = [4][41]int{
-	{-1, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30},
-	{-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28},
-	{-1, 13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30},
-	{-1, 17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30},
+var eccCodewordsPerBlock = [levelCount][maxVersion + 1]int{
+	{
+		-1,
+		7,
+		10,
+		15,
+		20,
+		26,
+		18,
+		20,
+		24,
+		30,
+		18,
+		20,
+		24,
+		26,
+		30,
+		22,
+		24,
+		28,
+		30,
+		28,
+		28,
+		28,
+		28,
+		30,
+		30,
+		26,
+		28,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+	},
+	{
+		-1,
+		10,
+		16,
+		26,
+		18,
+		24,
+		16,
+		18,
+		22,
+		22,
+		26,
+		30,
+		22,
+		22,
+		24,
+		24,
+		28,
+		28,
+		26,
+		26,
+		26,
+		26,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+		28,
+	},
+	{
+		-1,
+		13,
+		22,
+		18,
+		26,
+		18,
+		24,
+		18,
+		22,
+		20,
+		24,
+		28,
+		26,
+		24,
+		20,
+		30,
+		24,
+		28,
+		28,
+		26,
+		30,
+		28,
+		30,
+		30,
+		30,
+		30,
+		28,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+	},
+	{
+		-1,
+		17,
+		28,
+		22,
+		16,
+		22,
+		28,
+		26,
+		26,
+		24,
+		28,
+		24,
+		28,
+		22,
+		24,
+		24,
+		30,
+		28,
+		28,
+		26,
+		28,
+		30,
+		24,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+		30,
+	},
 }
 
-var numErrorCorrectionBlocks = [4][41]int{
-	{-1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25},
-	{-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49},
-	{-1, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68},
-	{-1, 1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81},
+var numErrorCorrectionBlocks = [levelCount][maxVersion + 1]int{
+	{
+		-1,
+		1,
+		1,
+		1,
+		1,
+		1,
+		2,
+		2,
+		2,
+		2,
+		4,
+		4,
+		4,
+		4,
+		4,
+		6,
+		6,
+		6,
+		6,
+		7,
+		8,
+		8,
+		9,
+		9,
+		10,
+		12,
+		12,
+		12,
+		13,
+		14,
+		15,
+		16,
+		17,
+		18,
+		19,
+		19,
+		20,
+		21,
+		22,
+		24,
+		25,
+	},
+	{
+		-1,
+		1,
+		1,
+		1,
+		2,
+		2,
+		4,
+		4,
+		4,
+		5,
+		5,
+		5,
+		8,
+		9,
+		9,
+		10,
+		10,
+		11,
+		13,
+		14,
+		16,
+		17,
+		17,
+		18,
+		20,
+		21,
+		23,
+		25,
+		26,
+		28,
+		29,
+		31,
+		33,
+		35,
+		37,
+		38,
+		40,
+		43,
+		45,
+		47,
+		49,
+	},
+	{
+		-1,
+		1,
+		1,
+		2,
+		2,
+		4,
+		4,
+		6,
+		6,
+		8,
+		8,
+		8,
+		10,
+		12,
+		16,
+		12,
+		17,
+		16,
+		18,
+		21,
+		20,
+		23,
+		23,
+		25,
+		27,
+		29,
+		34,
+		34,
+		35,
+		38,
+		40,
+		43,
+		45,
+		48,
+		51,
+		53,
+		56,
+		59,
+		62,
+		65,
+		68,
+	},
+	{
+		-1,
+		1,
+		1,
+		2,
+		4,
+		4,
+		4,
+		5,
+		6,
+		8,
+		8,
+		11,
+		11,
+		16,
+		16,
+		18,
+		16,
+		19,
+		21,
+		25,
+		25,
+		25,
+		34,
+		30,
+		32,
+		35,
+		37,
+		40,
+		42,
+		45,
+		48,
+		51,
+		54,
+		57,
+		60,
+		63,
+		66,
+		70,
+		74,
+		77,
+		81,
+	},
 }
 
 var formatBitsFor = [4]int{1, 0, 3, 2}
@@ -58,6 +403,7 @@ func (c *Code) set(x, y int, dark bool) {
 	c.function[y*c.Size+x] = true
 }
 
+//nolint:mnd // This follows the QR code standard formula step by step.
 func rawDataModules(ver int) int {
 	r := (16*ver+128)*ver + 64
 	if ver >= 2 {
@@ -87,7 +433,7 @@ func Encode(text string, level Level) (*Code, error) {
 
 func EncodeBytes(data []byte, level Level) (*Code, error) {
 	ver := 0
-	for v := 1; v <= 40; v++ {
+	for v := 1; v <= maxVersion; v++ {
 		if 4+countBits(v)+8*len(data) <= dataCodewords(v, level)*8 {
 			ver = v
 			break
@@ -129,7 +475,7 @@ func EncodeBytes(data []byte, level Level) (*Code, error) {
 			codewords[i>>3] |= 1 << uint(7-i&7)
 		}
 	}
-	c := &Code{Size: ver*4 + 17, Version: ver, Level: level}
+	c := &Code{Size: ver*versionSizeStep + version0Size, Version: ver, Level: level}
 	c.modules = make([]bool, c.Size*c.Size)
 	c.function = make([]bool, c.Size*c.Size)
 	c.drawFunctionPatterns()
@@ -215,6 +561,7 @@ func alignmentPositions(ver, size int) []int {
 
 func bit(v, i int) bool { return (v>>uint(i))&1 != 0 }
 
+//nolint:mnd // This follows the QR code standard formula step by step.
 func (c *Code) drawFormatBits(mask int) {
 	data := formatBitsFor[c.Level]<<3 | mask
 	rem := data
@@ -240,6 +587,7 @@ func (c *Code) drawFormatBits(mask int) {
 	c.set(8, c.Size-8, true)
 }
 
+//nolint:mnd // This follows the QR code standard formula step by step.
 func (c *Code) drawVersion() {
 	if c.Version < 7 {
 		return
@@ -386,6 +734,7 @@ func (c *Code) applyMask(m int) {
 	}
 }
 
+//nolint:mnd // This follows the QR code standard formula step by step.
 func (c *Code) penalty() int {
 	const n1, n2, n3, n4 = 3, 3, 40, 10
 	res := 0
@@ -471,7 +820,14 @@ func (c *Code) SVG(scale, border int) string {
 	}
 	dim := (c.Size + 2*border) * scale
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" shape-rendering="crispEdges">`, c.Size+2*border, c.Size+2*border, dim, dim)
+	fmt.Fprintf(
+		&b,
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" shape-rendering="crispEdges">`,
+		c.Size+2*border,
+		c.Size+2*border,
+		dim,
+		dim,
+	)
 	fmt.Fprintf(&b, `<rect width="100%%" height="100%%" fill="#fff"/><path fill="#000" d="`)
 	for y := 0; y < c.Size; y++ {
 		for x := 0; x < c.Size; x++ {

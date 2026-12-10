@@ -27,7 +27,11 @@ func dialCalls(t *testing.T, s *Server, user string, groups []string) *callTestC
 	}
 	h := http.Header{}
 	h.Set("Authorization", "Bearer "+tok)
-	c, _, err := websocket.Dial(context.Background(), strings.Replace(plainURL(s, "/api/calls/ws"), "http://", "ws://", 1), &websocket.DialOptions{Header: h})
+	c, _, err := websocket.Dial(
+		context.Background(),
+		strings.Replace(plainURL(s, "/api/calls/ws"), "http://", "ws://", 1),
+		&websocket.DialOptions{Header: h},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +130,13 @@ func TestCallSignalling(t *testing.T) {
 		t.Fatalf("joined %v", j)
 	}
 
-	bob.send(map[string]any{"t": "signal", "to": alice.id, "data": map[string]any{"description": map[string]string{"type": "offer", "sdp": "v=0"}}})
+	bob.send(
+		map[string]any{
+			"t":    "signal",
+			"to":   alice.id,
+			"data": map[string]any{"description": map[string]string{"type": "offer", "sdp": "v=0"}},
+		},
+	)
 	sig := alice.expect("signal")
 	if sig["from"] != bob.id || sig["user"] != "callb" {
 		t.Fatalf("signal %v", sig)
@@ -139,7 +149,14 @@ func TestCallSignalling(t *testing.T) {
 		t.Fatalf("left %v", l)
 	}
 
-	st, body := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/calls"), nil, map[string]string{"basic": "calla:calla-password"})
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		plainURL(s, "/api/calls"),
+		nil,
+		map[string]string{"basic": "calla:calla-password"},
+	)
 	if st != 200 || !strings.Contains(string(body), `"enabled":true`) {
 		t.Fatalf("calls info: %d %s", st, body)
 	}

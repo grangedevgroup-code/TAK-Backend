@@ -114,7 +114,14 @@ func emailServer(t *testing.T, tweak func(*EmailConfig)) (*Server, *fakeSMTP) {
 	host, port, _ := net.SplitHostPort(f.addr)
 	p, _ := strconv.Atoi(port)
 	s := newTestServer(t, func(c *Config) {
-		c.Email = EmailConfig{Enabled: true, Host: host, Port: p, Security: "none", From: "GolangTAKServer <tak@example.org>", PublicURL: "https://tak.example.org"}
+		c.Email = EmailConfig{
+			Enabled:   true,
+			Host:      host,
+			Port:      p,
+			Security:  "none",
+			From:      "GolangTAKServer <tak@example.org>",
+			PublicURL: "https://tak.example.org",
+		}
 		if tweak != nil {
 			tweak(&c.Email)
 		}
@@ -140,7 +147,13 @@ func TestTwoFactorLogin(t *testing.T) {
 	s.dir.AddUser("pilot", "pilot-password", false, nil)
 	jar, _ := cookiejar.New(nil)
 	c := &http.Client{Jar: jar}
-	st, out := postJSON(t, c, plainURL(s, "/api/login"), map[string]string{"username": "pilot", "password": "pilot-password"}, nil)
+	st, out := postJSON(
+		t,
+		c,
+		plainURL(s, "/api/login"),
+		map[string]string{"username": "pilot", "password": "pilot-password"},
+		nil,
+	)
 	if st != 200 || out["csrf"] == nil {
 		t.Fatalf("login: %d %v", st, out)
 	}
@@ -154,25 +167,49 @@ func TestTwoFactorLogin(t *testing.T) {
 		t.Fatal("wrong code enabled 2FA")
 	}
 	code, _ := totpAt(secret, time.Now().Unix()/30)
-	st, en := postJSON(t, c, plainURL(s, "/api/account/2fa/enable"), map[string]string{"method": "totp", "code": code}, csrf)
+	st, en := postJSON(
+		t,
+		c,
+		plainURL(s, "/api/account/2fa/enable"),
+		map[string]string{"method": "totp", "code": code},
+		csrf,
+	)
 	if st != 200 || len(en["recoveryCodes"].([]any)) != 10 {
 		t.Fatalf("enable: %d %v", st, en)
 	}
 	recovery := en["recoveryCodes"].([]any)[0].(string)
 
 	fresh := &http.Client{}
-	st, out = postJSON(t, fresh, plainURL(s, "/api/login"), map[string]string{"username": "pilot", "password": "pilot-password"}, nil)
+	st, out = postJSON(
+		t,
+		fresh,
+		plainURL(s, "/api/login"),
+		map[string]string{"username": "pilot", "password": "pilot-password"},
+		nil,
+	)
 	if st != 200 || out["twoFactor"] != "totp" || out["csrf"] != nil {
 		t.Fatalf("password alone signed in: %v", out)
 	}
 	if st, _ := postJSON(t, fresh, plainURL(s, "/api/login/verify"), map[string]string{"challenge": out["challenge"].(string), "code": code}, nil); st != http.StatusUnauthorized {
 		t.Fatal("the same code was accepted twice")
 	}
-	st, done := postJSON(t, fresh, plainURL(s, "/api/login/verify"), map[string]string{"challenge": out["challenge"].(string), "code": recovery}, nil)
+	st, done := postJSON(
+		t,
+		fresh,
+		plainURL(s, "/api/login/verify"),
+		map[string]string{"challenge": out["challenge"].(string), "code": recovery},
+		nil,
+	)
 	if st != 200 || done["csrf"] == nil {
 		t.Fatalf("recovery code: %d %v", st, done)
 	}
-	_, out = postJSON(t, fresh, plainURL(s, "/api/login"), map[string]string{"username": "pilot", "password": "pilot-password"}, nil)
+	_, out = postJSON(
+		t,
+		fresh,
+		plainURL(s, "/api/login"),
+		map[string]string{"username": "pilot", "password": "pilot-password"},
+		nil,
+	)
 	if st, _ := postJSON(t, fresh, plainURL(s, "/api/login/verify"), map[string]string{"challenge": out["challenge"].(string), "code": recovery}, nil); st != http.StatusUnauthorized {
 		t.Fatal("a recovery code worked twice")
 	}
@@ -203,7 +240,13 @@ func TestEmailResetAndRegistration(t *testing.T) {
 	s.dir.AddUser("chief", "chief-password", true, nil)
 	s.dir.UpdateUser("chief", func(u *User) error { u.Email = "chief@example.org"; return nil })
 
-	st, _ := postJSON(t, http.DefaultClient, plainURL(s, "/api/password/forgot"), map[string]string{"login": "chief@example.org"}, nil)
+	st, _ := postJSON(
+		t,
+		http.DefaultClient,
+		plainURL(s, "/api/password/forgot"),
+		map[string]string{"login": "chief@example.org"},
+		nil,
+	)
 	if st != 200 {
 		t.Fatal(st)
 	}

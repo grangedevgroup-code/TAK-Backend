@@ -9,14 +9,105 @@ import (
 
 type aisBits []byte
 
+// Where one field sits in an AIS message, counted in bits.
+type aisField struct{ start, bits int }
+
+// Where the position fields sit in one kind of position report.
+type aisPositionLayout struct {
+	minBits   int
+	speed     aisField
+	longitude aisField
+	latitude  aisField
+	course    aisField
+	heading   aisField
+}
+
+// AIS message types this decoder reads.
+const (
+	aisPositionScheduled    = 1
+	aisPositionAssigned     = 2
+	aisPositionInterrogated = 3
+	aisStaticAndVoyage      = 5
+	aisClassBPositionReport = 18
+	aisClassBExtendedReport = 19
+	aisStaticDataReport     = 24
+)
+
+const (
+	// Payload characters carry six bits each, offset from ASCII with a gap between the two ranges.
+	aisArmorOffset  = 48
+	aisArmorGapFrom = 40
+	aisArmorGapSize = 8
+	aisMaxSixBit    = 63
+
+	// Six-bit text values below this map to the letters that start at ASCII 64.
+	aisTextLetterLimit = 32
+	aisTextLetterShift = 64
+
+	// Positions are in 1/10000 of a minute.
+	aisUnitsPerDegree = 600000
+
+	// Values that mean the field is not available.
+	aisSpeedUnavailable  = 1023
+	aisCourseUnavailable = 3600
+
+	aisMinMessageBits      = 38
+	aisClassBExtendedBits  = 271
+	aisStaticAndVoyageBits = 420
+	aisStaticPartBBits     = 132
+	aisStaticPartA         = 0
+	aisStaticPartB         = 1
+
+	nmeaMinSentenceChars = 10
+	nmeaMaxFragments     = 9
+	nmeaFragmentTimeout  = 10 * time.Second
+	aisMaxVessels        = 20000
+)
+
+var (
+	aisMessageType = aisField{start: 0, bits: 6}
+	aisMMSI        = aisField{start: 8, bits: 30}
+
+	aisClassAPosition = aisPositionLayout{
+		minBits:   137,
+		speed:     aisField{start: 50, bits: 10},
+		longitude: aisField{start: 61, bits: 28},
+		latitude:  aisField{start: 89, bits: 27},
+		course:    aisField{start: 116, bits: 12},
+		heading:   aisField{start: 128, bits: 9},
+	}
+	aisClassBPosition = aisPositionLayout{
+		minBits:   133,
+		speed:     aisField{start: 46, bits: 10},
+		longitude: aisField{start: 57, bits: 28},
+		latitude:  aisField{start: 85, bits: 27},
+		course:    aisField{start: 112, bits: 12},
+		heading:   aisField{start: 124, bits: 9},
+	}
+
+	aisClassBExtendedName     = aisField{start: 143, bits: 120}
+	aisClassBExtendedShipType = aisField{start: 263, bits: 8}
+
+	aisVoyageIMO         = aisField{start: 40, bits: 30}
+	aisVoyageCallsign    = aisField{start: 70, bits: 42}
+	aisVoyageName        = aisField{start: 112, bits: 120}
+	aisVoyageShipType    = aisField{start: 232, bits: 8}
+	aisVoyageDestination = aisField{start: 302, bits: 120}
+
+	aisStaticPart     = aisField{start: 38, bits: 2}
+	aisStaticName     = aisField{start: 40, bits: 120}
+	aisStaticShipType = aisField{start: 40, bits: 8}
+	aisStaticCallsign = aisField{start: 90, bits: 42}
+)
+
 func aisArmor(payload string, fill int) aisBits {
 	bits := make(aisBits, 0, len(payload)*6)
 	for i := 0; i < len(payload); i++ {
-		c := int(payload[i]) - 48
-		if c > 40 {
-			c -= 8
+		c := int(payload[i]) - aisArmorOffset
+		if c > aisArmorGapFrom {
+			c -= aisArmorGapSize
 		}
-		if c < 0 || c > 63 {
+		if c < 0 || c > aisMaxSixBit {
 			return nil
 		}
 		for b := 5; b >= 0; b-- {
@@ -48,6 +139,12 @@ func (b aisBits) int(start, n int) int64 {
 	return int64(v)
 }
 
+func (b aisBits) field(f aisField) uint64 { return b.uint(f.start, f.bits) }
+
+func (b aisBits) signed(f aisField) int64 { return b.int(f.start, f.bits) }
+
+func (b aisBits) textField(f aisField) string { return b.text(f.start, f.bits) }
+
 func (b aisBits) text(start, n int) string {
 	if start >= len(b) {
 		return ""
@@ -58,8 +155,8 @@ func (b aisBits) text(start, n int) string {
 	var sb strings.Builder
 	for i := start; i+6 <= start+n; i += 6 {
 		c := byte(b.uint(i, 6))
-		if c < 32 {
-			c += 64
+		if c < aisTextLetterLimit {
+			c += aisTextLetterShift
 		}
 		sb.WriteByte(c)
 	}
@@ -95,7 +192,11 @@ type aisDecoder struct {
 }
 
 func newAISDecoder() *aisDecoder {
-	return &aisDecoder{pending: map[string]*aisPart{}, vessels: map[int64]map[string]any{}, seen: map[int64]time.Time{}}
+	return &aisDecoder{
+		pending: map[string]*aisPart{},
+		vessels: map[int64]map[string]any{},
+		seen:    map[int64]time.Time{},
+	}
 }
 
 func (d *aisDecoder) Line(line string) map[string]any {
@@ -103,7 +204,7 @@ func (d *aisDecoder) Line(line string) map[string]any {
 	if i := strings.LastIndexByte(line, '\\'); i >= 0 {
 		line = line[i+1:]
 	}
-	if len(line) < 10 || line[0] != '!' || !nmeaChecksumOK(line) {
+	if len(line) < nmeaMinSentenceChars || line[0] != '!' || !nmeaChecksumOK(line) {
 		return nil
 	}
 	head := line[3:6]
@@ -117,7 +218,7 @@ func (d *aisDecoder) Line(line string) map[string]any {
 	total, _ := strconv.Atoi(f[1])
 	num, _ := strconv.Atoi(f[2])
 	fill, _ := strconv.Atoi(f[6])
-	if total < 1 || num < 1 || num > total || total > 9 {
+	if total < 1 || num < 1 || num > total || total > nmeaMaxFragments {
 		return nil
 	}
 	d.mu.Lock()
@@ -126,7 +227,7 @@ func (d *aisDecoder) Line(line string) map[string]any {
 	if total > 1 {
 		key := f[3] + "/" + f[4]
 		p := d.pending[key]
-		if num == 1 || p == nil || len(p.parts) != num-1 || time.Since(p.at) > 10*time.Second {
+		if num == 1 || p == nil || len(p.parts) != num-1 || time.Since(p.at) > nmeaFragmentTimeout {
 			if num != 1 {
 				delete(d.pending, key)
 				return nil
@@ -142,7 +243,7 @@ func (d *aisDecoder) Line(line string) map[string]any {
 		payload = strings.Join(p.parts, "")
 	}
 	bits := aisArmor(payload, fill)
-	if len(bits) < 38 {
+	if len(bits) < aisMinMessageBits {
 		return nil
 	}
 	return d.decode(bits)
@@ -151,7 +252,7 @@ func (d *aisDecoder) Line(line string) map[string]any {
 func (d *aisDecoder) vessel(mmsi int64) map[string]any {
 	v := d.vessels[mmsi]
 	if v == nil {
-		if len(d.vessels) > 20000 {
+		if len(d.vessels) > aisMaxVessels {
 			d.expire(0)
 		}
 		v = map[string]any{"MMSI": float64(mmsi)}
@@ -171,17 +272,17 @@ func (d *aisDecoder) expire(age time.Duration) {
 }
 
 func (d *aisDecoder) position(v map[string]any, mmsi int64, lon, lat int64, sog, cog, hdg uint64) map[string]any {
-	la, lo := float64(lat)/600000, float64(lon)/600000
-	if la < -90 || la > 90 || lo < -180 || lo > 180 {
+	la, lo := float64(lat)/aisUnitsPerDegree, float64(lon)/aisUnitsPerDegree
+	if !onGlobe(la, lo) {
 		return nil
 	}
 	v["LATITUDE"], v["LONGITUDE"] = la, lo
-	if sog < 1023 {
+	if sog < aisSpeedUnavailable {
 		v["SOG"] = float64(sog) / 10
 	} else {
 		delete(v, "SOG")
 	}
-	if cog < 3600 {
+	if cog < aisCourseUnavailable {
 		v["COG"] = float64(cog) / 10
 	} else {
 		delete(v, "COG")
@@ -200,66 +301,75 @@ func (d *aisDecoder) position(v map[string]any, mmsi int64, lon, lat int64, sog,
 }
 
 func (d *aisDecoder) decode(b aisBits) map[string]any {
-	typ := b.uint(0, 6)
-	mmsi := int64(b.uint(8, 30))
+	typ := b.field(aisMessageType)
+	mmsi := int64(b.field(aisMMSI))
 	if mmsi <= 0 {
 		return nil
 	}
 	switch typ {
-	case 1, 2, 3:
-		if len(b) < 137 {
-			return nil
-		}
-		return d.position(d.vessel(mmsi), mmsi, b.int(61, 28), b.int(89, 27), b.uint(50, 10), b.uint(116, 12), b.uint(128, 9))
-	case 18:
-		if len(b) < 133 {
-			return nil
-		}
-		return d.position(d.vessel(mmsi), mmsi, b.int(57, 28), b.int(85, 27), b.uint(46, 10), b.uint(112, 12), b.uint(124, 9))
-	case 19:
-		if len(b) < 271 {
+	case aisPositionScheduled, aisPositionAssigned, aisPositionInterrogated:
+		return d.positionReport(b, d.vessel(mmsi), mmsi, aisClassAPosition)
+	case aisClassBPositionReport:
+		return d.positionReport(b, d.vessel(mmsi), mmsi, aisClassBPosition)
+	case aisClassBExtendedReport:
+		if len(b) < aisClassBExtendedBits {
 			return nil
 		}
 		v := d.vessel(mmsi)
-		if n := b.text(143, 120); n != "" {
+		if n := b.textField(aisClassBExtendedName); n != "" {
 			v["NAME"] = n
 		}
-		v["TYPE"] = float64(b.uint(263, 8))
-		return d.position(v, mmsi, b.int(57, 28), b.int(85, 27), b.uint(46, 10), b.uint(112, 12), b.uint(124, 9))
-	case 5:
-		if len(b) < 420 {
+		v["TYPE"] = float64(b.field(aisClassBExtendedShipType))
+		return d.positionReport(b, v, mmsi, aisClassBPosition)
+	case aisStaticAndVoyage:
+		if len(b) < aisStaticAndVoyageBits {
 			return nil
 		}
 		v := d.vessel(mmsi)
-		if imo := b.uint(40, 30); imo > 0 {
+		if imo := b.field(aisVoyageIMO); imo > 0 {
 			v["IMO"] = float64(imo)
 		}
-		if c := b.text(70, 42); c != "" {
+		if c := b.textField(aisVoyageCallsign); c != "" {
 			v["CALLSIGN"] = c
 		}
-		if n := b.text(112, 120); n != "" {
+		if n := b.textField(aisVoyageName); n != "" {
 			v["NAME"] = n
 		}
-		v["TYPE"] = float64(b.uint(232, 8))
-		if dst := b.text(302, 120); dst != "" {
+		v["TYPE"] = float64(b.field(aisVoyageShipType))
+		if dst := b.textField(aisVoyageDestination); dst != "" {
 			v["DEST"] = dst
 		}
-	case 24:
+	case aisStaticDataReport:
 		v := d.vessel(mmsi)
-		switch b.uint(38, 2) {
-		case 0:
-			if n := b.text(40, 120); n != "" {
+		switch b.field(aisStaticPart) {
+		case aisStaticPartA:
+			if n := b.textField(aisStaticName); n != "" {
 				v["NAME"] = n
 			}
-		case 1:
-			if len(b) < 132 {
+		case aisStaticPartB:
+			if len(b) < aisStaticPartBBits {
 				return nil
 			}
-			v["TYPE"] = float64(b.uint(40, 8))
-			if c := b.text(90, 42); c != "" {
+			v["TYPE"] = float64(b.field(aisStaticShipType))
+			if c := b.textField(aisStaticCallsign); c != "" {
 				v["CALLSIGN"] = c
 			}
 		}
 	}
 	return nil
+}
+
+func (d *aisDecoder) positionReport(b aisBits, v map[string]any, mmsi int64, l aisPositionLayout) map[string]any {
+	if len(b) < l.minBits {
+		return nil
+	}
+	return d.position(
+		v,
+		mmsi,
+		b.signed(l.longitude),
+		b.signed(l.latitude),
+		b.field(l.speed),
+		b.field(l.course),
+		b.field(l.heading),
+	)
 }

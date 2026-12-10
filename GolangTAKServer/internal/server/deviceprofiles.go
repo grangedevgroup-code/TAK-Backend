@@ -20,6 +20,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
 
+const maxProfileNameChars = 128
+
 const (
 	profileTypeConnection = "Connection"
 	profileTypeEnrollment = "Enrollment"
@@ -295,7 +297,7 @@ func (s *Server) devProfileGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) devProfileCreate(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.PathValue("name"))
-	if name == "" || len(name) > 128 {
+	if name == "" || len(name) > maxProfileNameChars {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", "invalid profile name"))
 		return
 	}
@@ -308,7 +310,14 @@ func (s *Server) devProfileCreate(w http.ResponseWriter, r *http.Request) {
 	for _, g := range q["group"] {
 		groups = append(groups, splitList(g)...)
 	}
-	p := DeviceProfile{ID: nextID(s.devProfiles.profiles), Name: name, Active: true, Type: firstNonEmpty(q.Get("type"), profileTypeConnection), Groups: groups, Tool: q.Get("tool")}
+	p := DeviceProfile{
+		ID:     nextID(s.devProfiles.profiles),
+		Name:   name,
+		Active: true,
+		Type:   firstNonEmpty(q.Get("type"), profileTypeConnection),
+		Groups: groups,
+		Tool:   q.Get("tool"),
+	}
 	if p.Type == profileTypeEnrollment {
 		p.ApplyOnEnrollment = true
 	} else if p.Type == profileTypeConnection {
@@ -418,7 +427,14 @@ func (s *Server) devProfileAddFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", err.Error()))
 		return
 	}
-	f := DeviceProfileFile{ID: nextID(s.devProfiles.files), ProfileID: p.ID, Name: name, Hash: hash, Size: size, Updated: time.Now().UTC()}
+	f := DeviceProfileFile{
+		ID:        nextID(s.devProfiles.files),
+		ProfileID: p.ID,
+		Name:      name,
+		Hash:      hash,
+		Size:      size,
+		Updated:   time.Now().UTC(),
+	}
 	for _, old := range s.devProfiles.filesOf(p.ID) {
 		if old.Name == name {
 			f.ID = old.ID
@@ -527,7 +543,11 @@ func (s *Server) profilePackage(p DeviceProfile) ([]byte, error) {
 	for _, e := range entries {
 		names = append(names, e.Name)
 	}
-	return buildZip(append([]zipEntry{{"MANIFEST/manifest.xml", []byte(manifestXML(cot.NewUID(), p.Name, true, names))}}, entries...))
+	return buildZip(
+		append(
+			[]zipEntry{{"MANIFEST/manifest.xml", []byte(manifestXML(cot.NewUID(), p.Name, true, names))}},
+			entries...),
+	)
 }
 
 func (s *Server) devProfileMissionPackage(w http.ResponseWriter, r *http.Request) {
@@ -571,7 +591,12 @@ func (s *Server) devProfileSend(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) pushPackage(r *http.Request, fileName, label string, data []byte, groups, to []string) (Resource, error) {
+func (s *Server) pushPackage(
+	r *http.Request,
+	fileName, label string,
+	data []byte,
+	groups, to []string,
+) (Resource, error) {
 	hash, size, err := s.res.blobs.Put(bytes.NewReader(data), s.uploadLimit())
 	if err != nil {
 		return Resource{}, err
@@ -581,8 +606,21 @@ func (s *Server) pushPackage(r *http.Request, fileName, label string, data []byt
 	if id != nil && id.Name != "" {
 		submitter = id.Name
 	}
-	res := Resource{UID: hash, Hash: hash, Name: fileName, MIMEType: "application/zip", Size: size, Keywords: []string{"missionpackage"}, Tool: "public",
-		CreatorUID: s.UID(), Submitter: submitter, Submitted: time.Now().UTC(), Groups: groups, Expiration: -1, Package: true}
+	res := Resource{
+		UID:        hash,
+		Hash:       hash,
+		Name:       fileName,
+		MIMEType:   "application/zip",
+		Size:       size,
+		Keywords:   []string{"missionpackage"},
+		Tool:       "public",
+		CreatorUID: s.UID(),
+		Submitter:  submitter,
+		Submitted:  time.Now().UTC(),
+		Groups:     groups,
+		Expiration: -1,
+		Package:    true,
+	}
 	if old, ok := s.res.db.Get(hash); ok {
 		res.Key = old.Key
 	}
@@ -592,8 +630,23 @@ func (s *Server) pushPackage(r *http.Request, fileName, label string, data []byt
 	url := s.contentURL(r, hash)
 	e := cot.New(cot.NewUID(), "b-f-t-r", "h-e", 10*time.Minute)
 	e.Point.Hae = 0
-	e.Detail.AddNew("fileshare", "filename", fileName, "senderUrl", url, "sizeInBytes", itoa(int(size)), "sha256", hash,
-		"senderUid", s.UID(), "senderCallsign", s.Config().Name, "name", label)
+	e.Detail.AddNew(
+		"fileshare",
+		"filename",
+		fileName,
+		"senderUrl",
+		url,
+		"sizeInBytes",
+		itoa(int(size)),
+		"sha256",
+		hash,
+		"senderUid",
+		s.UID(),
+		"senderCallsign",
+		s.Config().Name,
+		"name",
+		label,
+	)
 	e.Detail.AddNew("ackrequest", "uid", cot.NewUID(), "ackrequested", "true", "tag", fileName)
 	dests := make([]cot.Dest, 0, len(to))
 	for _, t := range to {
@@ -662,7 +715,16 @@ func (s *Server) martiToolProfileFile(w http.ResponseWriter, r *http.Request) {
 	for _, e := range entries {
 		names = append(names, e.Name)
 	}
-	data, err := buildZip(append([]zipEntry{{"MANIFEST/manifest.xml", []byte(manifestXML(cot.NewUID(), s.Config().Name+" "+tool+" files", true, names))}}, entries...))
+	data, err := buildZip(
+		append(
+			[]zipEntry{
+				{
+					"MANIFEST/manifest.xml",
+					[]byte(manifestXML(cot.NewUID(), s.Config().Name+" "+tool+" files", true, names)),
+				},
+			},
+			entries...),
+	)
 	if err != nil {
 		writeText(w, http.StatusInternalServerError, "could not build the package")
 		return

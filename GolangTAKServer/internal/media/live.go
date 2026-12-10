@@ -15,6 +15,8 @@ const (
 	hlsKeep       = 7
 	gopLimit      = 600
 	liveIdle      = time.Minute
+	liveQueue     = 4096
+	viewerSpare   = 256
 )
 
 var ErrNoVideo = errors.New("the stream has no H.264 video")
@@ -77,7 +79,16 @@ func LiveFor(st *Stream) (*Live, error) {
 		return nil, ErrNoVideo
 	}
 	for {
-		v, loaded := st.LoadOrStoreMeta("live", &Live{st: st, track: track, ready: make(chan struct{}), viewers: map[*LiveViewer]struct{}{}, lastUsed: time.Now()})
+		v, loaded := st.LoadOrStoreMeta(
+			"live",
+			&Live{
+				st:       st,
+				track:    track,
+				ready:    make(chan struct{}),
+				viewers:  map[*LiveViewer]struct{}{},
+				lastUsed: time.Now(),
+			},
+		)
 		l := v.(*Live)
 		if loaded {
 			l.mu.Lock()
@@ -99,7 +110,7 @@ func LiveFor(st *Stream) (*Live, error) {
 }
 
 func (l *Live) start() error {
-	sub, err := l.st.Subscribe(4096)
+	sub, err := l.st.Subscribe(liveQueue)
 	if err != nil {
 		return err
 	}
@@ -267,7 +278,7 @@ func (l *Live) Init() []byte {
 func (l *Live) Watch() *LiveViewer {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	v := &LiveViewer{C: make(chan []byte, gopLimit+256), Done: make(chan struct{})}
+	v := &LiveViewer{C: make(chan []byte, gopLimit+viewerSpare), Done: make(chan struct{})}
 	if l.stopped {
 		v.close()
 		return v
@@ -310,7 +321,12 @@ func (l *Live) Playlist() (string, bool) {
 		target = math.Max(target, math.Ceil(s.dur))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n", int(target), l.segs[0].n)
+	fmt.Fprintf(
+		&b,
+		"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n",
+		int(target),
+		l.segs[0].n,
+	)
 	for _, s := range l.segs {
 		fmt.Fprintf(&b, "#EXTINF:%.3f,\nseg%d.m4s\n", s.dur, s.n)
 	}

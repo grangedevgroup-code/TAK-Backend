@@ -30,6 +30,12 @@ import (
 	"time"
 )
 
+const (
+	serialBits    = 127
+	minRSABits    = 2048
+	maxDNSNameLen = 253
+)
+
 var OIDChannels = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 7}
 
 type CA struct {
@@ -39,7 +45,7 @@ type CA struct {
 }
 
 func NewSerial() *big.Int {
-	limit := new(big.Int).Lsh(big.NewInt(1), 127)
+	limit := new(big.Int).Lsh(big.NewInt(1), serialBits)
 	n, err := rand.Int(rand.Reader, limit)
 	if err != nil {
 		panic(err)
@@ -81,8 +87,8 @@ func keyID(pub crypto.PublicKey) []byte {
 }
 
 func NewKey(bits int) (*rsa.PrivateKey, error) {
-	if bits < 2048 {
-		bits = 2048
+	if bits < minRSABits {
+		bits = minRSABits
 	}
 	return rsa.GenerateKey(rand.Reader, bits)
 }
@@ -330,30 +336,42 @@ func NormalizeNames(names []string) ([]string, []net.IP) {
 	return dns, ips
 }
 
+// dnsChars lists the characters allowed in a certificate DNS name.
+const dnsChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._*"
+
 func validDNS(s string) bool {
-	if len(s) > 253 {
+	if len(s) > maxDNSNameLen {
 		return false
 	}
 	for _, c := range s {
-		if !(c == '-' || c == '.' || c == '*' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+		if !strings.ContainsRune(dnsChars, c) {
 			return false
 		}
 	}
 	return true
 }
 
-func (ca *CA) IssueServer(cn string, names []string, key crypto.Signer, validity time.Duration) (*x509.Certificate, error) {
+func (ca *CA) IssueServer(
+	cn string,
+	names []string,
+	key crypto.Signer,
+	validity time.Duration,
+) (*x509.Certificate, error) {
 	dns, ips := NormalizeNames(names)
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber: NewSerial(),
-		Subject:      pkix.Name{CommonName: cn, Organization: ca.Cert.Subject.Organization, OrganizationalUnit: ca.Cert.Subject.OrganizationalUnit},
-		NotBefore:    now.Add(-24 * time.Hour),
-		NotAfter:     now.Add(validity),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-		DNSNames:     dns,
-		IPAddresses:  ips,
+		Subject: pkix.Name{
+			CommonName:         cn,
+			Organization:       ca.Cert.Subject.Organization,
+			OrganizationalUnit: ca.Cert.Subject.OrganizationalUnit,
+		},
+		NotBefore:   now.Add(-24 * time.Hour),
+		NotAfter:    now.Add(validity),
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		DNSNames:    dns,
+		IPAddresses: ips,
 	}
 	if tmpl.NotAfter.After(ca.Cert.NotAfter) {
 		tmpl.NotAfter = ca.Cert.NotAfter
@@ -361,15 +379,24 @@ func (ca *CA) IssueServer(cn string, names []string, key crypto.Signer, validity
 	return ca.sign(tmpl, key.Public())
 }
 
-func (ca *CA) IssueClient(cn string, pub crypto.PublicKey, channels bool, validity time.Duration) (*x509.Certificate, error) {
+func (ca *CA) IssueClient(
+	cn string,
+	pub crypto.PublicKey,
+	channels bool,
+	validity time.Duration,
+) (*x509.Certificate, error) {
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber: NewSerial(),
-		Subject:      pkix.Name{CommonName: cn, Organization: ca.Cert.Subject.Organization, OrganizationalUnit: ca.Cert.Subject.OrganizationalUnit},
-		NotBefore:    now.Add(-24 * time.Hour),
-		NotAfter:     now.Add(validity),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		Subject: pkix.Name{
+			CommonName:         cn,
+			Organization:       ca.Cert.Subject.Organization,
+			OrganizationalUnit: ca.Cert.Subject.OrganizationalUnit,
+		},
+		NotBefore:   now.Add(-24 * time.Hour),
+		NotAfter:    now.Add(validity),
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
 	if channels {
 		tmpl.UnknownExtKeyUsage = []asn1.ObjectIdentifier{OIDChannels}
@@ -383,8 +410,12 @@ func (ca *CA) IssueClient(cn string, pub crypto.PublicKey, channels bool, validi
 func (ca *CA) IssueSubordinate(cn string, key crypto.Signer, validity time.Duration) (*x509.Certificate, error) {
 	now := time.Now()
 	tmpl := &x509.Certificate{
-		SerialNumber:          NewSerial(),
-		Subject:               pkix.Name{CommonName: cn, Organization: ca.Cert.Subject.Organization, OrganizationalUnit: ca.Cert.Subject.OrganizationalUnit},
+		SerialNumber: NewSerial(),
+		Subject: pkix.Name{
+			CommonName:         cn,
+			Organization:       ca.Cert.Subject.Organization,
+			OrganizationalUnit: ca.Cert.Subject.OrganizationalUnit,
+		},
 		NotBefore:             now.Add(-24 * time.Hour),
 		NotAfter:              now.Add(validity),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,

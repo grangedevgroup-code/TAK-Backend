@@ -38,12 +38,26 @@ func TestOAuthLikeCloudTAK(t *testing.T) {
 	c := httpsClient(s, nil)
 	webtak := "https://127.0.0.1:" + strconv.Itoa(s.Config().Ports.Enroll)
 	form := url.Values{"grant_type": {"password"}, "username": {"cloudy"}, "password": {"wrong"}}
-	st, body := doReq(t, c, "POST", webtak+"/oauth/token", strings.NewReader(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	st, body := doReq(
+		t,
+		c,
+		"POST",
+		webtak+"/oauth/token",
+		strings.NewReader(form.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+	)
 	if st != http.StatusBadRequest || !strings.Contains(string(body), "invalid_grant") {
 		t.Fatalf("bad password: %d %s", st, body)
 	}
 	form.Set("password", "cloudy-password")
-	st, body = doReq(t, c, "POST", webtak+"/oauth/token", strings.NewReader(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	st, body = doReq(
+		t,
+		c,
+		"POST",
+		webtak+"/oauth/token",
+		strings.NewReader(form.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+	)
 	var tok struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
@@ -62,7 +76,14 @@ func TestOAuthLikeCloudTAK(t *testing.T) {
 	}
 	_, csr := newCSR(t, "cloudy")
 	h := map[string]string{"Authorization": "Bearer " + tok.AccessToken, "Accept": "application/json"}
-	st, body = doReq(t, c, "POST", webtak+"/Marti/api/tls/signClient/v2?clientUid=CloudTAK-cloudy&version=3", strings.NewReader(csr), h)
+	st, body = doReq(
+		t,
+		c,
+		"POST",
+		webtak+"/Marti/api/tls/signClient/v2?clientUid=CloudTAK-cloudy&version=3",
+		strings.NewReader(csr),
+		h,
+	)
 	if st != 200 || !strings.Contains(string(body), "signedCert") {
 		t.Fatalf("certificate with the oauth token: %d %s", st, body)
 	}
@@ -94,19 +115,36 @@ func TestTAKUserManagementAPI(t *testing.T) {
 	}
 	st, body := doReq(t, http.DefaultClient, "GET", base+"get-groups-for-user/medic1", nil, a)
 	var m takUserModel
-	if st != 200 || json.Unmarshal(body, &m) != nil || strings.Join(m.GroupList, ",") != "Blue" || strings.Join(m.GroupListIN, ",") != "Red" || strings.Join(m.GroupListOUT, ",") != "Green" {
+	if st != 200 || json.Unmarshal(body, &m) != nil || strings.Join(m.GroupList, ",") != "Blue" ||
+		strings.Join(m.GroupListIN, ",") != "Red" ||
+		strings.Join(m.GroupListOUT, ",") != "Green" {
 		t.Fatalf("groups: %d %s", st, body)
 	}
 	if _, err := s.dir.CheckPassword("1.2.3.4", "medic1", "Medic-Pass-1"); err != nil {
 		t.Fatal("created user cannot sign in")
 	}
-	st, body = doReq(t, http.DefaultClient, "POST", base+"new-users", strings.NewReader(`{"usernameExpression":"team-[N]","startN":1,"endN":3,"groupList":["Blue"]}`), a)
+	st, body = doReq(
+		t,
+		http.DefaultClient,
+		"POST",
+		base+"new-users",
+		strings.NewReader(`{"usernameExpression":"team-[N]","startN":1,"endN":3,"groupList":["Blue"]}`),
+		a,
+	)
 	if st != 200 || strings.Count(string(body), "team-") != 3 {
 		t.Fatalf("bulk: %d %s", st, body)
 	}
-	doReq(t, http.DefaultClient, "PUT", base+"update-group-users", strings.NewReader(`{"groupname":"Ops","usersInGroup":["team-1"],"usersInGroupIN":["team-2"]}`), a)
+	doReq(
+		t,
+		http.DefaultClient,
+		"PUT",
+		base+"update-group-users",
+		strings.NewReader(`{"groupname":"Ops","usersInGroup":["team-1"],"usersInGroupIN":["team-2"]}`),
+		a,
+	)
 	_, body = doReq(t, http.DefaultClient, "GET", base+"users-in-group/Ops", nil, a)
-	if !strings.Contains(string(body), `"usersInGroup":["team-1"]`) || !strings.Contains(string(body), `"usersInGroupIN":["team-2"]`) {
+	if !strings.Contains(string(body), `"usersInGroup":["team-1"]`) ||
+		!strings.Contains(string(body), `"usersInGroupIN":["team-2"]`) {
 		t.Fatalf("users in group: %s", body)
 	}
 	if st, _ := doReq(t, http.DefaultClient, "PUT", base+"change-user-password", strings.NewReader(`{"username":"medic1","password":"New-Medic-Pass-2"}`), a); st != 200 {
@@ -130,10 +168,26 @@ func TestTAKUserManagementAPI(t *testing.T) {
 func TestPagedMissionsAndProperties(t *testing.T) {
 	s := newTestServer(t, nil)
 	for _, n := range []string{"alpha", "bravo", "charlie"} {
-		doReq(t, http.DefaultClient, "PUT", plainURL(s, "/Marti/api/missions/"+n+"?creatorUid=ANDROID-x&tool=public"), nil, nil)
+		doReq(
+			t,
+			http.DefaultClient,
+			"PUT",
+			plainURL(s, "/Marti/api/missions/"+n+"?creatorUid=ANDROID-x&tool=public"),
+			nil,
+			nil,
+		)
 	}
-	st, body := doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/pagedmissions?page=1&pagesize=2&tool=public"), nil, nil)
-	if st != 200 || !strings.Contains(string(body), `"name":"charlie"`) || strings.Contains(string(body), `"name":"alpha"`) || !strings.Contains(string(body), `"total":3`) {
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		plainURL(s, "/Marti/api/pagedmissions?page=1&pagesize=2&tool=public"),
+		nil,
+		nil,
+	)
+	if st != 200 || !strings.Contains(string(body), `"name":"charlie"`) ||
+		strings.Contains(string(body), `"name":"alpha"`) ||
+		!strings.Contains(string(body), `"total":3`) {
 		t.Fatalf("paged: %d %s", st, body)
 	}
 	m, _ := s.missions.Get("bravo")
@@ -163,18 +217,36 @@ func TestRepeaterAPI(t *testing.T) {
 	s := newTestServer(t, nil)
 	c := dialTCP(t, s)
 	c.send(saXML("ANDROID-sos", "SOS", 1, 1))
-	e := `<event version="2.0" uid="ANDROID-sos-9-1-1" type="b-a-o-tbl" how="m-g" time="` + time.Now().UTC().Format(time.RFC3339) + `" start="` + time.Now().UTC().Format(time.RFC3339) + `" stale="` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"><point lat="1" lon="1" hae="0" ce="1" le="1"/><detail><link uid="ANDROID-sos" type="a-f-G-U-C" relation="p-p"/><contact callsign="SOS-Alert"/><emergency type="911 Alert">SOS</emergency></detail></event>`
+	e := `<event version="2.0" uid="ANDROID-sos-9-1-1" type="b-a-o-tbl" how="m-g" time="` + time.Now().
+		UTC().
+		Format(time.RFC3339) +
+		`" start="` + time.Now().
+		UTC().
+		Format(time.RFC3339) +
+		`" stale="` + time.Now().
+		Add(time.Hour).
+		UTC().
+		Format(time.RFC3339) +
+		`"><point lat="1" lon="1" hae="0" ce="1" le="1"/><detail><link uid="ANDROID-sos" type="a-f-G-U-C" relation="p-p"/><contact callsign="SOS-Alert"/><emergency type="911 Alert">SOS</emergency></detail></event>`
 	c.send(e)
 	waitFor(t, "the emergency", 5*time.Second, func() bool { return len(s.hub.Emergencies()) == 1 })
 	st, body := doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/repeater/list"), nil, nil)
-	if st != 200 || !strings.Contains(string(body), `"repeatType":"Emergency"`) || !strings.Contains(string(body), "ANDROID-sos-9-1-1") {
+	if st != 200 || !strings.Contains(string(body), `"repeatType":"Emergency"`) ||
+		!strings.Contains(string(body), "ANDROID-sos-9-1-1") {
 		t.Fatalf("list: %d %s", st, body)
 	}
 	_, body = doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/repeater/period"), nil, nil)
 	if !strings.Contains(string(body), `"data":5000`) {
 		t.Fatalf("period: %s", body)
 	}
-	_, body = doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/repeater/remove/ANDROID-sos-9-1-1"), nil, nil)
+	_, body = doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		plainURL(s, "/Marti/api/repeater/remove/ANDROID-sos-9-1-1"),
+		nil,
+		nil,
+	)
 	if !strings.Contains(string(body), `"data":true`) || len(s.hub.Emergencies()) != 0 {
 		t.Fatalf("remove: %s", body)
 	}

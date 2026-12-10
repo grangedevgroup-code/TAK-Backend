@@ -19,7 +19,26 @@ const (
 	PortTelemetry = 67
 	PortATAK      = 72
 	PortMapReport = 73
-	Broadcast     = 0xffffffff
+
+	PortRemoteHardware  = 2
+	PortAdmin           = 6
+	PortTextCompressed  = 7
+	PortAudio           = 9
+	PortDetectionSensor = 10
+	PortReply           = 32
+	PortIPTunnel        = 33
+	PortPaxCounter      = 34
+	PortSerial          = 64
+	PortStoreForward    = 65
+	PortRangeTest       = 66
+	PortZPS             = 68
+	PortSimulator       = 69
+	PortTraceroute      = 70
+	PortNeighborInfo    = 71
+	PortPowerStress     = 74
+	PortPrivate         = 256
+	PortATAKForwarder   = 257
+	Broadcast           = 0xffffffff
 )
 
 var DefaultKey = []byte{0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59, 0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01}
@@ -118,7 +137,23 @@ func ParseNodeID(s string) (uint32, bool) {
 	return v, true
 }
 
-var teams = []string{"", "White", "Yellow", "Orange", "Magenta", "Red", "Maroon", "Purple", "Dark Blue", "Blue", "Cyan", "Teal", "Green", "Dark Green", "Brown"}
+var teams = []string{
+	"",
+	"White",
+	"Yellow",
+	"Orange",
+	"Magenta",
+	"Red",
+	"Maroon",
+	"Purple",
+	"Dark Blue",
+	"Blue",
+	"Cyan",
+	"Teal",
+	"Green",
+	"Dark Green",
+	"Brown",
+}
 
 var roles = []string{"", "Team Member", "Team Lead", "HQ", "Sniper", "Medic", "Forward Observer", "RTO", "K9"}
 

@@ -25,7 +25,8 @@ const (
 func readSystemPath() (string, syscall.Handle, error) {
 	var h syscall.Handle
 	key, _ := syscall.UTF16PtrFromString(envKey)
-	if err := syscall.RegOpenKeyEx(syscall.HKEY_LOCAL_MACHINE, key, 0, syscall.KEY_QUERY_VALUE|syscall.KEY_SET_VALUE, &h); err != nil {
+	access := uint32(syscall.KEY_QUERY_VALUE | syscall.KEY_SET_VALUE)
+	if err := syscall.RegOpenKeyEx(syscall.HKEY_LOCAL_MACHINE, key, 0, access, &h); err != nil {
 		return "", 0, err
 	}
 	name, _ := syscall.UTF16PtrFromString("Path")
@@ -48,13 +49,28 @@ func writeSystemPath(h syscall.Handle, value string) error {
 	if err != nil {
 		return err
 	}
-	r, _, _ := procRegSetValueExW.Call(uintptr(h), uintptr(unsafe.Pointer(name)), 0, regExpandSZ, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)*2))
+	r, _, _ := procRegSetValueExW.Call(
+		uintptr(h),
+		uintptr(unsafe.Pointer(name)),
+		0,
+		regExpandSZ,
+		uintptr(unsafe.Pointer(&data[0])),
+		uintptr(len(data)*2),
+	)
 	if r != 0 {
 		return syscall.Errno(r)
 	}
 	env, _ := syscall.UTF16PtrFromString("Environment")
 	var result uintptr
-	procSendMessageTimeoutW.Call(hwndBroadcast, wmSettingChange, 0, uintptr(unsafe.Pointer(env)), smtoAbortIfHung, 5000, uintptr(unsafe.Pointer(&result)))
+	procSendMessageTimeoutW.Call(
+		hwndBroadcast,
+		wmSettingChange,
+		0,
+		uintptr(unsafe.Pointer(env)),
+		smtoAbortIfHung,
+		5000,
+		uintptr(unsafe.Pointer(&result)),
+	)
 	return nil
 }
 

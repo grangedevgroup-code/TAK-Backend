@@ -155,7 +155,8 @@ func (f *fakeServer) serve(c net.Conn) {
 				if scope == ScopeBase && !strings.EqualFold(u.dn, base) {
 					continue
 				}
-				if scope == ScopeSubtree && (!strings.HasSuffix(strings.ToLower(u.dn), strings.ToLower(base)) || !matches(filter, u)) {
+				if scope == ScopeSubtree &&
+					(!strings.HasSuffix(strings.ToLower(u.dn), strings.ToLower(base)) || !matches(filter, u)) {
 					continue
 				}
 				var attrs [][]byte
@@ -261,10 +262,22 @@ func (f *fakeServer) serve(c net.Conn) {
 
 func TestAuthenticateWithServiceAccount(t *testing.T) {
 	f := newFake(t)
-	f.users["alice"] = fakeUser{dn: "uid=alice,ou=people,dc=example,dc=org", password: "alice-pw", attrs: map[string][]string{
-		"uid": {"alice"}, "cn": {"Alice Smith"}, "memberof": {"cn=tak_Blue,ou=groups,dc=example,dc=org", "cn=tak_admins,ou=groups,dc=example,dc=org"}, "takcallsign": {"ALPHA-1"},
-	}}
-	cfg := Config{URL: "ldap://" + f.ln.Addr().String(), BindDN: "cn=service,dc=example,dc=org", BindPassword: "service-pw", BaseDN: "dc=example,dc=org", Attributes: []string{"takCallsign"}}
+	f.users["alice"] = fakeUser{
+		dn:       "uid=alice,ou=people,dc=example,dc=org",
+		password: "alice-pw",
+		attrs: map[string][]string{
+			"uid": {
+				"alice",
+			}, "cn": {"Alice Smith"}, "memberof": {"cn=tak_Blue,ou=groups,dc=example,dc=org", "cn=tak_admins,ou=groups,dc=example,dc=org"}, "takcallsign": {"ALPHA-1"},
+		},
+	}
+	cfg := Config{
+		URL:          "ldap://" + f.ln.Addr().String(),
+		BindDN:       "cn=service,dc=example,dc=org",
+		BindPassword: "service-pw",
+		BaseDN:       "dc=example,dc=org",
+		Attributes:   []string{"takCallsign"},
+	}
 	e, err := Authenticate(cfg, "alice", "alice-pw")
 	if err != nil {
 		t.Fatal(err)
@@ -300,14 +313,19 @@ func TestAuthenticateWithServiceAccount(t *testing.T) {
 	}
 	bad := cfg
 	bad.BindPassword = "nope"
-	if _, err := Authenticate(bad, "alice", "alice-pw"); err == nil || !strings.Contains(err.Error(), "service account") {
+	if _, err := Authenticate(bad, "alice", "alice-pw"); err == nil ||
+		!strings.Contains(err.Error(), "service account") {
 		t.Fatalf("bad service account: %v", err)
 	}
 }
 
 func TestAuthenticateDirectBind(t *testing.T) {
 	f := newFake(t)
-	f.users["bob"] = fakeUser{dn: "uid=bob,ou=people,dc=example,dc=org", password: "bob-pw", attrs: map[string][]string{"uid": {"bob"}, "memberof": {"cn=Red,ou=groups,dc=example,dc=org"}}}
+	f.users["bob"] = fakeUser{
+		dn:       "uid=bob,ou=people,dc=example,dc=org",
+		password: "bob-pw",
+		attrs:    map[string][]string{"uid": {"bob"}, "memberof": {"cn=Red,ou=groups,dc=example,dc=org"}},
+	}
 	cfg := Config{URL: "ldap://" + f.ln.Addr().String(), UserDN: "uid={user},ou=people,dc=example,dc=org"}
 	e, err := Authenticate(cfg, "bob", "bob-pw")
 	if err != nil {
@@ -321,7 +339,7 @@ func TestAuthenticateDirectBind(t *testing.T) {
 	}
 }
 
-func TestFilters(t *testing.T) {
+func TestCompileFilterNormalizesFilters(t *testing.T) {
 	for in, want := range map[string]string{
 		"(uid=alice)":                     "(uid=alice)",
 		"(&(objectClass=person)(uid=a*))": "(&(objectClass=*)(uid=a*))",

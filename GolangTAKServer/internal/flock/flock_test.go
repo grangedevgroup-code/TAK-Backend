@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestExclusive(t *testing.T) {
+func TestLockIsExclusive(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "x", "test.lock")
 	a, err := Acquire(p)
 	if err != nil {

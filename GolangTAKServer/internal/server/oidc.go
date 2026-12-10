@@ -32,6 +32,13 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
 
+const (
+	maxIssuedStates   = 20000
+	minKeyRefetch     = 30 * time.Second
+	minJWTChars       = 20
+	maxCachedIDTokens = 5000
+)
+
 type OAuthConfig struct {
 	Enabled         bool     `json:"enabled"`
 	Name            string   `json:"name,omitempty"`
@@ -134,8 +141,18 @@ func (o *oidcState) record(c oauthClaims, clientID string, refresh bool) {
 	if o == nil || c.Jti == "" {
 		return
 	}
-	o.issued.Put(c.Jti, issuedToken{JTI: c.Jti, User: c.Sub, ClientID: clientID, Refresh: refresh, Issued: time.Unix(c.Iat, 0).UTC(), Expires: time.Unix(c.Exp, 0).UTC()})
-	if o.issued.Len() > 20000 {
+	o.issued.Put(
+		c.Jti,
+		issuedToken{
+			JTI:      c.Jti,
+			User:     c.Sub,
+			ClientID: clientID,
+			Refresh:  refresh,
+			Issued:   time.Unix(c.Iat, 0).UTC(),
+			Expires:  time.Unix(c.Exp, 0).UTC(),
+		},
+	)
+	if o.issued.Len() > maxIssuedStates {
 		o.prune()
 	}
 }
@@ -194,7 +211,10 @@ func (s *Server) oidcHTTPClient(c OAuthConfig) *http.Client {
 			tcfg.RootCAs = pool
 		}
 	}
-	s.oidc.client = &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{TLSClientConfig: tcfg, Proxy: http.ProxyFromEnvironment}}
+	s.oidc.client = &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: tcfg, Proxy: http.ProxyFromEnvironment},
+	}
 	s.oidc.cfgKey = key
 	s.oidc.disc, s.oidc.keys, s.oidc.anonKeys = nil, nil, nil
 	return s.oidc.client
@@ -326,7 +346,11 @@ func parsePEMPublicKeys(list []string) []crypto.PublicKey {
 	return out
 }
 
-func (s *Server) oidcKeys(c OAuthConfig, kid string, force bool) (map[string]crypto.PublicKey, []crypto.PublicKey, error) {
+func (s *Server) oidcKeys(
+	c OAuthConfig,
+	kid string,
+	force bool,
+) (map[string]crypto.PublicKey, []crypto.PublicKey, error) {
 	s.oidc.mu.Lock()
 	keys, anon, at := s.oidc.keys, s.oidc.anonKeys, s.oidc.keysAt
 	s.oidc.mu.Unlock()
@@ -334,7 +358,7 @@ func (s *Server) oidcKeys(c OAuthConfig, kid string, force bool) (map[string]cry
 	if keys != nil && time.Since(at) < 10*time.Minute && (known || !force) {
 		return keys, anon, nil
 	}
-	if keys != nil && force && time.Since(at) < 30*time.Second {
+	if keys != nil && force && time.Since(at) < minKeyRefetch {
 		return keys, anon, nil
 	}
 	keys = map[string]crypto.PublicKey{}
@@ -418,13 +442,13 @@ func verifyJWTSignature(alg string, key crypto.PublicKey, signed, sig []byte) bo
 }
 
 func looksLikeJWT(t string) bool {
-	return strings.Count(t, ".") == 2 && len(t) > 20 && strings.HasPrefix(t, "eyJ")
+	return strings.Count(t, ".") == 2 && len(t) > minJWTChars && strings.HasPrefix(t, "eyJ")
 }
 
 func (s *Server) verifyExternalJWT(c OAuthConfig, token string) (map[string]any, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return nil, errors.New("malformed token")
+		return nil, errors.New("the identity provider sent a token this server cannot read; check the OIDC settings")
 	}
 	hb, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
@@ -487,7 +511,7 @@ func (s *Server) verifyExternalJWT(c OAuthConfig, token string) (map[string]any,
 	}
 	now := float64(time.Now().Unix())
 	if exp, ok := claims["exp"].(float64); !ok || now > exp+60 {
-		return nil, errors.New("token expired")
+		return nil, errors.New("the sign-in has expired; sign in again")
 	}
 	if nbf, ok := claims["nbf"].(float64); ok && now+60 < nbf {
 		return nil, errors.New("token not valid yet")
@@ -626,7 +650,7 @@ func (s *Server) oidcIdentity(token string) (*Identity, error) {
 		exp = time.Unix(int64(e), 0)
 	}
 	s.oidc.mu.Lock()
-	if len(s.oidc.idCache) > 5000 {
+	if len(s.oidc.idCache) > maxCachedIDTokens {
 		now := time.Now()
 		for k, v := range s.oidc.idCache {
 			if now.After(v.expires) {
@@ -696,7 +720,12 @@ func (s *Server) loginAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := localPath(r.URL.Query().Get("next"))
-	st := map[string]any{"state": NewSecret(16), "verifier": NewSecret(32), "next": next, "exp": time.Now().Add(10 * time.Minute).Unix()}
+	st := map[string]any{
+		"state":    NewSecret(16),
+		"verifier": NewSecret(32),
+		"next":     next,
+		"exp":      time.Now().Add(10 * time.Minute).Unix(),
+	}
 	raw, _ := json.Marshal(st)
 	http.SetCookie(w, &http.Cookie{Name: oidcStateCookie, Value: s.signBlob(raw), Path: "/login", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil, MaxAge: 600}) // #nosec G124 nosemgrep -- Secure whenever the request arrived over TLS
 	sum := sha256.Sum256([]byte(st["verifier"].(string)))
@@ -765,7 +794,12 @@ func (s *Server) loginRedirect(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusUnauthorized, "the identity provider refused the sign-in: "+e)
 		return
 	}
-	form := url.Values{"grant_type": {"authorization_code"}, "code": {q.Get("code")}, "redirect_uri": {s.oidcRedirectURI(r)}, "code_verifier": {st.Verifier}}
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {q.Get("code")},
+		"redirect_uri":  {s.oidcRedirectURI(r)},
+		"code_verifier": {st.Verifier},
+	}
 	tok, err := s.oidcTokenRequest(c, form)
 	if err != nil {
 		s.log.Warn("identity provider token exchange failed", "err", err)
@@ -797,7 +831,10 @@ func (s *Server) loginRedirect(w http.ResponseWriter, r *http.Request) {
 	continuePage.Execute(w, localPath(st.Next))
 }
 
-var continuePage = template.Must(template.New("continue").Parse(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={{.}}"><title>Signing in</title><a href="{{.}}">Continue</a>`))
+var continuePage = template.Must(
+	template.New("continue").
+		Parse(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={{.}}"><title>Signing in</title><a href="{{.}}">Continue</a>`),
+)
 
 func redirectLocal(w http.ResponseWriter, r *http.Request, target string, code int) {
 	http.Redirect(w, r, localPath(target), code)
@@ -850,7 +887,10 @@ func (s *Server) loginLogout(w http.ResponseWriter, r *http.Request) {
 	c := s.Config().OAuth
 	if c.usable() {
 		if d, err := s.oidcDiscover(c); err == nil && d.EndSession != "" {
-			q := url.Values{"client_id": {c.ClientID}, "post_logout_redirect_uri": {strings.TrimSuffix(s.oidcRedirectURI(r), "/login/redirect") + "/"}}
+			q := url.Values{
+				"client_id":                {c.ClientID},
+				"post_logout_redirect_uri": {strings.TrimSuffix(s.oidcRedirectURI(r), "/login/redirect") + "/"},
+			}
 			http.Redirect(w, r, d.EndSession+"?"+q.Encode(), http.StatusFound)
 			return
 		}
@@ -890,7 +930,17 @@ func (s *Server) martiTokens(w http.ResponseWriter, r *http.Request) {
 		if t.Expires.Before(now) != expired {
 			continue
 		}
-		out = append(out, map[string]any{"clientId": firstNonEmpty(t.ClientID, "TAK Server"), "token": t.JTI, "username": t.User, "expires": isoTime(t.Expires), "issued": isoTime(t.Issued), "refresh": t.Refresh})
+		out = append(
+			out,
+			map[string]any{
+				"clientId": firstNonEmpty(t.ClientID, "TAK Server"),
+				"token":    t.JTI,
+				"username": t.User,
+				"expires":  isoTime(t.Expires),
+				"issued":   isoTime(t.Issued),
+				"refresh":  t.Refresh,
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.oauth.TokenApi$TokenResult", out))
 }

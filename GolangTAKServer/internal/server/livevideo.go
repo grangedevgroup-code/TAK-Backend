@@ -15,6 +15,11 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/media"
 )
 
+const (
+	relayRetryPause   = 200 * time.Millisecond
+	relayWriteTimeout = 15 * time.Second
+)
+
 type VideoServerConfig struct {
 	Enabled          bool          `json:"enabled"`
 	RTSPPort         int           `json:"rtspPort"`
@@ -56,12 +61,12 @@ type liveVideo struct {
 
 func (s *Server) startLiveVideo() error {
 	cfg := s.Config()
-	vc := cfg.Video
-	if !vc.Enabled {
+	video := cfg.Video
+	if !video.Enabled {
 		return nil
 	}
 	reg := media.NewRegistry()
-	reg.MaxStreams = vc.MaxStreams
+	reg.MaxStreams = video.MaxStreams
 	reg.OnPublish = s.onStreamPublish
 	reg.OnUnpublish = s.onStreamUnpublish
 	reg.OnMetadata = s.onStreamMetadata
@@ -69,44 +74,55 @@ func (s *Server) startLiveVideo() error {
 	srv.Auth = s.rtspAuth
 	srv.MaxConns = cfg.Limits.MaxClients
 	lv := &liveVideo{reg: reg, srv: srv}
-	if vc.RTPPort > 0 {
+	if video.RTPPort > 0 {
 		host := ""
 		if cfg.Bind != "" {
 			host = cfg.Bind
 		}
-		if err := srv.ListenUDP(host, vc.RTPPort); err != nil {
-			s.log.Warn("video server UDP transport unavailable, TCP still works", "port", vc.RTPPort, "err", err)
+		if err := srv.ListenUDP(host, video.RTPPort); err != nil {
+			s.log.Warn("video server UDP transport unavailable, TCP still works", "port", video.RTPPort, "err", err)
 		}
 	}
-	if vc.RTSPPort > 0 {
-		ln, err := s.listenTCP(vc.RTSPPort)
+	if video.RTSPPort > 0 {
+		ln, err := s.listenTCP(video.RTSPPort)
 		if err != nil {
-			s.log.Error("video server could not start; change the RTSP port under Settings", "port", vc.RTSPPort, "err", err)
+			s.log.Error(
+				"video server could not start; change the RTSP port under Settings",
+				"port",
+				video.RTSPPort,
+				"err",
+				err,
+			)
 			srv.Close()
 			return nil
 		}
 		go srv.Serve(ln)
-		s.log.Info("video server listening", "rtsp", vc.RTSPPort, "rtp", vc.RTPPort)
+		s.log.Info("video server listening", "rtsp", video.RTSPPort, "rtp", video.RTPPort)
 	}
-	if vc.RTSPSPort > 0 {
-		if ln, err := s.listenTCP(vc.RTSPSPort); err != nil {
-			s.log.Error("secure video server could not start", "port", vc.RTSPSPort, "err", err)
+	if video.RTSPSPort > 0 {
+		if ln, err := s.listenTCP(video.RTSPSPort); err != nil {
+			s.log.Error("secure video server could not start", "port", video.RTSPSPort, "err", err)
 		} else {
-			tcfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.pki.ServerCert(), nil }}
+			tcfg := &tls.Config{
+				MinVersion: tls.VersionTLS12,
+				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+					return s.pki.ServerCert(), nil
+				},
+			}
 			go srv.Serve(tls.NewListener(ln, tcfg))
-			s.log.Info("video server listening", "rtsps", vc.RTSPSPort)
+			s.log.Info("video server listening", "rtsps", video.RTSPSPort)
 		}
 	}
 	var rtmp *media.RTMPServer
-	if vc.RTMPPort > 0 {
-		if ln, err := s.listenTCP(vc.RTMPPort); err != nil {
-			s.log.Error("RTMP ingest could not start", "port", vc.RTMPPort, "err", err)
+	if video.RTMPPort > 0 {
+		if ln, err := s.listenTCP(video.RTMPPort); err != nil {
+			s.log.Error("RTMP ingest could not start", "port", video.RTMPPort, "err", err)
 		} else {
 			rtmp = media.NewRTMPServer(reg)
 			rtmp.Auth = s.rtspAuth
 			rtmp.Log = s.log
 			go rtmp.Serve(ln)
-			s.log.Info("video server listening", "rtmp", vc.RTMPPort)
+			s.log.Info("video server listening", "rtmp", video.RTMPPort)
 		}
 	}
 	s.live = lv
@@ -118,7 +134,7 @@ func (s *Server) startLiveVideo() error {
 		reg.CloseAll()
 		return nil
 	}))
-	for _, src := range vc.Sources {
+	for _, src := range video.Sources {
 		if src.Enabled {
 			s.startVideoSource(src)
 		}
@@ -183,7 +199,21 @@ func (s *Server) onStreamPublish(st *media.Stream) {
 	}
 	st.SetMeta("groups", groups)
 	cfg := s.Config()
-	f := VideoFeed{UID: streamFeedUID(st.Name), Alias: st.Name, Protocol: "rtsp", Address: cfg.Address, Port: cfg.Video.RTSPPort, Path: "/" + st.Name, RTSPReliable: "1", Buffer: "-1", Timeout: "5000", Groups: groups, Creator: st.Publisher, Updated: time.Now().UTC(), Active: true}
+	f := VideoFeed{
+		UID:          streamFeedUID(st.Name),
+		Alias:        st.Name,
+		Protocol:     "rtsp",
+		Address:      cfg.Address,
+		Port:         cfg.Video.RTSPPort,
+		Path:         "/" + st.Name,
+		RTSPReliable: "1",
+		Buffer:       "-1",
+		Timeout:      "5000",
+		Groups:       groups,
+		Creator:      st.Publisher,
+		Updated:      time.Now().UTC(),
+		Active:       true,
+	}
 	s.videos.Put(f)
 	s.log.Info("live video stream available", "path", st.Name, "by", st.Publisher, "source", st.Source)
 	if s.shouldRecord(st.Name) {
@@ -213,7 +243,9 @@ func (s *Server) startVideoSource(src VideoSource) {
 			if media.IsTSURL(src.URL) {
 				err = media.PullTS(s.ctx, src.URL, s.live.reg, path, firstNonEmpty(src.Name, "source"))
 			} else {
-				err = media.Pull(s.ctx, src.URL, &tls.Config{InsecureSkipVerify: src.Insecure, MinVersion: tls.VersionTLS12}, s.live.reg, path, firstNonEmpty(src.Name, "source")) // #nosec G402 -- opt-in per video source
+				// A video source can turn off certificate checks for cameras with self-signed certificates.
+				pullTLS := &tls.Config{InsecureSkipVerify: src.Insecure, MinVersion: tls.VersionTLS12} // #nosec G402
+				err = media.Pull(s.ctx, src.URL, pullTLS, s.live.reg, path, firstNonEmpty(src.Name, "source"))
 			}
 			if s.ctx.Err() != nil {
 				return
@@ -295,7 +327,19 @@ func (s *Server) apiStreams(w http.ResponseWriter, r *http.Request) {
 			if !s.streamVisible(id, st) {
 				continue
 			}
-			v := streamView{Path: st.Name, Publisher: st.Publisher, Source: st.Source, Started: st.Started, Readers: st.Readers(), Bytes: st.BytesIn.Load(), RTSP: s.rtspURL(r, st.Name), HLS: "/api/video/live/" + st.Name + "/index.m3u8", Groups: s.streamGroups(st), LastData: st.LastPacket(), Recording: s.isRecording(st.Name)}
+			v := streamView{
+				Path:      st.Name,
+				Publisher: st.Publisher,
+				Source:    st.Source,
+				Started:   st.Started,
+				Readers:   st.Readers(),
+				Bytes:     st.BytesIn.Load(),
+				RTSP:      s.rtspURL(r, st.Name),
+				HLS:       "/api/video/live/" + st.Name + "/index.m3u8",
+				Groups:    s.streamGroups(st),
+				LastData:  st.LastPacket(),
+				Recording: s.isRecording(st.Name),
+			}
 			for _, t := range st.Desc.Tracks {
 				v.Codecs = append(v.Codecs, firstNonEmpty(t.Codec, t.Media))
 				if t.Media == "video" && t.Codec == "H264" {
@@ -319,7 +363,21 @@ func (s *Server) apiStreams(w http.ResponseWriter, r *http.Request) {
 		sources = append(sources, m)
 	}
 	vc := s.Config().Video
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": vc.Enabled && s.live != nil, "rtspPort": vc.RTSPPort, "rtspsPort": vc.RTSPSPort, "rtmpPort": vc.RTMPPort, "rtmpURL": s.rtmpURL(r), "rtpPort": vc.RTPPort, "streams": out, "sources": sources, "publishURL": s.rtspURL(r, "live/NAME")})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{
+			"enabled":    vc.Enabled && s.live != nil,
+			"rtspPort":   vc.RTSPPort,
+			"rtspsPort":  vc.RTSPSPort,
+			"rtmpPort":   vc.RTMPPort,
+			"rtmpURL":    s.rtmpURL(r),
+			"rtpPort":    vc.RTPPort,
+			"streams":    out,
+			"sources":    sources,
+			"publishURL": s.rtspURL(r, "live/NAME"),
+		},
+	)
 }
 
 func (lv *liveVideo) sourceState(name string) (*sourceState, bool) {
@@ -368,11 +426,15 @@ func (s *Server) apiLiveStream(w http.ResponseWriter, r *http.Request) {
 		pl, ok := l.Playlist()
 		deadline := time.Now().Add(6 * time.Second)
 		for !ok && time.Now().Before(deadline) {
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(relayRetryPause)
 			pl, ok = l.Playlist()
 		}
 		if !ok {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "the first segment is not ready yet"})
+			writeJSON(
+				w,
+				http.StatusServiceUnavailable,
+				map[string]string{"error": "the first segment is not ready yet"},
+			)
 			return
 		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -414,7 +476,7 @@ func (s *Server) serveLiveMP4(w http.ResponseWriter, r *http.Request, l *media.L
 		case <-v.Done:
 			return
 		case frag := <-v.C:
-			rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			rc.SetWriteDeadline(time.Now().Add(relayWriteTimeout))
 			if _, err := w.Write(frag); err != nil {
 				return
 			}

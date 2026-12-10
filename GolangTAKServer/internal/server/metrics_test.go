@@ -27,7 +27,14 @@ func TestPrometheusMetrics(t *testing.T) {
 	if st, _ := doReq(t, http.DefaultClient, "GET", url, nil, map[string]string{"Authorization": "Bearer wrong"}); st != http.StatusUnauthorized {
 		t.Fatalf("wrong token: %d", st)
 	}
-	st, body := doReq(t, http.DefaultClient, "GET", url, nil, map[string]string{"Authorization": "Bearer scrape-token-123"})
+	st, body := doReq(
+		t,
+		http.DefaultClient,
+		"GET",
+		url,
+		nil,
+		map[string]string{"Authorization": "Bearer scrape-token-123"},
+	)
 	text := string(body)
 	if st != 200 {
 		t.Fatalf("token read: %d %s", st, text)

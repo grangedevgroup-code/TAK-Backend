@@ -15,7 +15,13 @@ type RateLimitConfig struct {
 }
 
 func defaultRateLimits() RateLimitConfig {
-	return RateLimitConfig{ReadPerSec: 20, ReadBurst: 100, DeliveryPerSec: 200, DeliveryBurst: 1000, ConnectPerMinute: 30}
+	return RateLimitConfig{
+		ReadPerSec:       20,
+		ReadBurst:        100,
+		DeliveryPerSec:   200,
+		DeliveryBurst:    1000,
+		ConnectPerMinute: 30,
+	}
 }
 
 type tokenBucket struct {

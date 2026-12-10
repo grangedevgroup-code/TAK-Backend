@@ -161,7 +161,7 @@ func (s *Server) apiServerPluginSettings(w http.ResponseWriter, r *http.Request)
 		next[k] = v
 	}
 	for k, v := range body {
-		if len(v) > 8192 {
+		if len(v) > maxValueBytes {
 			apiError(w, http.StatusBadRequest, fmt.Errorf("setting %s is too long", k))
 			return
 		}
@@ -194,7 +194,11 @@ func (s *Server) apiServerPluginSettings(w http.ResponseWriter, r *http.Request)
 				}
 			case "select":
 				if v != "" && !slices.Contains(def.Options, v) {
-					apiError(w, http.StatusBadRequest, fmt.Errorf("%s must be one of %s", def.Label, strings.Join(def.Options, ", ")))
+					apiError(
+						w,
+						http.StatusBadRequest,
+						fmt.Errorf("%s must be one of %s", def.Label, strings.Join(def.Options, ", ")),
+					)
 					return
 				}
 			}
@@ -302,7 +306,15 @@ func (s *Server) apiPluginPages(w http.ResponseWriter, r *http.Request) {
 		if m == nil || !m.HTTP || (m.AdminOnly && !id.Admin) {
 			continue
 		}
-		out = append(out, map[string]string{"name": p.Name, "page": firstNonEmpty(m.Page, p.Name), "url": "/plugins/" + url.PathEscape(p.Name) + "/", "description": m.Description})
+		out = append(
+			out,
+			map[string]string{
+				"name":        p.Name,
+				"page":        firstNonEmpty(m.Page, p.Name),
+				"url":         "/plugins/" + url.PathEscape(p.Name) + "/",
+				"description": m.Description,
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

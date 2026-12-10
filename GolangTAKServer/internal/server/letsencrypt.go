@@ -23,6 +23,11 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/acme"
 )
 
+const (
+	acmeCheckInterval = 12 * time.Hour
+	acmeRenewWindow   = 30 * oneDay
+)
+
 type ACMEConfig struct {
 	Enabled       bool     `json:"enabled"`
 	Email         string   `json:"email"`
@@ -141,7 +146,7 @@ func (s *Server) startACME() {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		t := time.NewTicker(12 * time.Hour)
+		t := time.NewTicker(acmeCheckInterval)
 		defer t.Stop()
 		delay := time.Duration(0)
 		for {
@@ -173,7 +178,7 @@ func (s *Server) startACME() {
 
 func (s *Server) needsACME() bool {
 	c := s.acme.cert.Load()
-	if c == nil || c.Leaf == nil || time.Until(c.Leaf.NotAfter) < 30*24*time.Hour {
+	if c == nil || c.Leaf == nil || time.Until(c.Leaf.NotAfter) < acmeRenewWindow {
 		return true
 	}
 	for _, d := range s.acmeTargets() {
@@ -222,7 +227,9 @@ func (s *Server) renewACME(force bool) error {
 				s.log.Debug("automatic Let's Encrypt skipped: port is in use", "port", port)
 				return nil
 			}
-			return s.acmeFail(errors.New("port " + strconv.Itoa(port) + " is needed for Let's Encrypt validation: " + err.Error()))
+			return s.acmeFail(
+				errors.New("port " + strconv.Itoa(port) + " is needed for Let's Encrypt validation: " + err.Error()),
+			)
 		}
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /.well-known/acme-challenge/{token}", s.acmeChallenge)
@@ -261,7 +268,13 @@ func (s *Server) renewACME(force bool) error {
 	s.acme.lastErr = ""
 	s.acme.mu.Unlock()
 	if cc := s.acme.cert.Load(); cc != nil && cc.Leaf != nil {
-		s.log.Info("Let's Encrypt certificate installed", "domains", strings.Join(domains, ","), "expires", cc.Leaf.NotAfter.Format(time.DateOnly))
+		s.log.Info(
+			"Let's Encrypt certificate installed",
+			"domains",
+			strings.Join(domains, ","),
+			"expires",
+			cc.Leaf.NotAfter.Format(time.DateOnly),
+		)
 	}
 	return nil
 }

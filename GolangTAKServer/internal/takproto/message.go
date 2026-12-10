@@ -9,6 +9,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
 
+const eventBufferBytes = 256
+
 const Magic = 0xbf
 
 const Version = 1
@@ -38,36 +40,36 @@ func millis(t time.Time) uint64 {
 func Marshal(e *cot.Event) []byte {
 	ev := marshalEvent(e)
 	b := make([]byte, 0, len(ev)+8)
-	return appendBytes(b, 2, ev)
+	return appendBytes(b, takMessageEvent, ev)
 }
 
 func MarshalControl(c Control) []byte {
 	var cb []byte
-	cb = appendUint(cb, 1, uint64(c.MinVersion))
-	cb = appendUint(cb, 2, uint64(c.MaxVersion))
-	cb = appendString(cb, 3, c.ContactUID)
-	return appendBytes(nil, 1, cb)
+	cb = appendUint(cb, takControlMinVersion, uint64(c.MinVersion))
+	cb = appendUint(cb, takControlMaxVersion, uint64(c.MaxVersion))
+	cb = appendString(cb, takControlContactUID, c.ContactUID)
+	return appendBytes(nil, takMessageControl, cb)
 }
 
 func marshalEvent(e *cot.Event) []byte {
-	b := make([]byte, 0, 256)
-	b = appendString(b, 1, e.Type)
-	b = appendString(b, 2, e.Access)
-	b = appendString(b, 3, e.QoS)
-	b = appendString(b, 4, e.Opex)
-	b = appendString(b, 5, e.UID)
-	b = appendUint(b, 6, millis(e.Time))
-	b = appendUint(b, 7, millis(e.Start))
-	b = appendUint(b, 8, millis(e.Stale))
-	b = appendString(b, 9, e.How)
-	b = appendDouble(b, 10, e.Point.Lat)
-	b = appendDouble(b, 11, e.Point.Lon)
-	b = appendDouble(b, 12, e.Point.Hae)
-	b = appendDouble(b, 13, e.Point.Ce)
-	b = appendDouble(b, 14, e.Point.Le)
-	b = appendBytes(b, 15, marshalDetail(e.Detail))
-	b = appendString(b, 16, e.Caveat)
-	b = appendString(b, 17, e.Releasable)
+	b := make([]byte, 0, eventBufferBytes)
+	b = appendString(b, cotEventType, e.Type)
+	b = appendString(b, cotEventAccess, e.Access)
+	b = appendString(b, cotEventQoS, e.QoS)
+	b = appendString(b, cotEventOpex, e.Opex)
+	b = appendString(b, cotEventUID, e.UID)
+	b = appendUint(b, cotEventSendTime, millis(e.Time))
+	b = appendUint(b, cotEventStart, millis(e.Start))
+	b = appendUint(b, cotEventStale, millis(e.Stale))
+	b = appendString(b, cotEventHow, e.How)
+	b = appendDouble(b, cotEventLat, e.Point.Lat)
+	b = appendDouble(b, cotEventLon, e.Point.Lon)
+	b = appendDouble(b, cotEventHae, e.Point.Hae)
+	b = appendDouble(b, cotEventCe, e.Point.Ce)
+	b = appendDouble(b, cotEventLe, e.Point.Le)
+	b = appendBytes(b, cotEventDetail, marshalDetail(e.Detail))
+	b = appendString(b, cotEventCaveat, e.Caveat)
+	b = appendString(b, cotEventReleasable, e.Releasable)
 	return b
 }
 
@@ -126,35 +128,35 @@ func marshalDetail(d *xmltree.Node) []byte {
 			switch c.Name {
 			case "contact":
 				if onlyAttrs(c, []string{"callsign"}, "endpoint") {
-					contact = appendString(contact, 1, c.Attr("endpoint"))
-					contact = appendString(contact, 2, c.Attr("callsign"))
+					contact = appendString(contact, contactEndpoint, c.Attr("endpoint"))
+					contact = appendString(contact, contactCallsign, c.Attr("callsign"))
 					continue
 				}
 			case "__group":
 				if onlyAttrs(c, []string{"name", "role"}) {
-					group = appendString(group, 1, c.Attr("name"))
-					group = appendString(group, 2, c.Attr("role"))
+					group = appendString(group, groupName, c.Attr("name"))
+					group = appendString(group, groupRole, c.Attr("role"))
 					continue
 				}
 			case "precisionlocation":
 				if onlyAttrs(c, []string{"geopointsrc", "altsrc"}) {
-					ploc = appendString(ploc, 1, c.Attr("geopointsrc"))
-					ploc = appendString(ploc, 2, c.Attr("altsrc"))
+					ploc = appendString(ploc, precisionLocationGeopointSource, c.Attr("geopointsrc"))
+					ploc = appendString(ploc, precisionLocationAltitudeSource, c.Attr("altsrc"))
 					continue
 				}
 			case "status":
 				if onlyAttrs(c, []string{"battery"}) {
 					if v, err := strconv.ParseUint(c.Attr("battery"), 10, 32); err == nil {
-						status = appendUint(status, 1, v)
+						status = appendUint(status, statusBattery, v)
 						continue
 					}
 				}
 			case "takv":
 				if onlyAttrs(c, []string{"device", "platform", "os", "version"}) {
-					takv = appendString(takv, 1, c.Attr("device"))
-					takv = appendString(takv, 2, c.Attr("platform"))
-					takv = appendString(takv, 3, c.Attr("os"))
-					takv = appendString(takv, 4, c.Attr("version"))
+					takv = appendString(takv, takvDevice, c.Attr("device"))
+					takv = appendString(takv, takvPlatform, c.Attr("platform"))
+					takv = appendString(takv, takvOS, c.Attr("os"))
+					takv = appendString(takv, takvVersion, c.Attr("version"))
 					continue
 				}
 			case "track":
@@ -162,8 +164,8 @@ func marshalDetail(d *xmltree.Node) []byte {
 					sp, err1 := strconv.ParseFloat(c.Attr("speed"), 64)
 					co, err2 := strconv.ParseFloat(c.Attr("course"), 64)
 					if err1 == nil && err2 == nil && cot.Finite(sp, 0) == sp && cot.Finite(co, 0) == co {
-						track = appendDouble(track, 1, sp)
-						track = appendDouble(track, 2, co)
+						track = appendDouble(track, trackSpeed, sp)
+						track = appendDouble(track, trackCourse, co)
 						continue
 					}
 				}
@@ -173,25 +175,25 @@ func marshalDetail(d *xmltree.Node) []byte {
 	}
 	var b []byte
 	if len(rest) > 0 {
-		b = appendBytes(b, 1, rest)
+		b = appendBytes(b, detailXML, rest)
 	}
 	if contact != nil {
-		b = appendBytes(b, 2, contact)
+		b = appendBytes(b, detailContact, contact)
 	}
 	if group != nil {
-		b = appendBytes(b, 3, group)
+		b = appendBytes(b, detailGroup, group)
 	}
 	if ploc != nil {
-		b = appendBytes(b, 4, ploc)
+		b = appendBytes(b, detailPrecisionLocation, ploc)
 	}
 	if status != nil {
-		b = appendBytes(b, 5, status)
+		b = appendBytes(b, detailStatus, status)
 	}
 	if takv != nil {
-		b = appendBytes(b, 6, takv)
+		b = appendBytes(b, detailTakv, takv)
 	}
 	if track != nil {
-		b = appendBytes(b, 7, track)
+		b = appendBytes(b, detailTrack, track)
 	}
 	return b
 }
@@ -200,7 +202,7 @@ func Unmarshal(b []byte) (*Message, error) {
 	m := &Message{}
 	err := eachField(b, func(f field) error {
 		switch f.num {
-		case 1:
+		case takMessageControl:
 			if f.wire != wireBytes {
 				return ErrWireType
 			}
@@ -209,7 +211,7 @@ func Unmarshal(b []byte) (*Message, error) {
 				return err
 			}
 			m.Control = c
-		case 2:
+		case takMessageEvent:
 			if f.wire != wireBytes {
 				return ErrWireType
 			}
@@ -218,9 +220,9 @@ func Unmarshal(b []byte) (*Message, error) {
 				return err
 			}
 			m.Event = e
-		case 3:
+		case takMessageSubmissionTime:
 			m.SubmissionTime = f.uint()
-		case 4:
+		case takMessageCreationTime:
 			m.CreationTime = f.uint()
 		}
 		return nil
@@ -246,11 +248,11 @@ func unmarshalControl(b []byte) (*Control, error) {
 	c := &Control{}
 	err := eachField(b, func(f field) error {
 		switch f.num {
-		case 1:
+		case takControlMinVersion:
 			c.MinVersion = uint32(f.uint())
-		case 2:
+		case takControlMaxVersion:
 			c.MaxVersion = uint32(f.uint())
-		case 3:
+		case takControlContactUID:
 			c.ContactUID = f.str()
 		}
 		return nil
@@ -271,43 +273,43 @@ func unmarshalEvent(b []byte) (*cot.Event, error) {
 	hasDetail := false
 	err := eachField(b, func(f field) error {
 		switch f.num {
-		case 1:
+		case cotEventType:
 			e.Type = f.str()
-		case 2:
+		case cotEventAccess:
 			e.Access = f.str()
-		case 3:
+		case cotEventQoS:
 			e.QoS = f.str()
-		case 4:
+		case cotEventOpex:
 			e.Opex = f.str()
-		case 5:
+		case cotEventUID:
 			e.UID = f.str()
-		case 6:
+		case cotEventSendTime:
 			e.Time = fromMillis(f.uint())
-		case 7:
+		case cotEventStart:
 			e.Start = fromMillis(f.uint())
-		case 8:
+		case cotEventStale:
 			e.Stale = fromMillis(f.uint())
-		case 9:
+		case cotEventHow:
 			e.How = f.str()
-		case 10:
+		case cotEventLat:
 			e.Point.Lat = cot.Finite(f.double(), 0)
-		case 11:
+		case cotEventLon:
 			e.Point.Lon = cot.Finite(f.double(), 0)
-		case 12:
+		case cotEventHae:
 			e.Point.Hae = cot.Finite(f.double(), cot.Unknown)
-		case 13:
+		case cotEventCe:
 			e.Point.Ce = cot.Finite(f.double(), cot.Unknown)
-		case 14:
+		case cotEventLe:
 			e.Point.Le = cot.Finite(f.double(), cot.Unknown)
-		case 15:
+		case cotEventDetail:
 			if f.wire != wireBytes {
 				return ErrWireType
 			}
 			detail = f.bytes
 			hasDetail = true
-		case 16:
+		case cotEventCaveat:
 			e.Caveat = f.str()
-		case 17:
+		case cotEventReleasable:
 			e.Releasable = f.str()
 		}
 		return nil
@@ -339,16 +341,16 @@ func unmarshalDetail(b []byte, d *xmltree.Node) error {
 			return ErrWireType
 		}
 		switch f.num {
-		case 1:
+		case detailXML:
 			xmlDetail = f.bytes
-		case 2:
+		case detailContact:
 			n := xmltree.New("contact")
 			var endpoint, callsign string
 			if err := eachField(f.bytes, func(g field) error {
 				switch g.num {
-				case 1:
+				case contactEndpoint:
 					endpoint = g.str()
-				case 2:
+				case contactCallsign:
 					callsign = g.str()
 				}
 				return nil
@@ -360,13 +362,13 @@ func unmarshalDetail(b []byte, d *xmltree.Node) error {
 				n.SetAttr("endpoint", endpoint)
 			}
 			typed["contact"] = n
-		case 3:
+		case detailGroup:
 			var name, role string
 			if err := eachField(f.bytes, func(g field) error {
 				switch g.num {
-				case 1:
+				case groupName:
 					name = g.str()
-				case 2:
+				case groupRole:
 					role = g.str()
 				}
 				return nil
@@ -374,13 +376,13 @@ func unmarshalDetail(b []byte, d *xmltree.Node) error {
 				return err
 			}
 			typed["__group"] = xmltree.New("__group", "name", name, "role", role)
-		case 4:
+		case detailPrecisionLocation:
 			var gp, alt string
 			if err := eachField(f.bytes, func(g field) error {
 				switch g.num {
-				case 1:
+				case precisionLocationGeopointSource:
 					gp = g.str()
-				case 2:
+				case precisionLocationAltitudeSource:
 					alt = g.str()
 				}
 				return nil
@@ -388,10 +390,10 @@ func unmarshalDetail(b []byte, d *xmltree.Node) error {
 				return err
 			}
 			typed["precisionlocation"] = xmltree.New("precisionlocation", "geopointsrc", gp, "altsrc", alt)
-		case 5:
+		case detailStatus:
 			var battery uint64
 			if err := eachField(f.bytes, func(g field) error {
-				if g.num == 1 {
+				if g.num == statusBattery {
 					battery = g.uint()
 				}
 				return nil
@@ -399,17 +401,17 @@ func unmarshalDetail(b []byte, d *xmltree.Node) error {
 				return err
 			}
 			typed["status"] = xmltree.New("status", "battery", strconv.FormatUint(uint64(uint32(battery)), 10))
-		case 6:
+		case detailTakv:
 			var dev, plat, os, ver string
 			if err := eachField(f.bytes, func(g field) error {
 				switch g.num {
-				case 1:
+				case takvDevice:
 					dev = g.str()
-				case 2:
+				case takvPlatform:
 					plat = g.str()
-				case 3:
+				case takvOS:
 					os = g.str()
-				case 4:
+				case takvVersion:
 					ver = g.str()
 				}
 				return nil
@@ -417,13 +419,13 @@ func unmarshalDetail(b []byte, d *xmltree.Node) error {
 				return err
 			}
 			typed["takv"] = xmltree.New("takv", "device", dev, "platform", plat, "os", os, "version", ver)
-		case 7:
+		case detailTrack:
 			var speed, course float64
 			if err := eachField(f.bytes, func(g field) error {
 				switch g.num {
-				case 1:
+				case trackSpeed:
 					speed = cot.Finite(g.double(), 0)
-				case 2:
+				case trackCourse:
 					course = cot.Finite(g.double(), 0)
 				}
 				return nil
@@ -440,7 +442,7 @@ func unmarshalDetail(b []byte, d *xmltree.Node) error {
 	var extra []*xmltree.Node
 	var text string
 	if len(xmlDetail) > 0 {
-		wrapped := make([]byte, 0, len(xmlDetail)+17)
+		wrapped := make([]byte, 0, len(xmlDetail)+len("<detail></detail>"))
 		wrapped = append(wrapped, "<detail>"...)
 		wrapped = append(wrapped, xmlDetail...)
 		wrapped = append(wrapped, "</detail>"...)

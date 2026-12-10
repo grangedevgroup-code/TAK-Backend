@@ -7,7 +7,11 @@ import (
 
 func TestAdminAddModifyDelete(t *testing.T) {
 	f := newFake(t)
-	cfg := Config{URL: "ldap://" + f.ln.Addr().String(), BindDN: "cn=service,dc=example,dc=org", BindPassword: "service-pw"}
+	cfg := Config{
+		URL:          "ldap://" + f.ln.Addr().String(),
+		BindDN:       "cn=service,dc=example,dc=org",
+		BindPassword: "service-pw",
+	}
 	a, err := OpenAdmin(cfg)
 	if err != nil {
 		t.Fatal(err)

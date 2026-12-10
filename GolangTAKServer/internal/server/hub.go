@@ -317,23 +317,23 @@ func (h *Hub) Identify(c *Client, m *Message) {
 	}
 	device, platform, osv, version := e.Takv()
 	team, role := e.Team()
-	cs := e.Callsign()
+	callsign := e.Callsign()
 	h.mu.Lock()
 	c.mu.Lock()
 	if c.Relay {
 		prev, known := c.remote[e.UID]
-		c.remote[e.UID] = cs
+		c.remote[e.UID] = callsign
 		c.mu.Unlock()
-		if !known || prev != cs || h.byUID[e.UID] != c {
-			if prev != "" && prev != cs && h.byCallsign[prev] == c {
+		if !known || prev != callsign || h.byUID[e.UID] != c {
+			if prev != "" && prev != callsign && h.byCallsign[prev] == c {
 				delete(h.byCallsign, prev)
 			}
 			if existing := h.byUID[e.UID]; existing == nil || existing.Relay {
 				h.byUID[e.UID] = c
 			}
-			if cs != "" {
-				if existing := h.byCallsign[cs]; existing == nil || existing.Relay {
-					h.byCallsign[cs] = c
+			if callsign != "" {
+				if existing := h.byCallsign[callsign]; existing == nil || existing.Relay {
+					h.byCallsign[callsign] = c
 				}
 			}
 		}
@@ -353,7 +353,7 @@ func (h *Hub) Identify(c *Client, m *Message) {
 	first := c.info.UID == ""
 	oldCS := c.info.Callsign
 	c.info.UID = e.UID
-	c.info.Callsign = cs
+	c.info.Callsign = callsign
 	c.info.Team, c.info.Role = team, role
 	if platform != "" {
 		c.info.Device, c.info.Platform, c.info.OS, c.info.Version = device, platform, osv, version
@@ -374,11 +374,11 @@ func (h *Hub) Identify(c *Client, m *Message) {
 	c.lastSA = m
 	c.mu.Unlock()
 	h.byUID[e.UID] = c
-	if oldCS != "" && oldCS != cs && h.byCallsign[oldCS] == c {
+	if oldCS != "" && oldCS != callsign && h.byCallsign[oldCS] == c {
 		delete(h.byCallsign, oldCS)
 	}
-	if cs != "" {
-		h.byCallsign[cs] = c
+	if callsign != "" {
+		h.byCallsign[callsign] = c
 	}
 	h.mu.Unlock()
 	if first && h.OnIdentify != nil {
@@ -445,7 +445,8 @@ func (h *Hub) Publish(m *Message) {
 		return
 	}
 	h.remember(m)
-	if h.srv != nil && h.srv.Config().MissionPolicy.DisableBroadcastMapItems && m.Source != nil && !m.Source.Relay && isMapItem(e) {
+	if h.srv != nil && h.srv.Config().MissionPolicy.DisableBroadcastMapItems && m.Source != nil && !m.Source.Relay &&
+		isMapItem(e) {
 		return
 	}
 	h.broadcast(m)
@@ -649,8 +650,19 @@ func (h *Hub) Prune() {
 
 func (h *Hub) View(c *Client) ClientView {
 	v := ClientView{
-		ID: c.ID, Kind: c.Kind, Name: c.Name, Remote: c.Remote, User: c.User(), Connected: c.Connected, LastSeen: c.LastSeen(),
-		Rx: c.rx.Load(), Tx: c.tx.Load(), Dropped: c.drops.Load(), Info: c.Info(), Protocol: "xml", Internal: c.Internal(),
+		ID:        c.ID,
+		Kind:      c.Kind,
+		Name:      c.Name,
+		Remote:    c.Remote,
+		User:      c.User(),
+		Connected: c.Connected,
+		LastSeen:  c.LastSeen(),
+		Rx:        c.rx.Load(),
+		Tx:        c.tx.Load(),
+		Dropped:   c.drops.Load(),
+		Info:      c.Info(),
+		Protocol:  "xml",
+		Internal:  c.Internal(),
 	}
 	if c.UseProto() {
 		v.Protocol = "protobuf"

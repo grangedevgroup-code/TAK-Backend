@@ -17,6 +17,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/quic"
 )
 
+const defaultQUICTimeoutSeconds = 30
+
 type InputConfig struct {
 	Name         string   `json:"name"`
 	Protocol     string   `json:"protocol"`
@@ -76,9 +78,13 @@ func validateInput(in InputConfig) error {
 	switch in.proto() {
 	case "tcp", "stcp", "tls", "ssl", "quic", "udp", "mcast", "multicast":
 	default:
-		return fmt.Errorf("input %s: protocol %q is not supported; use tcp, stcp, tls, quic, udp or mcast", in.Name, in.Protocol)
+		return fmt.Errorf(
+			"input %s: protocol %q is not supported; use tcp, stcp, tls, quic, udp or mcast",
+			in.Name,
+			in.Protocol,
+		)
 	}
-	if in.Port <= 0 || in.Port > 65535 {
+	if in.Port <= 0 || in.Port > maxPort {
 		return fmt.Errorf("input %s: port %d is out of range", in.Name, in.Port)
 	}
 	switch in.auth() {
@@ -139,11 +145,12 @@ func (s *Server) syncInputs() {
 		ctx, cancel := context.WithCancel(s.ctx)
 		run := &inputRun{cancel: cancel, sig: inputSig(in), stats: &inputStats{}}
 		var err error
-		for i := 0; i < 20; i++ {
-			if err = s.startInput(ctx, &in, run.stats); err == nil || !stopped || !strings.Contains(err.Error(), "in use") {
+		for i := 0; i < portRetryAttempts; i++ {
+			if err = s.startInput(ctx, &in, run.stats); err == nil || !stopped ||
+				!strings.Contains(err.Error(), "in use") {
 				break
 			}
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(portRetryPause)
 		}
 		if err != nil {
 			cancel()
@@ -178,7 +185,7 @@ func (s *Server) startInput(ctx context.Context, in *InputConfig, st *inputStats
 					if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
 						return
 					}
-					time.Sleep(50 * time.Millisecond)
+					time.Sleep(acceptRetryPause)
 					continue
 				}
 				if tlsCfg != nil {
@@ -200,7 +207,7 @@ func (s *Server) startInput(ctx context.Context, in *InputConfig, st *inputStats
 		if err != nil {
 			return portError("udp", addr, err)
 		}
-		timeout := time.Duration(firstNonZero(in.QUICTimeout, 30)) * time.Second
+		timeout := time.Duration(firstNonZero(in.QUICTimeout, defaultQUICTimeoutSeconds)) * time.Second
 		ln := quic.Listen(pc, s.streamTLSConfig(in.auth() == "x509"), timeout)
 		ln.MaxConns = s.Config().Limits.MaxClients
 		context.AfterFunc(ctx, func() { ln.Close() })
@@ -260,7 +267,7 @@ func (s *Server) startInput(ctx context.Context, in *InputConfig, st *inputStats
 		go func() {
 			defer s.wg.Done()
 			defer s.hub.Remove(c)
-			buf := make([]byte, 65536)
+			buf := make([]byte, maxUDPBytes)
 			for {
 				n, from, err := pc.ReadFrom(buf)
 				if err != nil {
@@ -325,8 +332,27 @@ func (s *Server) inputMetrics(excludeFeeds bool) []map[string]any {
 			return
 		}
 		v := counts[kind]
-		out = append(out, map[string]any{"id": name, "input": map[string]any{"name": name, "protocol": proto, "port": port, "auth": strings.ToUpper(auth), "archive": cfg.Retention.HistoryDays != 0,
-			"anongroup": cfg.AllowAnonymous, "coreVersion": 2, "filtergroup": []string{}, "builtIn": true}, "numClients": v[0], "messagesReceived": v[1], "readsReceived": v[1], "bytesRecieved": 0})
+		out = append(
+			out,
+			map[string]any{
+				"id": name,
+				"input": map[string]any{
+					"name":        name,
+					"protocol":    proto,
+					"port":        port,
+					"auth":        strings.ToUpper(auth),
+					"archive":     cfg.Retention.HistoryDays != 0,
+					"anongroup":   cfg.AllowAnonymous,
+					"coreVersion": 2,
+					"filtergroup": []string{},
+					"builtIn":     true,
+				},
+				"numClients":       v[0],
+				"messagesReceived": v[1],
+				"readsReceived":    v[1],
+				"bytesRecieved":    0,
+			},
+		)
 	}
 	anonAuth := "anonymous"
 	if !cfg.AllowAnonymous {
@@ -345,7 +371,15 @@ func (s *Server) inputMetrics(excludeFeeds bool) []map[string]any {
 		if run := s.inputRuns[in.Name]; run != nil {
 			st = run.stats
 		}
-		m := map[string]any{"id": in.Name, "input": s.inputJSON(in), "numClients": 0, "messagesReceived": 0, "readsReceived": 0, "bytesRecieved": 0, "running": st != nil}
+		m := map[string]any{
+			"id":               in.Name,
+			"input":            s.inputJSON(in),
+			"numClients":       0,
+			"messagesReceived": 0,
+			"readsReceived":    0,
+			"bytesRecieved":    0,
+			"running":          st != nil,
+		}
 		if st != nil {
 			m["numClients"], m["messagesReceived"], m["readsReceived"], m["bytesRecieved"] = st.clients.Load(), st.messages.Load(), st.reads.Load(), st.bytes.Load()
 		}
@@ -354,7 +388,17 @@ func (s *Server) inputMetrics(excludeFeeds bool) []map[string]any {
 	s.inputMu.Unlock()
 	if !excludeFeeds {
 		for _, f := range s.allDataFeeds() {
-			out = append(out, map[string]any{"id": f.UUID, "input": f, "numClients": 0, "messagesReceived": f.Messages, "readsReceived": f.Messages, "bytesRecieved": 0})
+			out = append(
+				out,
+				map[string]any{
+					"id":               f.UUID,
+					"input":            f,
+					"numClients":       0,
+					"messagesReceived": f.Messages,
+					"readsReceived":    f.Messages,
+					"bytesRecieved":    0,
+				},
+			)
 		}
 	}
 	return out
@@ -365,9 +409,22 @@ func (s *Server) inputJSON(in InputConfig) map[string]any {
 	if groups == nil {
 		groups = []string{}
 	}
-	return map[string]any{"name": in.Name, "protocol": in.proto(), "port": in.Port, "group": in.Group, "iface": in.Iface, "auth": strings.ToUpper(in.auth()),
-		"archive": !in.NoArchive, "archiveOnly": in.ArchiveOnly, "anongroup": len(groups) == 0 && in.auth() == "anonymous", "coreVersion": firstNonZero(in.CoreVersion, 2),
-		"filtergroup": groups, "area": in.Area, "enabled": !in.Disabled, "quicConnectionTimeoutSeconds": firstNonZero(in.QUICTimeout, 30)}
+	return map[string]any{
+		"name":                         in.Name,
+		"protocol":                     in.proto(),
+		"port":                         in.Port,
+		"group":                        in.Group,
+		"iface":                        in.Iface,
+		"auth":                         strings.ToUpper(in.auth()),
+		"archive":                      !in.NoArchive,
+		"archiveOnly":                  in.ArchiveOnly,
+		"anongroup":                    len(groups) == 0 && in.auth() == "anonymous",
+		"coreVersion":                  firstNonZero(in.CoreVersion, 2),
+		"filtergroup":                  groups,
+		"area":                         in.Area,
+		"enabled":                      !in.Disabled,
+		"quicConnectionTimeoutSeconds": firstNonZero(in.QUICTimeout, defaultQUICTimeoutSeconds),
+	}
 }
 
 func firstNonZero(vals ...int) int {
@@ -440,7 +497,11 @@ func (b takInputBody) apply(in *InputConfig) {
 }
 
 func (s *Server) martiInputs(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.remote.InputMetric", s.inputMetrics(boolParam(r, "excludeDataFeeds"))))
+	writeJSON(
+		w,
+		http.StatusOK,
+		s.envelope("com.bbn.marti.remote.InputMetric", s.inputMetrics(boolParam(r, "excludeDataFeeds"))),
+	)
 }
 
 func (s *Server) martiInput(w http.ResponseWriter, r *http.Request) {
@@ -558,6 +619,19 @@ func (s *Server) martiInputsConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg := s.Config()
-	writeJSON(w, http.StatusOK, map[string]any{"latestSA": cfg.Replay != "none", "archive": cfg.Retention.HistoryDays != 0, "numDbConnections": 0,
-		"numAutoDbConnections": 0, "connectionPoolAutoSize": true, "dbUsername": "", "dbPassword": "", "dbUrl": "embedded", "sslEnabled": false})
+	writeJSON(
+		w,
+		http.StatusOK,
+		map[string]any{
+			"latestSA":               cfg.Replay != "none",
+			"archive":                cfg.Retention.HistoryDays != 0,
+			"numDbConnections":       0,
+			"numAutoDbConnections":   0,
+			"connectionPoolAutoSize": true,
+			"dbUsername":             "",
+			"dbPassword":             "",
+			"dbUrl":                  "embedded",
+			"sslEnabled":             false,
+		},
+	)
 }

@@ -55,7 +55,11 @@ func pingStream(conn net.Conn) error {
 }
 
 func httpCheck(url string, tlsCfg *tls.Config, want []byte) error {
-	tr := &http.Transport{Proxy: nil, TLSClientConfig: tlsCfg, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext}
+	tr := &http.Transport{
+		Proxy:           nil,
+		TLSClientConfig: tlsCfg,
+		DialContext:     (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+	}
 	defer tr.CloseIdleConnections()
 	hc := &http.Client{Transport: tr, Timeout: 15 * time.Second}
 	resp, err := hc.Get(url)
@@ -68,7 +72,7 @@ func httpCheck(url string, tlsCfg *tls.Config, want []byte) error {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	if want != nil && !bytes.Equal(bytes.TrimSpace(body), bytes.TrimSpace(want)) {
-		return errors.New("unexpected response")
+		return fmt.Errorf("the server answered %q, expected %q", bytes.TrimSpace(body), bytes.TrimSpace(want))
 	}
 	return nil
 }
@@ -83,7 +87,10 @@ func selfTest(dir string, cfg server.Config) []checkResult {
 	if caErr == nil {
 		pool.AppendCertsFromPEM(caPEM)
 	}
-	cert, certErr := tls.LoadX509KeyPair(filepath.Join(dir, "certs", "selftest.pem"), filepath.Join(dir, "certs", "selftest.key"))
+	cert, certErr := tls.LoadX509KeyPair(
+		filepath.Join(dir, "certs", "selftest.pem"),
+		filepath.Join(dir, "certs", "selftest.key"),
+	)
 	clientTLS := func() (*tls.Config, error) {
 		if caErr != nil {
 			return nil, caErr
@@ -91,7 +98,12 @@ func selfTest(dir string, cfg server.Config) []checkResult {
 		if certErr != nil {
 			return nil, certErr
 		}
-		return &tls.Config{RootCAs: pool, ServerName: cfg.Address, Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+		return &tls.Config{
+			RootCAs:      pool,
+			ServerName:   cfg.Address,
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		}, nil
 	}
 	if cfg.Ports.TLS > 0 {
 		name := fmt.Sprintf("TAK SSL port %d", cfg.Ports.TLS)
@@ -113,7 +125,10 @@ func selfTest(dir string, cfg server.Config) []checkResult {
 		add(fmt.Sprintf("TAK TCP port %d", cfg.Ports.TCP), err)
 	}
 	if cfg.Ports.HTTP > 0 {
-		add(fmt.Sprintf("Web port %d", cfg.Ports.HTTP), httpCheck("http://"+addr(cfg.Ports.HTTP)+"/api/ca.pem", nil, caPEM))
+		add(
+			fmt.Sprintf("Web port %d", cfg.Ports.HTTP),
+			httpCheck("http://"+addr(cfg.Ports.HTTP)+"/api/ca.pem", nil, caPEM),
+		)
 	}
 	if cfg.Ports.Enroll > 0 {
 		public, err := x509.SystemCertPool()
@@ -121,7 +136,14 @@ func selfTest(dir string, cfg server.Config) []checkResult {
 			public = x509.NewCertPool()
 		}
 		public.AppendCertsFromPEM(caPEM)
-		add(fmt.Sprintf("Enrollment port %d", cfg.Ports.Enroll), httpCheck("https://"+addr(cfg.Ports.Enroll)+"/api/ca.pem", &tls.Config{RootCAs: public, ServerName: cfg.Address, MinVersion: tls.VersionTLS12}, caPEM))
+		add(
+			fmt.Sprintf("Enrollment port %d", cfg.Ports.Enroll),
+			httpCheck(
+				"https://"+addr(cfg.Ports.Enroll)+"/api/ca.pem",
+				&tls.Config{RootCAs: public, ServerName: cfg.Address, MinVersion: tls.VersionTLS12},
+				caPEM,
+			),
+		)
 	}
 	if cfg.Ports.HTTPS > 0 {
 		tc, err := clientTLS()
@@ -131,10 +153,16 @@ func selfTest(dir string, cfg server.Config) []checkResult {
 		add(fmt.Sprintf("HTTPS port %d", cfg.Ports.HTTPS), err)
 	}
 	if cfg.Ports.WebSocket > 0 {
-		add(fmt.Sprintf("WebSocket port %d", cfg.Ports.WebSocket), httpCheck("http://"+addr(cfg.Ports.WebSocket)+"/", nil, nil))
+		add(
+			fmt.Sprintf("WebSocket port %d", cfg.Ports.WebSocket),
+			httpCheck("http://"+addr(cfg.Ports.WebSocket)+"/", nil, nil),
+		)
 	}
 	if cfg.Ports.API > 0 {
-		add(fmt.Sprintf("FTS-compatible API port %d", cfg.Ports.API), httpCheck("http://"+addr(cfg.Ports.API)+"/Alive", nil, nil))
+		add(
+			fmt.Sprintf("FTS-compatible API port %d", cfg.Ports.API),
+			httpCheck("http://"+addr(cfg.Ports.API)+"/Alive", nil, nil),
+		)
 	}
 	if cfg.Federation.Enabled && cfg.Ports.Federation > 0 {
 		conn, err := net.DialTimeout("tcp", addr(cfg.Ports.Federation), 5*time.Second)

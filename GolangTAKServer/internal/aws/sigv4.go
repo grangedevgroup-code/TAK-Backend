@@ -19,7 +19,8 @@ type Credentials struct {
 }
 
 func (c Credentials) Valid() bool {
-	return c.AccessKeyID != "" && c.SecretAccessKey != "" && (c.Expires.IsZero() || time.Now().Add(time.Minute).Before(c.Expires))
+	return c.AccessKeyID != "" && c.SecretAccessKey != "" &&
+		(c.Expires.IsZero() || time.Now().Add(time.Minute).Before(c.Expires))
 }
 
 func hmacSHA256(key []byte, data string) []byte {
@@ -40,11 +41,14 @@ func SigningKey(secret, date, region, service string) []byte {
 	return hmacSHA256(k, "aws4_request")
 }
 
+// unreserved lists the characters SigV4 leaves unencoded.
+const unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
+
 func uriEncode(s string, path bool) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~' || (path && c == '/') {
+		if strings.IndexByte(unreserved, c) >= 0 || (path && c == '/') {
 			b.WriteByte(c)
 		} else {
 			b.WriteString("%" + strings.ToUpper(hex.EncodeToString([]byte{c})))
@@ -86,7 +90,12 @@ func CanonicalRequest(r *http.Request, payloadHash string, signed []string) stri
 		}
 		hdrs.WriteString(h + ":" + strings.Join(strings.Fields(v), " ") + "\n")
 	}
-	return r.Method + "\n" + path + "\n" + canonicalQuery(r.URL.Query()) + "\n" + hdrs.String() + "\n" + strings.Join(signed, ";") + "\n" + payloadHash
+	return r.Method + "\n" + path + "\n" + canonicalQuery(
+		r.URL.Query(),
+	) + "\n" + hdrs.String() + "\n" + strings.Join(
+		signed,
+		";",
+	) + "\n" + payloadHash
 }
 
 func Sign(r *http.Request, body []byte, c Credentials, region, service string, now time.Time) {
@@ -107,7 +116,15 @@ func Sign(r *http.Request, body []byte, c Credentials, region, service string, n
 	}
 	sort.Strings(signed)
 	scope := date + "/" + region + "/" + service + "/aws4_request"
-	sts := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(CanonicalRequest(r, payload, signed)))
+	sts := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex(
+		[]byte(CanonicalRequest(r, payload, signed)),
+	)
 	sig := hex.EncodeToString(hmacSHA256(SigningKey(c.SecretAccessKey, date, region, service), sts))
-	r.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+c.AccessKeyID+"/"+scope+", SignedHeaders="+strings.Join(signed, ";")+", Signature="+sig)
+	r.Header.Set(
+		"Authorization",
+		"AWS4-HMAC-SHA256 Credential="+c.AccessKeyID+"/"+scope+", SignedHeaders="+strings.Join(
+			signed,
+			";",
+		)+", Signature="+sig,
+	)
 }

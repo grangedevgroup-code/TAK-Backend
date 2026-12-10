@@ -12,6 +12,8 @@ import (
 
 const ALPN = "takstream"
 
+const maxUDPBytes = 65536
+
 type Listener struct {
 	pc        net.PacketConn
 	cfg       *tls.Config
@@ -45,7 +47,14 @@ func serverConfig(cfg *tls.Config) *tls.Config {
 }
 
 func Listen(pc net.PacketConn, cfg *tls.Config, idle time.Duration) *Listener {
-	l := &Listener{pc: pc, cfg: serverConfig(cfg), idle: idle, conns: map[string]*Conn{}, accept: make(chan *Stream, 64), done: make(chan struct{})}
+	l := &Listener{
+		pc:     pc,
+		cfg:    serverConfig(cfg),
+		idle:   idle,
+		conns:  map[string]*Conn{},
+		accept: make(chan *Stream, 64),
+		done:   make(chan struct{}),
+	}
 	go l.readLoop()
 	return l
 }
@@ -77,19 +86,19 @@ func longIDs(b []byte) (version uint32, dcid, scid []byte, ok bool) {
 	}
 	version = binary.BigEndian.Uint32(b[1:5])
 	dl := int(b[5])
-	if dl > 20 || len(b) < 7+dl {
+	if dl > maxCIDLen || len(b) < 7+dl {
 		return 0, nil, nil, false
 	}
 	dcid = b[6 : 6+dl]
 	sl := int(b[6+dl])
-	if sl > 20 || len(b) < 7+dl+sl {
+	if sl > maxCIDLen || len(b) < 7+dl+sl {
 		return 0, nil, nil, false
 	}
 	return version, dcid, b[7+dl : 7+dl+sl], true
 }
 
 func (l *Listener) readLoop() {
-	buf := make([]byte, 65536)
+	buf := make([]byte, maxUDPBytes)
 	for {
 		n, addr, err := l.pc.ReadFrom(buf)
 		if err != nil {
@@ -255,7 +264,7 @@ func Dial(ctx context.Context, addr string, cfg *tls.Config, idle time.Duration)
 		return nil, err
 	}
 	go func() {
-		buf := make([]byte, 65536)
+		buf := make([]byte, maxUDPBytes)
 		for {
 			n, from, err := pc.ReadFrom(buf)
 			if err != nil {

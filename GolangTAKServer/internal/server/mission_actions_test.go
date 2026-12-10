@@ -83,7 +83,9 @@ func TestMissionCopySendTokenLayersKeywords(t *testing.T) {
 	if err := json.Unmarshal([]byte(b), &layers); err != nil {
 		t.Fatal(err)
 	}
-	if len(layers.Data) != 2 || layers.Data[0].UID != "L2" || layers.Data[0].Name != "Phase Two" || layers.Data[1].UID != "L1" || len(layers.Data[1].Children) != 1 {
+	if len(layers.Data) != 2 || layers.Data[0].UID != "L2" || layers.Data[0].Name != "Phase Two" ||
+		layers.Data[1].UID != "L1" ||
+		len(layers.Data[1].Children) != 1 {
 		t.Fatalf("layers %s", b)
 	}
 	do("DELETE", base+"/layers?creatorUid=ANDROID-own&uid=L1", "")
@@ -108,13 +110,15 @@ func TestMissionCopySendTokenLayersKeywords(t *testing.T) {
 	}
 
 	st, b = do("PUT", base+"/copy?creatorUid=ANDROID-own&copyName=ops2-copy&password=secret1", "")
-	if st != 200 || !strings.Contains(b, "ops2-copy") || !strings.Contains(b, hash) || !strings.Contains(b, "ops2-marker") {
+	if st != 200 || !strings.Contains(b, "ops2-copy") || !strings.Contains(b, hash) ||
+		!strings.Contains(b, "ops2-marker") {
 		t.Fatalf("copy: %d %s", st, b)
 	}
 	if st, b := do("PUT", base+"/copy?creatorUid=ANDROID-own&copyName=ops2-copy&password=secret1", ""); st != 409 {
 		t.Fatalf("copy over existing: %d %s", st, b)
 	}
-	if st, b := do("GET", plainURL(s, "/Marti/api/missions/ops2-copy/cot"), ""); st != 200 || !strings.Contains(b, "ops2-marker") {
+	if st, b := do("GET", plainURL(s, "/Marti/api/missions/ops2-copy/cot"), ""); st != 200 ||
+		!strings.Contains(b, "ops2-marker") {
 		t.Fatalf("copied cot: %d %s", st, b)
 	}
 
@@ -123,10 +127,15 @@ func TestMissionCopySendTokenLayersKeywords(t *testing.T) {
 	}
 	e := friend.expect(func(e *cot.Event) bool { return e.Type == "b-f-t-r" }, "mission package offer")
 	fs := e.D("fileshare")
-	if fs == nil || fs.Attr("filename") != "ops2.zip" || !strings.Contains(fs.Attr("senderUrl"), "/Marti/sync/content?hash=") {
+	if fs == nil || fs.Attr("filename") != "ops2.zip" ||
+		!strings.Contains(fs.Attr("senderUrl"), "/Marti/sync/content?hash=") {
 		t.Fatalf("fileshare %v", fs)
 	}
-	owner.expectNone(func(e *cot.Event) bool { return e.Type == "b-f-t-r" }, "package for someone else", 500*time.Millisecond)
+	owner.expectNone(
+		func(e *cot.Event) bool { return e.Type == "b-f-t-r" },
+		"package for someone else",
+		500*time.Millisecond,
+	)
 	st, _ = doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/sync/content?hash="+fs.Attr("sha256")), nil, nil)
 	if st != 200 {
 		t.Fatalf("download sent package: %d", st)

@@ -20,7 +20,13 @@ import (
 func TestLetsEncryptCertificateUse(t *testing.T) {
 	s := newTestServer(t, nil)
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "tak.example.org"}, DNSNames: []string{"tak.example.org"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(60 * 24 * time.Hour)}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(7),
+		Subject:      pkix.Name{CommonName: "tak.example.org"},
+		DNSNames:     []string{"tak.example.org"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(60 * 24 * time.Hour),
+	}
 	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
 	certFile, keyFile, _ := s.acmePaths()
 	os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
@@ -30,7 +36,12 @@ func TestLetsEncryptCertificateUse(t *testing.T) {
 
 	addr := "127.0.0.1:" + strconv.Itoa(s.Config().Ports.Enroll)
 	peer := func(name string) *x509.Certificate {
-		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, &tls.Config{ServerName: name, InsecureSkipVerify: true})
+		conn, err := tls.DialWithDialer(
+			&net.Dialer{Timeout: 5 * time.Second},
+			"tcp",
+			addr,
+			&tls.Config{ServerName: name, InsecureSkipVerify: true},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}

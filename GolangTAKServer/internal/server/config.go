@@ -260,17 +260,17 @@ func DefaultConfig() Config {
 	return Config{
 		Name: DefaultName,
 		Ports: Ports{
-			TCP:          8087,
-			TCPAlt:       8088,
-			TLS:          8089,
-			UDP:          8087,
-			HTTP:         8080,
-			HTTPS:        8443,
-			Enroll:       8446,
-			WebSocket:    8090,
+			TCP:          defaultTCPPort,
+			TCPAlt:       defaultTCPAltPort,
+			TLS:          defaultTLSPort,
+			UDP:          defaultTCPPort,
+			HTTP:         defaultHTTPPort,
+			HTTPS:        defaultHTTPSPort,
+			Enroll:       defaultEnrollPort,
+			WebSocket:    defaultWebSocketPort,
 			Federation:   0,
 			FederationV2: 0,
-			API:          19023,
+			API:          defaultAPIPort,
 		},
 		AllowAnonymous: true,
 		AnonymousGroup: "__ANON__",
@@ -280,14 +280,14 @@ func DefaultConfig() Config {
 		Mesh: MeshConfig{
 			Enabled: true,
 			Send:    false,
-			Groups:  []string{"239.2.3.1:6969", "224.10.10.1:17012"},
+			Groups:  []string{defaultSAMulticastGroup, defaultChatMulticastGroup},
 			TTL:     1,
 		},
 		Certificates: CertConfig{
 			Organization: "TAK",
 			Unit:         "TAK",
 			Password:     "atakatak",
-			KeyBits:      2048,
+			KeyBits:      minRSAKeyBits,
 			ClientDays:   730,
 			ServerDays:   825,
 		},
@@ -310,8 +310,17 @@ func DefaultConfig() Config {
 			CacheLimit:      50000,
 		},
 		Repeater: RepeaterConfig{Enabled: true, IntervalSec: 5},
-		Video:    VideoServerConfig{Enabled: true, RTSPPort: 8554, RTMPPort: 1935, RTPPort: 8000, AnonymousRead: true, MaxStreams: 100, RecordMinutes: 30, RecordDays: 7},
-		Voice:    VoiceConfig{Enabled: true, Port: 64738, MaxUsers: 200},
+		Video: VideoServerConfig{
+			Enabled:       true,
+			RTSPPort:      8554,
+			RTMPPort:      1935,
+			RTPPort:       8000,
+			AnonymousRead: true,
+			MaxStreams:    100,
+			RecordMinutes: 30,
+			RecordDays:    7,
+		},
+		Voice: VoiceConfig{Enabled: true, Port: 64738, MaxUsers: 200},
 		Federation: FederationConfig{
 			Groups:  []string{"__ANON__"},
 			MaxHops: 4,
@@ -334,69 +343,69 @@ func DefaultConfig() Config {
 }
 
 func (c *Config) fill() {
-	d := DefaultConfig()
+	defaults := DefaultConfig()
 	if c.RateLimits == (RateLimitConfig{}) {
-		c.RateLimits = d.RateLimits
+		c.RateLimits = defaults.RateLimits
 	}
 	if c.Name == "" {
-		c.Name = d.Name
+		c.Name = defaults.Name
 	}
 	if c.AnonymousGroup == "" {
-		c.AnonymousGroup = d.AnonymousGroup
+		c.AnonymousGroup = defaults.AnonymousGroup
 	}
 	if c.Replay == "" {
-		c.Replay = d.Replay
+		c.Replay = defaults.Replay
 	}
 	if c.Certificates.Organization == "" {
-		c.Certificates.Organization = d.Certificates.Organization
+		c.Certificates.Organization = defaults.Certificates.Organization
 	}
 	if c.Certificates.Unit == "" {
-		c.Certificates.Unit = d.Certificates.Unit
+		c.Certificates.Unit = defaults.Certificates.Unit
 	}
 	if c.Certificates.Password == "" {
-		c.Certificates.Password = d.Certificates.Password
+		c.Certificates.Password = defaults.Certificates.Password
 	}
-	if c.Certificates.KeyBits < 2048 {
-		c.Certificates.KeyBits = d.Certificates.KeyBits
+	if c.Certificates.KeyBits < minRSAKeyBits {
+		c.Certificates.KeyBits = defaults.Certificates.KeyBits
 	}
 	if c.Certificates.ClientDays <= 0 {
-		c.Certificates.ClientDays = d.Certificates.ClientDays
+		c.Certificates.ClientDays = defaults.Certificates.ClientDays
 	}
 	if c.Certificates.ServerDays <= 0 {
-		c.Certificates.ServerDays = d.Certificates.ServerDays
+		c.Certificates.ServerDays = defaults.Certificates.ServerDays
 	}
 	if c.Limits.MaxClients <= 0 {
-		c.Limits.MaxClients = d.Limits.MaxClients
+		c.Limits.MaxClients = defaults.Limits.MaxClients
 	}
 	if c.Limits.MaxPerIP <= 0 {
-		c.Limits.MaxPerIP = d.Limits.MaxPerIP
+		c.Limits.MaxPerIP = defaults.Limits.MaxPerIP
 	}
 	if c.Limits.MaxMessageBytes < 64<<10 {
-		c.Limits.MaxMessageBytes = d.Limits.MaxMessageBytes
+		c.Limits.MaxMessageBytes = defaults.Limits.MaxMessageBytes
 	}
 	if c.Limits.MaxUploadMB <= 0 {
-		c.Limits.MaxUploadMB = d.Limits.MaxUploadMB
+		c.Limits.MaxUploadMB = defaults.Limits.MaxUploadMB
 	}
 	if c.Limits.QueueLength < 64 {
-		c.Limits.QueueLength = d.Limits.QueueLength
+		c.Limits.QueueLength = defaults.Limits.QueueLength
 	}
 	if c.Limits.IdleTimeoutSec <= 0 {
-		c.Limits.IdleTimeoutSec = d.Limits.IdleTimeoutSec
+		c.Limits.IdleTimeoutSec = defaults.Limits.IdleTimeoutSec
 	}
 	if c.Limits.ReplayLimit < 0 {
 		c.Limits.ReplayLimit = 0
 	}
 	if c.Limits.CacheLimit <= 0 {
-		c.Limits.CacheLimit = d.Limits.CacheLimit
+		c.Limits.CacheLimit = defaults.Limits.CacheLimit
 	}
 	if c.Repeater.IntervalSec <= 0 {
-		c.Repeater.IntervalSec = d.Repeater.IntervalSec
+		c.Repeater.IntervalSec = defaults.Repeater.IntervalSec
 	}
 	if c.Mesh.TTL <= 0 {
 		c.Mesh.TTL = 1
 	}
 	if c.Federation.MaxHops <= 0 {
-		c.Federation.MaxHops = d.Federation.MaxHops
+		c.Federation.MaxHops = defaults.Federation.MaxHops
 	}
 	for i := range c.DataFeeds {
 		f := &c.DataFeeds[i]
@@ -415,13 +424,13 @@ func (c *Config) fill() {
 		c.LogLevel = "info"
 	}
 	if c.Meshtastic.Root == "" {
-		c.Meshtastic.Root = d.Meshtastic.Root
+		c.Meshtastic.Root = defaults.Meshtastic.Root
 	}
 	if len(c.Meshtastic.Channels) == 0 {
-		c.Meshtastic.Channels = d.Meshtastic.Channels
+		c.Meshtastic.Channels = defaults.Meshtastic.Channels
 	}
 	if c.Meshtastic.IntervalSec < 10 {
-		c.Meshtastic.IntervalSec = d.Meshtastic.IntervalSec
+		c.Meshtastic.IntervalSec = defaults.Meshtastic.IntervalSec
 	}
 	if c.Meshtastic.NodeNum == 0 {
 		var b [4]byte
@@ -429,19 +438,20 @@ func (c *Config) fill() {
 		c.Meshtastic.NodeNum = (uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])) | 0x10000000
 	}
 	if c.Feeds.ADSB.URL == "" || strings.TrimRight(c.Feeds.ADSB.URL, "/") == "https://api.airplanes.live/v2/point" {
-		c.Feeds.ADSB.URL = d.Feeds.ADSB.URL
+		c.Feeds.ADSB.URL = defaults.Feeds.ADSB.URL
 	}
 	if c.Feeds.ADSB.RadiusNM <= 0 {
-		c.Feeds.ADSB.RadiusNM = d.Feeds.ADSB.RadiusNM
+		c.Feeds.ADSB.RadiusNM = defaults.Feeds.ADSB.RadiusNM
 	}
 	if c.Feeds.ADSB.IntervalSec < 5 {
-		c.Feeds.ADSB.IntervalSec = d.Feeds.ADSB.IntervalSec
+		c.Feeds.ADSB.IntervalSec = defaults.Feeds.ADSB.IntervalSec
 	}
 	if c.Feeds.AIS.IntervalSec < 60 {
-		c.Feeds.AIS.IntervalSec = d.Feeds.AIS.IntervalSec
+		c.Feeds.AIS.IntervalSec = defaults.Feeds.AIS.IntervalSec
 	}
 	if c.Feeds.AIS.South == 0 && c.Feeds.AIS.North == 0 && c.Feeds.AIS.West == 0 && c.Feeds.AIS.East == 0 {
-		c.Feeds.AIS.South, c.Feeds.AIS.West, c.Feeds.AIS.North, c.Feeds.AIS.East = d.Feeds.AIS.South, d.Feeds.AIS.West, d.Feeds.AIS.North, d.Feeds.AIS.East
+		c.Feeds.AIS.South, c.Feeds.AIS.West = defaults.Feeds.AIS.South, defaults.Feeds.AIS.West
+		c.Feeds.AIS.North, c.Feeds.AIS.East = defaults.Feeds.AIS.North, defaults.Feeds.AIS.East
 	}
 	if c.NodeID == "" {
 		b := make([]byte, 8)

@@ -19,6 +19,21 @@ import (
 
 const p12Iterations = 2048
 
+// What the PKCS #12 key derivation produces, chosen by its id byte.
+const (
+	kdfEncryptionKey = 1
+	kdfIV            = 2
+	kdfMACKey        = 3
+)
+
+// Key sizes of triple DES and of the AES variants a PKCS #12 file may use.
+const (
+	tripleDESKeyBytes = 24
+	aes128KeyBytes    = 16
+	aes192KeyBytes    = 24
+	aes256KeyBytes    = 32
+)
+
 var (
 	oidData              = oid(1, 2, 840, 113549, 1, 7, 1)
 	oidEncryptedData     = oid(1, 2, 840, 113549, 1, 7, 6)
@@ -131,8 +146,8 @@ func pbeAlgorithm(salt []byte, iterations int) []byte {
 
 func pbeEncrypt(plain []byte, password string, salt []byte, iterations int) []byte {
 	pw := bmpPassword(password)
-	key := sha1KDF(pw, salt, 1, iterations, 24)
-	iv := sha1KDF(pw, salt, 2, iterations, 8)
+	key := sha1KDF(pw, salt, kdfEncryptionKey, iterations, tripleDESKeyBytes)
+	iv := sha1KDF(pw, salt, kdfIV, iterations, des.BlockSize)
 	block, _ := des.NewTripleDESCipher(key)
 	data := pad(plain, 8)
 	cipher.NewCBCEncrypter(block, iv).CryptBlocks(data, data)
@@ -163,14 +178,19 @@ func encryptedContentInfo(content []byte, password string) []byte {
 
 func pfx(authSafe []byte, password string) []byte {
 	salt := randomBytes(8)
-	key := sha1KDF(bmpPassword(password), salt, 3, p12Iterations, 20)
+	key := sha1KDF(bmpPassword(password), salt, kdfMACKey, p12Iterations, sha1.Size)
 	mac := hmac.New(sha1.New, key)
 	mac.Write(authSafe)
 	macData := seq(seq(seq(oidSHA1, null()), octet(mac.Sum(nil))), octet(salt), integer(p12Iterations))
 	return seq(integer(3), seq(oidData, explicit(0, octet(authSafe))), macData)
 }
 
-func EncodePKCS12(key crypto.PrivateKey, cert *x509.Certificate, chain []*x509.Certificate, password, alias string) ([]byte, error) {
+func EncodePKCS12(
+	key crypto.PrivateKey,
+	cert *x509.Certificate,
+	chain []*x509.Certificate,
+	password, alias string,
+) ([]byte, error) {
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return nil, err
@@ -373,7 +393,8 @@ func DecodePKCS12(data []byte, password string) (*PKCS12, error) {
 		if out.Cert == nil {
 			if pub, ok := out.Key.(interface{ Public() crypto.PublicKey }); ok {
 				for _, c := range out.Certs {
-					if eq, ok := c.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); ok && eq.Equal(pub.Public()) {
+					if eq, ok := c.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); ok &&
+						eq.Equal(pub.Public()) {
 						out.Cert = c
 						break
 					}
@@ -466,8 +487,8 @@ func decrypt(algID elem, enc []byte, password string) ([]byte, error) {
 			return nil, err
 		}
 		pw := bmpPassword(password)
-		key := sha1KDF(pw, params[0].content, 1, iter, 24)
-		iv := sha1KDF(pw, params[0].content, 2, iter, 8)
+		key := sha1KDF(pw, params[0].content, kdfEncryptionKey, iter, tripleDESKeyBytes)
+		iv := sha1KDF(pw, params[0].content, kdfIV, iter, des.BlockSize)
 		block, _ := des.NewTripleDESCipher(key)
 		if len(enc)%8 != 0 || len(enc) == 0 {
 			return nil, ErrWrongPassword
@@ -519,13 +540,13 @@ func decrypt(algID elem, enc []byte, password string) ([]byte, error) {
 		var newBlock func([]byte) (cipher.Block, error)
 		switch {
 		case sameOID(es[0], oidAES128CBC):
-			keyLen, newBlock = 16, aes.NewCipher
+			keyLen, newBlock = aes128KeyBytes, aes.NewCipher
 		case sameOID(es[0], oidAES192CBC):
-			keyLen, newBlock = 24, aes.NewCipher
+			keyLen, newBlock = aes192KeyBytes, aes.NewCipher
 		case sameOID(es[0], oidAES256CBC):
-			keyLen, newBlock = 32, aes.NewCipher
+			keyLen, newBlock = aes256KeyBytes, aes.NewCipher
 		case sameOID(es[0], oidDESEDE3CBC):
-			keyLen, newBlock = 24, des.NewTripleDESCipher
+			keyLen, newBlock = tripleDESKeyBytes, des.NewTripleDESCipher
 		default:
 			return nil, ErrUnsupportedPKCS12
 		}

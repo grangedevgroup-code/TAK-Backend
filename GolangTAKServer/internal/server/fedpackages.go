@@ -24,6 +24,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
+const maxErrorBodyBytes = 4096
+
 func (s *Server) fedHTTPSPort() int {
 	return s.Config().FederationHTTPSPort()
 }
@@ -36,7 +38,7 @@ func (c Config) FederationHTTPSPort() int {
 		return 0
 	}
 	if c.Federation.Enabled && c.Ports.Federation > 0 {
-		return 8444
+		return defaultFedPackagesPort
 	}
 	return 0
 }
@@ -48,7 +50,7 @@ func (c Config) FederationTokenPort() int {
 	if c.Federation.Token.Port > 0 {
 		return c.Federation.Token.Port
 	}
-	return 9002
+	return defaultFedTokenPort
 }
 
 func (s *Server) clientContentURL(hash string) string {
@@ -57,7 +59,12 @@ func (s *Server) clientContentURL(hash string) string {
 	if port <= 0 {
 		scheme, port = "http", cfg.Ports.HTTP
 	}
-	return scheme + "://" + net.JoinHostPort(HostForURL(cfg.Address), strconv.Itoa(port)) + "/Marti/sync/content?hash=" + url.QueryEscape(hash)
+	return scheme + "://" + net.JoinHostPort(
+		HostForURL(cfg.Address),
+		strconv.Itoa(port),
+	) + "/Marti/sync/content?hash=" + url.QueryEscape(
+		hash,
+	)
 }
 
 func isFileShare(e *cot.Event) bool {
@@ -84,7 +91,13 @@ func (s *Server) startFederationHTTPS() error {
 	ln, err := s.listenTCP(port)
 	if err != nil {
 		if s.Config().Federation.HTTPSPort == 0 {
-			s.log.Warn("federation file transfer port unavailable; federated data packages over version 1 need it", "port", port, "err", err)
+			s.log.Warn(
+				"federation file transfer port unavailable; federated data packages over version 1 need it",
+				"port",
+				port,
+				"err",
+				err,
+			)
 			return nil
 		}
 		return err
@@ -109,8 +122,14 @@ func (s *Server) startFederationHTTPS() error {
 	mux.HandleFunc("POST /Marti/sync/missionupload", s.fedMissionUpload)
 	mux.HandleFunc("PUT /Marti/sync/missionupload", s.fedMissionUpload)
 	mux.HandleFunc("GET /Marti/sync/content", s.fedContent)
-	hs := &http.Server{Handler: s.recoverer(mux), ReadHeaderTimeout: 20 * time.Second, MaxHeaderBytes: 1 << 20, ErrorLog: log.New(io.Discard, "", 0),
-		BaseContext: func(net.Listener) context.Context { return s.ctx }, TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){}}
+	hs := &http.Server{
+		Handler:           s.recoverer(mux),
+		ReadHeaderTimeout: 20 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+		ErrorLog:          log.New(io.Discard, "", 0),
+		BaseContext:       func(net.Listener) context.Context { return s.ctx },
+		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
+	}
 	s.lmu.Lock()
 	s.https = append(s.https, hs)
 	s.lmu.Unlock()
@@ -153,20 +172,34 @@ func (s *Server) fedMissionUpload(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusForbidden, "file type blocked by the federation file filter")
 		return
 	}
-	def := Resource{Name: name, MIMEType: "application/x-zip-compressed", Keywords: []string{"missionpackage"}, Tool: "public",
-		Submitter: "federate:" + pol.name, Groups: pol.in, Package: true, UID: hash}
+	def := Resource{
+		Name:      name,
+		MIMEType:  "application/x-zip-compressed",
+		Keywords:  []string{"missionpackage"},
+		Tool:      "public",
+		Submitter: "federate:" + pol.name,
+		Groups:    pol.in,
+		Package:   true,
+		UID:       hash,
+	}
 	res, code, err := s.storeUpload(w, r, def)
 	if err != nil {
 		writeText(w, code, "upload failed: "+err.Error())
 		return
 	}
 	if hash != "" && res.Hash != hash {
-		s.res.Delete(res.UID)
+		err := s.res.Delete(res.UID)
+		if s.saveFailed(w, "mission package", err) {
+			return
+		}
 		writeText(w, http.StatusBadRequest, "the uploaded file does not match its hash")
 		return
 	}
 	if data, err := s.res.blobs.Read(res.Hash); err == nil && s.fileBlocked(name, data) {
-		s.res.Delete(res.UID)
+		err := s.res.Delete(res.UID)
+		if s.saveFailed(w, "mission package", err) {
+			return
+		}
 		writeText(w, http.StatusForbidden, "file type blocked by the federation file filter")
 		return
 	}
@@ -200,7 +233,7 @@ func (s *Server) fedHTTPClient() *http.Client {
 	trust := s.federationTrust()
 	tcfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true, // #nosec G402 -- the chain is verified against the federation trust store in VerifyConnection; federates are addressed by IP
+		InsecureSkipVerify: true, // #nosec G402 -- VerifyConnection checks the chain against the federation trust store
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			return s.pki.ServerCert(), nil
 		},
@@ -212,14 +245,23 @@ func (s *Server) fedHTTPClient() *http.Client {
 			for _, c := range cs.PeerCertificates[1:] {
 				inter.AddCert(c)
 			}
-			chains, err := cs.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: trust, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+			chains, err := cs.PeerCertificates[0].Verify(
+				x509.VerifyOptions{
+					Roots:         trust,
+					Intermediates: inter,
+					KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+				},
+			)
 			if err != nil {
 				return err
 			}
 			return s.revocationErr(chains)
 		},
 	}
-	return &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{TLSClientConfig: tcfg, ForceAttemptHTTP2: false}}
+	return &http.Client{
+		Timeout:   5 * time.Minute,
+		Transport: &http.Transport{TLSClientConfig: tcfg, ForceAttemptHTTP2: false},
+	}
 }
 
 func (s *Server) pushV1Package(c *Client, host string, m *Message) {
@@ -232,7 +274,7 @@ func (s *Server) pushV1Package(c *Client, host string, m *Message) {
 	res, ok := s.res.Get(hash)
 	port := s.fedHTTPSPort()
 	if port <= 0 {
-		port = 8444
+		port = defaultFedPackagesPort
 	}
 	if !ok || hash == "" || host == "" {
 		out(m)
@@ -251,7 +293,7 @@ func (s *Server) pushV1Package(c *Client, host string, m *Message) {
 	base := "https://" + net.JoinHostPort(host, strconv.Itoa(port))
 	target := ""
 	if resp, err := hc.Get(base + "/Marti/sync/missionquery?hash=" + url.QueryEscape(hash)); err == nil {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
 			target = strings.TrimSpace(string(body))
@@ -270,7 +312,7 @@ func (s *Server) pushV1Package(c *Client, host string, m *Message) {
 			out(m)
 			return
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			s.log.Warn("the federate refused the data package", "federate", c.Name, "status", resp.Status)
@@ -319,8 +361,17 @@ func (s *Server) packageAnnounceROL(c *Client, m *Message) (takproto.ROL, bool, 
 	if size == 0 {
 		size = len(data)
 	}
-	rd := map[string]any{"sha256": res.Hash, "senderUid": string(dj), "name": firstNonEmpty(fs.Attr("name"), res.Name), "filename": firstNonEmpty(fs.Attr("filename"), res.Name),
-		"senderUrl": "", "tsStored": time.Now().UnixMilli(), "size": size, "senderCallsign": fs.Attr("senderCallsign"), "localPath": ""}
+	rd := map[string]any{
+		"sha256":         res.Hash,
+		"senderUid":      string(dj),
+		"name":           firstNonEmpty(fs.Attr("name"), res.Name),
+		"filename":       firstNonEmpty(fs.Attr("filename"), res.Name),
+		"senderUrl":      "",
+		"tsStored":       time.Now().UnixMilli(),
+		"size":           size,
+		"senderCallsign": fs.Attr("senderCallsign"),
+		"localPath":      "",
+	}
 	groups, ok := s.outboundGroups(c, m, 1)
 	if !ok {
 		return takproto.ROL{}, false, false
@@ -330,8 +381,16 @@ func (s *Server) packageAnnounceROL(c *Client, m *Message) (takproto.ROL, bool, 
 	if p := c.fedPol(); p != nil {
 		maxHops = int64(p.maxHops)
 	}
-	rol := takproto.ROL{Program: "announce package\n" + rolJSON(rd) + ";", Payload: []takproto.Blob{{Data: data, Filename: res.Name}}, Groups: groups,
-		Provenance: []takproto.Provenance{{ServerID: cfg.NodeID, ServerName: cfg.Name}}, MaxHops: maxHops, CurrentHops: 1}
+	rol := takproto.ROL{
+		Program: "announce package\n" + rolJSON(rd) + ";",
+		Payload: []takproto.Blob{{Data: data, Filename: res.Name}},
+		Groups:  groups,
+		Provenance: []takproto.Provenance{
+			{ServerID: cfg.NodeID, ServerName: cfg.Name},
+		},
+		MaxHops:     maxHops,
+		CurrentHops: 1,
+	}
 	return rol, true, false
 }
 
@@ -371,8 +430,20 @@ func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, paylo
 		if err != nil {
 			return
 		}
-		res := Resource{UID: got, Hash: got, Name: name, MIMEType: "application/x-zip-compressed", Size: int64(len(data)), Keywords: []string{"missionpackage"},
-			Tool: "public", Submitter: "federate:" + src.Name, Submitted: time.Now().UTC(), Groups: groups, Expiration: -1, Package: true}
+		res := Resource{
+			UID:        got,
+			Hash:       got,
+			Name:       name,
+			MIMEType:   "application/x-zip-compressed",
+			Size:       int64(len(data)),
+			Keywords:   []string{"missionpackage"},
+			Tool:       "public",
+			Submitter:  "federate:" + src.Name,
+			Submitted:  time.Now().UTC(),
+			Groups:     groups,
+			Expiration: -1,
+			Package:    true,
+		}
 		if err := s.res.Put(res); err != nil {
 			return
 		}
@@ -380,9 +451,24 @@ func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, paylo
 	var d packageDests
 	json.Unmarshal([]byte(rd.SenderUID), &d)
 	e := cot.New(cot.NewUID(), "b-f-t-r", "h-e", 100*time.Second)
-	e.Point.Hae, e.Point.Ce, e.Point.Le = 9999999, 9999999, 9999999
-	e.Detail.AddNew("fileshare", "sha256", hash, "senderUid", "", "name", firstNonEmpty(rd.Name, name), "filename", name,
-		"senderUrl", s.clientContentURL(hash), "sizeInBytes", strconv.Itoa(max(rd.Size, 0)), "senderCallsign", rd.SenderCallsign)
+	e.Point.Hae, e.Point.Ce, e.Point.Le = cot.Unknown, cot.Unknown, cot.Unknown
+	e.Detail.AddNew(
+		"fileshare",
+		"sha256",
+		hash,
+		"senderUid",
+		"",
+		"name",
+		firstNonEmpty(rd.Name, name),
+		"filename",
+		name,
+		"senderUrl",
+		s.clientContentURL(hash),
+		"sizeInBytes",
+		strconv.Itoa(max(rd.Size, 0)),
+		"senderCallsign",
+		rd.SenderCallsign,
+	)
 	var dests []cot.Dest
 	for _, u := range d.UIDs {
 		dests = append(dests, cot.Dest{UID: u})

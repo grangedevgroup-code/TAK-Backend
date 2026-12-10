@@ -2,8 +2,8 @@ package cot
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -15,6 +15,12 @@ import (
 const TimeLayout = "2006-01-02T15:04:05.000Z"
 
 const Unknown = 9999999.0
+
+// How long ping, pong and delete messages stay valid.
+const ControlStale = 20 * time.Second
+
+// Starting buffer size for one event written as XML.
+const xmlBufferBytes = 512
 
 var (
 	ErrNotEvent = errors.New("cot: root element is not <event>")
@@ -99,8 +105,7 @@ func NewUID() string {
 	rand.Read(b)
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
-	h := hex.EncodeToString(b)
-	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 func New(uid, typ, how string, stale time.Duration) *Event {
@@ -303,7 +308,7 @@ func (e *Event) AppendXML(dst []byte) []byte {
 }
 
 func (e *Event) XML() []byte {
-	return e.AppendXML(make([]byte, 0, 512))
+	return e.AppendXML(make([]byte, 0, xmlBufferBytes))
 }
 
 func (e *Event) String() string { return string(e.XML()) }
@@ -369,7 +374,12 @@ func (e *Event) Dests() []Dest {
 	}
 	for _, m := range e.Detail.All("marti") {
 		for _, d := range m.All("dest") {
-			x := Dest{UID: d.Attr("uid"), Callsign: d.Attr("callsign"), Mission: d.Attr("mission"), Group: d.Attr("group")}
+			x := Dest{
+				UID:      d.Attr("uid"),
+				Callsign: d.Attr("callsign"),
+				Mission:  d.Attr("mission"),
+				Group:    d.Attr("group"),
+			}
 			if x.UID != "" || x.Callsign != "" || x.Mission != "" || x.Group != "" {
 				out = append(out, x)
 			}
@@ -384,7 +394,15 @@ func (e *Event) Links() []Link {
 	}
 	var out []Link
 	for _, l := range e.Detail.All("link") {
-		out = append(out, Link{UID: l.Attr("uid"), Type: l.Attr("type"), Relation: l.Attr("relation"), Callsign: l.Attr("parent_callsign")})
+		out = append(
+			out,
+			Link{
+				UID:      l.Attr("uid"),
+				Type:     l.Attr("type"),
+				Relation: l.Attr("relation"),
+				Callsign: l.Attr("parent_callsign"),
+			},
+		)
 	}
 	return out
 }
@@ -462,16 +480,16 @@ func (e *Event) AddFlowTag(key string, t time.Time) {
 }
 
 func Ping(uid string) *Event {
-	e := New(uid, "t-x-c-t", "h-g-i-g-o", 20*time.Second)
+	e := New(uid, "t-x-c-t", "h-g-i-g-o", ControlStale)
 	return e
 }
 
 func Pong() *Event {
-	return New("takPong", "t-x-c-t-r", "h-g-i-g-o", 20*time.Second)
+	return New("takPong", "t-x-c-t-r", "h-g-i-g-o", ControlStale)
 }
 
 func DeleteFor(uid, typ string) *Event {
-	e := New(NewUID(), "t-x-d-d", "h-g-i-g-o", 20*time.Second)
+	e := New(NewUID(), "t-x-d-d", "h-g-i-g-o", ControlStale)
 	l := e.Detail.AddNew("link", "uid", uid, "relation", "p-p")
 	if typ != "" {
 		l.SetAttr("type", typ)

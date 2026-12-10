@@ -13,6 +13,11 @@ import (
 	"time"
 )
 
+const (
+	maxCertValidityDays  = 3650
+	maxSettingsBodyBytes = 4096
+)
+
 func (s *Server) martiSecurityConfigPut(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		X509AddAnonymous *bool   `json:"x509addAnonymous"`
@@ -37,7 +42,7 @@ func (s *Server) martiSecurityConfigPut(w http.ResponseWriter, r *http.Request) 
 			c.AllowAnonymous = *v
 		}
 		if b.ValidityDays != nil {
-			if *b.ValidityDays < 1 || *b.ValidityDays > 3650 {
+			if *b.ValidityDays < 1 || *b.ValidityDays > maxCertValidityDays {
 				return errors.New("validityDays must be between 1 and 3650")
 			}
 			c.Certificates.ClientDays = *b.ValidityDays
@@ -74,16 +79,41 @@ func (s *Server) martiSecurityConfigPut(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.remote.SecurityConfigInfo", map[string]any{"restartRequired": restart}))
+	writeJSON(
+		w,
+		http.StatusOK,
+		s.envelope("com.bbn.marti.remote.SecurityConfigInfo", map[string]any{"restartRequired": restart}),
+	)
 }
 
 func (s *Server) ldapConfigJSON(ld LDAPConfig) map[string]any {
-	return map[string]any{"url": ld.URL, "userstring": ld.UserDN, "updateinterval": 60, "style": firstNonEmpty(ld.Style, "DS"), "ldapSecurityType": "simple",
-		"serviceAccountDN": ld.BindDN, "serviceAccountCredential": map[bool]string{true: "********", false: ""}[ld.BindPassword != ""], "groupBaseRDN": ld.GroupBaseDN,
-		"groupprefix": ld.GroupPrefix, "groupNameExtractorRegex": ld.GroupNameRegex, "callsignAttribute": ld.CallsignAttribute, "colorAttribute": ld.ColorAttribute,
-		"roleAttribute": ld.RoleAttribute, "adminGroup": ld.AdminGroup, "readOnlyGroup": ld.ReadOnlyGroup, "readGroupSuffix": ld.ReadGroupSuffix,
-		"writeGroupSuffix": ld.WriteGroupSuffix, "ldapsTruststoreFile": ld.TrustFile, "loginWithEmail": ld.LoginWithEmail, "nestedGroupLookup": ld.NestedGroups,
-		"nestedGroupMaxSearchDepth": ld.NestedMaxDepth, "enabled": ld.Enabled, "userFilter": ld.UserFilter, "groupFilter": ld.GroupFilter, "baseDn": ld.BaseDN}
+	return map[string]any{
+		"url":                       ld.URL,
+		"userstring":                ld.UserDN,
+		"updateinterval":            60,
+		"style":                     firstNonEmpty(ld.Style, "DS"),
+		"ldapSecurityType":          "simple",
+		"serviceAccountDN":          ld.BindDN,
+		"serviceAccountCredential":  map[bool]string{true: "********", false: ""}[ld.BindPassword != ""],
+		"groupBaseRDN":              ld.GroupBaseDN,
+		"groupprefix":               ld.GroupPrefix,
+		"groupNameExtractorRegex":   ld.GroupNameRegex,
+		"callsignAttribute":         ld.CallsignAttribute,
+		"colorAttribute":            ld.ColorAttribute,
+		"roleAttribute":             ld.RoleAttribute,
+		"adminGroup":                ld.AdminGroup,
+		"readOnlyGroup":             ld.ReadOnlyGroup,
+		"readGroupSuffix":           ld.ReadGroupSuffix,
+		"writeGroupSuffix":          ld.WriteGroupSuffix,
+		"ldapsTruststoreFile":       ld.TrustFile,
+		"loginWithEmail":            ld.LoginWithEmail,
+		"nestedGroupLookup":         ld.NestedGroups,
+		"nestedGroupMaxSearchDepth": ld.NestedMaxDepth,
+		"enabled":                   ld.Enabled,
+		"userFilter":                ld.UserFilter,
+		"groupFilter":               ld.GroupFilter,
+		"baseDn":                    ld.BaseDN,
+	}
 }
 
 func (s *Server) martiAuthConfigPut(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +200,11 @@ func (s *Server) martiAuthConfigPut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.remote.AuthenticationConfigInfo", s.ldapConfigJSON(cfg.LDAP)))
+	writeJSON(
+		w,
+		http.StatusOK,
+		s.envelope("com.bbn.marti.remote.AuthenticationConfigInfo", s.ldapConfigJSON(cfg.LDAP)),
+	)
 }
 
 func (s *Server) martiAuthConfigTest(w http.ResponseWriter, r *http.Request) {
@@ -213,12 +247,28 @@ func (s *Server) registerInvite(w http.ResponseWriter, r *http.Request) {
 	data, _ := json.Marshal(inviteData{Email: addr, Groups: groups})
 	tok := s.acct.issue(inviteKind, string(data), 7*24*time.Hour)
 	link := s.publicBase(r) + "/register/token/" + tok
-	body := fmt.Sprintf("You are invited to %s.\n\nOpen this link within 7 days to create your account:\n%s\n", s.Config().Name, link)
+	body := fmt.Sprintf(
+		"You are invited to %s.\n\nOpen this link within 7 days to create your account:\n%s\n",
+		s.Config().Name,
+		link,
+	)
 	if err := s.sendMail(addr, "Your "+s.Config().Name+" account", body); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, s.envelope("error", "the invitation email could not be sent: "+err.Error()))
+		writeJSON(
+			w,
+			http.StatusServiceUnavailable,
+			s.envelope("error", "the invitation email could not be sent: "+err.Error()),
+		)
 		return
 	}
-	s.log.Info("registration invitation sent", "email", addr, "groups", strings.Join(groups, ","), "by", identityOf(r).Name)
+	s.log.Info(
+		"registration invitation sent",
+		"email",
+		addr,
+		"groups",
+		strings.Join(groups, ","),
+		"by",
+		identityOf(r).Name,
+	)
 	writeJSON(w, http.StatusOK, s.envelope("java.lang.String", "invitation sent"))
 }
 
@@ -242,7 +292,10 @@ func (s *Server) registerSignUp(w http.ResponseWriter, r *http.Request) {
 	}
 	authLimiter.fail(ip)
 	for _, g := range groups {
-		s.dir.EnsureGroup(g, "Registration", false)
+		_, err := s.dir.EnsureGroup(g, "Registration", false)
+		if s.saveFailed(w, "group", err) {
+			return
+		}
 	}
 	data, _ := json.Marshal(inviteData{Email: addr, Groups: groups})
 	tok := s.acct.issue(inviteKind, string(data), 24*time.Hour)
@@ -274,10 +327,25 @@ func (s *Server) registerConfirm(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(status)
-		confirmPage.Execute(w, map[string]string{"Title": title, "Message": msg, "User": user, "Password": password, "Server": s.Config().Name})
+		confirmPage.Execute(
+			w,
+			map[string]string{
+				"Title":    title,
+				"Message":  msg,
+				"User":     user,
+				"Password": password,
+				"Server":   s.Config().Name,
+			},
+		)
 	}
 	if !ok {
-		page(http.StatusBadRequest, "Link expired", "This link was already used or has expired. Ask an administrator for a new invitation.", "", "")
+		page(
+			http.StatusBadRequest,
+			"Link expired",
+			"This link was already used or has expired. Ask an administrator for a new invitation.",
+			"",
+			"",
+		)
 		return
 	}
 	var inv inviteData
@@ -287,7 +355,13 @@ func (s *Server) registerConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, u := range s.dir.Users() {
 		if strings.EqualFold(u.Email, inv.Email) {
-			page(http.StatusConflict, "Account exists", "An account already uses this email address. Sign in or reset your password.", "", "")
+			page(
+				http.StatusConflict,
+				"Account exists",
+				"An account already uses this email address. Sign in or reset your password.",
+				"",
+				"",
+			)
 			return
 		}
 	}
@@ -297,16 +371,30 @@ func (s *Server) registerConfirm(w http.ResponseWriter, r *http.Request) {
 		page(http.StatusBadRequest, "Account not created", err.Error(), "", "")
 		return
 	}
-	s.dir.UpdateUser(name, func(u *User) error {
+	_, err := s.dir.UpdateUser(name, func(u *User) error {
 		u.Email = inv.Email
 		if s.Config().Email.ApproveRegistrations {
 			u.Pending, u.Disabled = "approval", true
 		}
 		return nil
 	})
-	go s.sendMail(inv.Email, "Your "+s.Config().Name+" account", "User name: "+name+"\nPassword: "+password+"\n\nChange the password after you sign in.")
+	if err != nil {
+		page(http.StatusInternalServerError, "Account not saved", "The account could not be saved: "+err.Error(), "", "")
+		return
+	}
+	go s.sendMail(
+		inv.Email,
+		"Your "+s.Config().Name+" account",
+		"User name: "+name+"\nPassword: "+password+"\n\nChange the password after you sign in.",
+	)
 	s.log.Info("account created from invitation", "user", name)
-	page(http.StatusOK, "Account created", "The details were also emailed to you. Change the password after you sign in.", name, password)
+	page(
+		http.StatusOK,
+		"Account created",
+		"The details were also emailed to you. Change the password after you sign in.",
+		name,
+		password,
+	)
 }
 
 func (s *Server) registerUsers(w http.ResponseWriter, r *http.Request) {
@@ -315,7 +403,17 @@ func (s *Server) registerUsers(w http.ResponseWriter, r *http.Request) {
 		if u.Email == "" {
 			continue
 		}
-		out = append(out, map[string]any{"username": u.Name, "emailAddress": u.Email, "pending": u.Pending, "disabled": u.Disabled, "groups": u.In, "created": isoTime(u.Created)})
+		out = append(
+			out,
+			map[string]any{
+				"username":     u.Name,
+				"emailAddress": u.Email,
+				"pending":      u.Pending,
+				"disabled":     u.Disabled,
+				"groups":       u.In,
+				"created":      isoTime(u.Created),
+			},
+		)
 	}
 	writeJSON(w, http.StatusOK, s.envelope("com.bbn.user.registration.model.User", out))
 }
@@ -324,8 +422,13 @@ func (s *Server) filesConfigSet(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		UploadSizeLimit int `json:"uploadSizeLimit"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&b); err != nil || b.UploadSizeLimit <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "uploadSizeLimit must be a positive number of megabytes"})
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSettingsBodyBytes)).Decode(&b); err != nil ||
+		b.UploadSizeLimit <= 0 {
+		writeJSON(
+			w,
+			http.StatusBadRequest,
+			map[string]string{"error": "uploadSizeLimit must be a positive number of megabytes"},
+		)
 		return
 	}
 	cfg, err := s.UpdateConfig(func(c *Config) error { c.Limits.MaxUploadMB = b.UploadSizeLimit; return nil })
@@ -347,11 +450,17 @@ func (s *Server) secConfigRoutes(m, a, pub func(string, http.HandlerFunc)) {
 	a("POST /files/api/config", s.filesConfigSet)
 	m("GET /Marti/files/api/config", s.filesConfig)
 	a("POST /Marti/files/api/config", s.filesConfigSet)
-	m("GET /vbm/api/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Config().VBM) })
+	m(
+		"GET /vbm/api/config",
+		func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Config().VBM) },
+	)
 	a("POST /vbm/api/config", s.vbmSet)
 	m("GET /vbm/api/classification", func(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusOK, s.Config().VBM.NetworkClassification)
 	})
 }
 
-var confirmPage = template.Must(template.New("confirm").Parse(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}}</title><body style="font-family:sans-serif;max-width:36em;margin:3em auto;padding:0 1em"><h1>{{.Title}}</h1>{{if .User}}<p>User name: <b>{{.User}}</b><br>Password: <b>{{.Password}}</b></p>{{end}}<p>{{.Message}}</p><p><a href="/">Open {{.Server}}</a></p>`))
+var confirmPage = template.Must(
+	template.New("confirm").
+		Parse(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}}</title><body style="font-family:sans-serif;max-width:36em;margin:3em auto;padding:0 1em"><h1>{{.Title}}</h1>{{if .User}}<p>User name: <b>{{.User}}</b><br>Password: <b>{{.Password}}</b></p>{{end}}<p>{{.Message}}</p><p><a href="/">Open {{.Server}}</a></p>`),
+)

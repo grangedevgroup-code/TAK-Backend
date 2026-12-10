@@ -2,11 +2,8 @@ package server
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -40,36 +37,28 @@ func (s *Server) signFedToken(c fedTokenClaims) string {
 	c.Aud = fedAudience
 	c.Iat = time.Now().Unix()
 	if c.Jti == "" {
-		c.Jti = NewSecret(12)
+		c.Jti = NewSecret(tokenIDBytes)
 	}
 	payload, _ := json.Marshal(c)
-	body := jwtHeader + "." + base64.RawURLEncoding.EncodeToString(payload)
-	m := hmac.New(sha256.New, s.tokenKey)
-	m.Write([]byte(body))
-	return body + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+	return s.signToken(payload)
 }
 
 func (s *Server) parseFedToken(t string) (fedTokenClaims, error) {
 	var c fedTokenClaims
-	parts := strings.Split(t, ".")
-	if len(parts) != 3 || parts[0] != jwtHeader || len(s.tokenKey) == 0 {
+	payload, err := s.verifyToken(t)
+	switch {
+	case errors.Is(err, errNotSignedToken):
 		return c, errors.New("not a federation token from this server")
-	}
-	m := hmac.New(sha256.New, s.tokenKey)
-	m.Write([]byte(parts[0] + "." + parts[1]))
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || !hmac.Equal(sig, m.Sum(nil)) {
-		return c, errors.New("bad token signature")
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil || json.Unmarshal(payload, &c) != nil {
-		return c, errors.New("malformed token")
+	case errors.Is(err, errBadTokenSignature):
+		return c, errors.New("the federation token was not signed by this server; ask the other server for a new one")
+	case err != nil || json.Unmarshal(payload, &c) != nil:
+		return c, errors.New("the federation token is not complete; copy the whole token again")
 	}
 	if c.Aud != fedAudience || c.Name == "" {
 		return c, errors.New("not a federation token")
 	}
 	if c.Exp > 0 && time.Now().Unix() >= c.Exp {
-		return c, errors.New("token expired")
+		return c, errors.New("the federation token has expired; ask the other server for a new one")
 	}
 	return c, nil
 }
@@ -110,7 +99,7 @@ func (s *Server) startFederationToken() error {
 	}
 	port := t.Port
 	if port <= 0 {
-		port = 9002
+		port = defaultFedTokenPort
 	}
 	ln, err := s.listenTCP(port)
 	if err != nil {
@@ -175,7 +164,9 @@ func (f *fig2Server) issueTokenByX509(st *grpcx.ServerStream, r *http.Request) {
 			return
 		}
 	}
-	chains, err := cert.Verify(x509.VerifyOptions{Roots: f.s.federationTrust(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	chains, err := cert.Verify(
+		x509.VerifyOptions{Roots: f.s.federationTrust(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}},
+	)
 	if err != nil {
 		st.Finish(grpcx.Errorf(grpcx.Unauthenticated, "the certificate is not signed by a trusted federation CA"))
 		return
@@ -187,11 +178,18 @@ func (f *fig2Server) issueTokenByX509(st *grpcx.ServerStream, r *http.Request) {
 	ca, ok := cfg.federateCA(caFP)
 	hn, hubOK := f.s.hubCANode(caFP)
 	if (!ok || !ca.AllowTokenAuth) && !hubOK {
-		st.Finish(grpcx.Errorf(grpcx.PermissionDenied, "token authentication is not enabled for this certificate authority"))
+		st.Finish(
+			grpcx.Errorf(grpcx.PermissionDenied, "token authentication is not enabled for this certificate authority"),
+		)
 		return
 	}
-	claims := fedTokenClaims{Name: cert.Subject.CommonName + " (" + cert.Issuer.CommonName + ")", Fingerprint: certFingerprint(cert), CAFingerprint: caFP,
-		PrincipalDN: cert.Subject.String(), IssuerDN: cert.Issuer.String()}
+	claims := fedTokenClaims{
+		Name:          cert.Subject.CommonName + " (" + cert.Issuer.CommonName + ")",
+		Fingerprint:   certFingerprint(cert),
+		CAFingerprint: caFP,
+		PrincipalDN:   cert.Subject.String(),
+		IssuerDN:      cert.Issuer.String(),
+	}
 	if ok && ca.AllowTokenAuth && ca.TokenAuthDays > 0 {
 		claims.Exp = time.Now().Add(time.Duration(ca.TokenAuthDays) * 24 * time.Hour).Unix()
 	} else if hubOK && hn.TokenAuthDuration > 0 {
@@ -228,10 +226,32 @@ func (f *fig2Server) tokenSession(r *http.Request) (*fig2Session, error) {
 	c := f.s.fedClient(KindFederation, claims.Name, r.RemoteAddr, pol)
 	f.s.hub.Add(c)
 	f.s.noteFederate(pol, r.RemoteAddr, "v2", "inbound", nil, true)
-	ss := &fig2Session{key: key, name: claims.Name, remote: r.RemoteAddr, c: c, allowed: pol.out, refs: 1, since: time.Now(), rolOut: make(chan takproto.ROL, 256), done: make(chan struct{})}
+	ss := &fig2Session{
+		key:     key,
+		name:    claims.Name,
+		remote:  r.RemoteAddr,
+		c:       c,
+		allowed: pol.out,
+		refs:    1,
+		since:   time.Now(),
+		rolOut:  make(chan takproto.ROL, rolQueue),
+		done:    make(chan struct{}),
+	}
 	f.sessions[key] = ss
 	f.s.fed.add(&fedConn{c: c, name: claims.Name, dir: "inbound", since: ss.since, version: "v2 token"})
-	f.s.log.Info("federate connected", "federate", claims.Name, "direction", "inbound", "version", "v2", "auth", "token", "remote", r.RemoteAddr)
+	f.s.log.Info(
+		"federate connected",
+		"federate",
+		claims.Name,
+		"direction",
+		"inbound",
+		"version",
+		"v2",
+		"auth",
+		"token",
+		"remote",
+		r.RemoteAddr,
+	)
 	return ss, nil
 }
 
@@ -253,7 +273,10 @@ func (s *Server) fedTokenFromRequest(r *http.Request) (string, fedTokenClaims, e
 		}
 		return ""
 	}
-	c := fedTokenClaims{Name: str("name", "clientName", "federateName", "federate"), Fingerprint: normFingerprint(str("fingerprint", "clientFingerprint"))}
+	c := fedTokenClaims{
+		Name:        str("name", "clientName", "federateName", "federate"),
+		Fingerprint: normFingerprint(str("fingerprint", "clientFingerprint")),
+	}
 	if c.Name == "" {
 		c.Name = "token-federate-" + cot.NewUID()[:8]
 	}
@@ -294,7 +317,10 @@ func (s *Server) martiGenerateAndSaveFedToken(w http.ResponseWriter, r *http.Req
 				return nil
 			}
 		}
-		cfg.Federation.Federates = append(cfg.Federation.Federates, FederateConfig{ID: id, Name: c.Name, TokenFederate: true, TokenExpiration: c.Exp})
+		cfg.Federation.Federates = append(
+			cfg.Federation.Federates,
+			FederateConfig{ID: id, Name: c.Name, TokenFederate: true, TokenExpiration: c.Exp},
+		)
 		return nil
 	})
 	if err != nil {

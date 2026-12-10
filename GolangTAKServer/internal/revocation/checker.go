@@ -14,6 +14,12 @@ import (
 	"time"
 )
 
+const (
+	statRefreshInterval = 30 * time.Second
+	failureRetry        = 30 * time.Second
+	maxCachedCerts      = 10000
+)
+
 var (
 	ErrRevoked      = errors.New("certificate has been revoked")
 	ErrUndetermined = errors.New("certificate revocation status could not be determined")
@@ -92,7 +98,12 @@ func (c *Checker) Configure(cfg Config) []error {
 		files = append(files, f)
 	}
 	c.mu.Lock()
-	c.cfg = Config{CRLFiles: append([]string(nil), cfg.CRLFiles...), OCSP: cfg.OCSP, Responder: cfg.Responder, Strict: cfg.Strict}
+	c.cfg = Config{
+		CRLFiles:  append([]string(nil), cfg.CRLFiles...),
+		OCSP:      cfg.OCSP,
+		Responder: cfg.Responder,
+		Strict:    cfg.Strict,
+	}
 	c.files = files
 	c.lastStat = c.Now()
 	c.cache = map[string]cacheEntry{}
@@ -108,7 +119,7 @@ func (c *Checker) Enabled() bool {
 
 func (c *Checker) refresh() {
 	now := c.Now()
-	if now.Sub(c.lastStat) < 30*time.Second {
+	if now.Sub(c.lastStat) < statRefreshInterval {
 		return
 	}
 	c.lastStat = now
@@ -145,7 +156,17 @@ func (c *Checker) CRLs() []CRLInfo {
 			continue
 		}
 		for _, l := range f.lists {
-			out = append(out, CRLInfo{File: f.path, Issuer: l.Issuer, ThisUpdate: l.ThisUpdate, NextUpdate: l.NextUpdate, Revoked: l.Revoked(), Loaded: true})
+			out = append(
+				out,
+				CRLInfo{
+					File:       f.path,
+					Issuer:     l.Issuer,
+					ThisUpdate: l.ThisUpdate,
+					NextUpdate: l.NextUpdate,
+					Revoked:    l.Revoked(),
+					Loaded:     true,
+				},
+			)
 		}
 	}
 	return out
@@ -183,7 +204,7 @@ func (c *Checker) ocspStatus(ctx context.Context, cert, issuer *x509.Certificate
 	client := c.Client
 	c.mu.Unlock()
 	res, err := c.queryOCSP(ctx, client, cert, issuer, url, now)
-	until := now.Add(30 * time.Second)
+	until := now.Add(failureRetry)
 	if err == nil {
 		until = now.Add(time.Hour)
 		if !res.NextUpdate.IsZero() && res.NextUpdate.After(now) {
@@ -194,7 +215,7 @@ func (c *Checker) ocspStatus(ctx context.Context, cert, issuer *x509.Certificate
 		}
 	}
 	c.mu.Lock()
-	if len(c.cache) > 10000 {
+	if len(c.cache) > maxCachedCerts {
 		c.cache = map[string]cacheEntry{}
 	}
 	c.cache[key] = cacheEntry{res: res, err: err, until: until}
@@ -202,7 +223,13 @@ func (c *Checker) ocspStatus(ctx context.Context, cert, issuer *x509.Certificate
 	return res, err
 }
 
-func (c *Checker) queryOCSP(ctx context.Context, client *http.Client, cert, issuer *x509.Certificate, url string, now time.Time) (OCSPResult, error) {
+func (c *Checker) queryOCSP(
+	ctx context.Context,
+	client *http.Client,
+	cert, issuer *x509.Certificate,
+	url string,
+	now time.Time,
+) (OCSPResult, error) {
 	body, err := CreateRequest(cert, issuer)
 	if err != nil {
 		return OCSPResult{}, err

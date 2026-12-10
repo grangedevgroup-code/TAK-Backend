@@ -74,7 +74,13 @@ func prefsXML(sections map[string][]prefEntry, order []string) string {
 	for _, name := range order {
 		b.WriteString(`<preference version="1" name="` + name + `">` + "\n")
 		for _, e := range sections[name] {
-			b.WriteString(`<entry key="` + xmlEscapeASCII(e.Key) + `" class="` + e.Class + `">` + xmlEscapeASCII(e.Value) + "</entry>\n")
+			b.WriteString(
+				`<entry key="` + xmlEscapeASCII(
+					e.Key,
+				) + `" class="` + e.Class + `">` + xmlEscapeASCII(
+					e.Value,
+				) + "</entry>\n",
+			)
 		}
 		b.WriteString("</preference>\n")
 	}
@@ -178,7 +184,10 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 			app = append(app, prefString("atakRoleType", u.TeamRole))
 		}
 	}
-	pref := prefsXML(map[string][]prefEntry{"cot_streams": streams, "com.atakmap.app_preferences": app}, []string{"cot_streams", "com.atakmap.app_preferences"})
+	pref := prefsXML(
+		map[string][]prefEntry{"cot_streams": streams, "com.atakmap.app_preferences": app},
+		[]string{"cot_streams", "com.atakmap.app_preferences"},
+	)
 	entries = append([]zipEntry{{"certs/" + prefName, []byte(pref)}}, entries...)
 	var names []string
 	for _, e := range entries {
@@ -222,7 +231,10 @@ func (s *Server) buildProfile(r *http.Request, enrollment bool, clientUID string
 		prefBool("deviceProfileEnableOnConnect", true),
 		prefBool("repoStartupSync", true),
 		prefBool("appMgmtEnableUpdateServer", true),
-		prefString("atakUpdateServerUrl", fmt.Sprintf("https://%s:%d/api/packages", HostForURL(host), cfg.Ports.HTTPS)),
+		prefString(
+			"atakUpdateServerUrl",
+			fmt.Sprintf("https://%s:%d/api/packages", HostForURL(host), cfg.Ports.HTTPS),
+		),
 		prefString("updateServerCaLocation", "/storage/emulated/0/atak/cert/"+trustPath[len(folder)+1:]),
 		prefString("updateServerCaPassword", cfg.Certificates.Password),
 	}
@@ -231,7 +243,10 @@ func (s *Server) buildProfile(r *http.Request, enrollment bool, clientUID string
 		return nil, nil
 	}
 	app = append(app, profiles.prefs...)
-	pref := prefsXML(map[string][]prefEntry{"com.atakmap.app_preferences": app}, []string{"com.atakmap.app_preferences"})
+	pref := prefsXML(
+		map[string][]prefEntry{"com.atakmap.app_preferences": app},
+		[]string{"com.atakmap.app_preferences"},
+	)
 	entries := []zipEntry{{folder + "/preference.pref", []byte(pref)}, {trustPath, trust}}
 	for _, f := range profiles.files {
 		entries = append(entries, zipEntry{folder + "/" + f.Name, f.Data})
@@ -254,7 +269,7 @@ func (s *Server) ATAKEnrollURI(host, user, token string) string {
 
 func ATAKEnrollLink(cfg Config, host, user, token string) string {
 	h := host
-	if cfg.Ports.TLS != 8089 && cfg.Ports.TLS > 0 {
+	if cfg.Ports.TLS != defaultTLSPort && cfg.Ports.TLS > 0 {
 		h = HostForURL(host) + ":" + strconv.Itoa(cfg.Ports.TLS)
 	}
 	q := url.Values{}
