@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -156,8 +157,9 @@ func NewLogger(w io.Writer, level *slog.LevelVar) *slog.Logger {
 
 func (h *lineHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= h.level.Level() }
 
+// quoteValue quotes a log value that holds spaces, quotes or anything unprintable, so it cannot start a new line.
 func quoteValue(s string) string {
-	if s == "" || strings.ContainsAny(s, " \t\n\"=") {
+	if s == "" || strings.ContainsAny(s, " \"=") || strings.IndexFunc(s, func(r rune) bool { return !strconv.IsPrint(r) }) >= 0 {
 		return fmt.Sprintf("%q", s)
 	}
 	return s
