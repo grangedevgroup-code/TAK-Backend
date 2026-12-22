@@ -481,6 +481,10 @@ type eventView struct {
 	Time     time.Time `json:"time"`
 	Stale    time.Time `json:"stale"`
 	Team     string    `json:"team,omitempty"`
+	Role     string    `json:"role,omitempty"`
+	How      string    `json:"how,omitempty"`
+	Color    string    `json:"color,omitempty"`
+	Icon     string    `json:"icon,omitempty"`
 	Remarks  string    `json:"remarks,omitempty"`
 	Source   string    `json:"source,omitempty"`
 	Chat     string    `json:"chat,omitempty"`
@@ -488,9 +492,13 @@ type eventView struct {
 	Parent   string    `json:"parent,omitempty"`
 	XML      string    `json:"xml,omitempty"`
 
-	Shape   *shapeView        `json:"shape,omitempty"`
-	Medevac map[string]string `json:"medevac,omitempty"`
-	Image   bool              `json:"image,omitempty"`
+	Shape     *shapeView        `json:"shape,omitempty"`
+	Medevac   map[string]string `json:"medevac,omitempty"`
+	Image     bool              `json:"image,omitempty"`
+	HideLabel bool              `json:"hideLabel,omitempty"`
+	Box       *labelBox         `json:"box,omitempty"`
+	Sensor    *sensorView       `json:"sensor,omitempty"`
+	Model     *vehicleModel     `json:"model,omitempty"`
 }
 
 func viewOf(m *Message, withXML bool) eventView {
@@ -506,7 +514,14 @@ func viewOf(m *Message, withXML bool) eventView {
 		Stale:    e.Stale,
 		Remarks:  e.Remarks(),
 	}
-	v.Team, _ = e.Team()
+	v.Team, v.Role = e.Team()
+	v.How = e.How
+	v.Color = markerColor(e)
+	v.Icon = userIconPath(e)
+	v.HideLabel = e.D("hideLabel") != nil
+	v.Box = labelBoxOf(e)
+	v.Sensor = sensorOf(e)
+	v.Model = modelOf(e)
 	if tr := e.D("track"); tr != nil {
 		if c, err := strconv.ParseFloat(tr.Attr("course"), 64); err == nil && c >= 0 && c <= 360 {
 			v.Course = &c
@@ -759,52 +774,6 @@ func (s *Server) apiChat(w http.ResponseWriter, r *http.Request) {
 	m := NewMessage(e, nil, id.In)
 	m.Everyone = id.Admin
 	m.NoReplay = true
-	s.hub.Publish(m)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": e.UID})
-}
-
-func (s *Server) apiMarker(w http.ResponseWriter, r *http.Request) {
-	id := identityOf(r)
-	var body struct {
-		UID     string  `json:"uid"`
-		Name    string  `json:"name"`
-		Type    string  `json:"type"`
-		Lat     float64 `json:"lat"`
-		Lon     float64 `json:"lon"`
-		Hae     float64 `json:"hae"`
-		Remarks string  `json:"remarks"`
-		Minutes int     `json:"minutes"`
-		Color   string  `json:"color"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		apiError(w, http.StatusBadRequest, err)
-		return
-	}
-	if !onGlobe(body.Lat, body.Lon) {
-		apiError(w, http.StatusBadRequest, errors.New("latitude or longitude out of range"))
-		return
-	}
-	if body.Minutes <= 0 {
-		body.Minutes = 24 * 60
-	}
-	e := cot.New(
-		firstNonEmpty(body.UID, cot.NewUID()),
-		firstNonEmpty(body.Type, "a-u-G"),
-		"h-g-i-g-o",
-		time.Duration(body.Minutes)*time.Minute,
-	)
-	e.Point = cot.Point{Lat: body.Lat, Lon: body.Lon, Hae: body.Hae, Ce: cot.Unknown, Le: cot.Unknown}
-	e.Detail.AddNew("contact", "callsign", firstNonEmpty(body.Name, "Marker"))
-	if body.Remarks != "" {
-		e.Detail.AddNew("remarks").Text = body.Remarks
-	}
-	if body.Color != "" {
-		e.Detail.AddNew("color", "argb", body.Color)
-	}
-	e.Detail.AddNew("link", "uid", s.UID(), "relation", "p-p", "type", "a-f-G-U-C")
-	e.Detail.AddNew("archive")
-	m := NewMessage(e, nil, id.In)
-	m.Everyone = id.Admin
 	s.hub.Publish(m)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": e.UID})
 }

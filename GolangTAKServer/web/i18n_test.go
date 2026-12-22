@@ -3,8 +3,8 @@ package web
 import (
 	"encoding/json"
 	"io/fs"
+	"maps"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -33,9 +33,18 @@ func TestTranslations(t *testing.T) {
 			if strings.TrimSpace(v) == "" {
 				t.Errorf("%s: empty translation for %q", f, k)
 			}
-			if !slices.Equal(place.FindAllString(k, -1), place.FindAllString(v, -1)) {
+			if !maps.Equal(countPlaceholders(place, k), countPlaceholders(place, v)) {
 				t.Errorf("%s: placeholders differ in %q -> %q", f, k, v)
 			}
 		}
 	}
+}
+
+// countPlaceholders returns how many of each placeholder kind s holds, since translations may reorder them.
+func countPlaceholders(place *regexp.Regexp, s string) map[string]int {
+	counts := map[string]int{}
+	for _, p := range place.FindAllString(s, -1) {
+		counts[p]++
+	}
+	return counts
 }

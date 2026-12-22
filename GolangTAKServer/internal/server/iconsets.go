@@ -30,6 +30,8 @@ type IconRecord struct {
 	Name  string `json:"name"`
 	Hash  string `json:"hash"`
 	Mime  string `json:"mime"`
+	// Type is the CoT type ATAK gives a marker placed with this icon, from iconset.xml's type2525b.
+	Type string `json:"type,omitempty"`
 }
 
 type Iconset struct {
@@ -106,6 +108,10 @@ func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
 		Uploaded:      time.Now().UTC(),
 		Icons:         []IconRecord{},
 	}
+	types := map[string]string{}
+	for _, ic := range meta.All("icon") {
+		types[ic.Attr("name")] = ic.Attr("type2525b")
+	}
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || f.UncompressedSize64 > 4<<20 {
 			continue
@@ -139,6 +145,7 @@ func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
 				Name:  path.Base(f.Name),
 				Hash:  hash,
 				Mime:  firstNonEmpty(mime.TypeByExtension(ext), "image/png"),
+				Type:  types[path.Base(f.Name)],
 			},
 		)
 	}
@@ -446,4 +453,23 @@ func (s *Server) iconRoutes(m, a func(string, http.HandlerFunc)) {
 	m("GET /Marti/api/icon/{uid}/{group}/{name}", s.iconGet)
 	m("GET /Marti/api/iconurl", s.iconURL)
 	m("GET /Marti/api/iconimage", s.iconImage)
+}
+
+// iconsetSummary is an icon set as the dashboard's marker dropper lists it.
+type iconsetSummary struct {
+	UID   string       `json:"uid"`
+	Name  string       `json:"name"`
+	Icons []IconRecord `json:"icons"`
+}
+
+// apiIconsets lists every uploaded icon set with its icons, sorted by name.
+func (s *Server) apiIconsets(w http.ResponseWriter, r *http.Request) {
+	out := []iconsetSummary{}
+	for _, uid := range s.icons.sets.Keys() {
+		if set, ok := s.icons.sets.Get(uid); ok {
+			out = append(out, iconsetSummary{UID: set.UID, Name: set.Name, Icons: set.Icons})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	writeJSON(w, http.StatusOK, out)
 }

@@ -94,6 +94,7 @@
     { dim: "G", codes: ["U-C-S"], steps: [["line", [-5, 5], [0, -5], [5, 5]]] },
     { dim: "G", codes: ["U-S-M", "U-C-M"], prefixes: ["I-M"], steps: [["plus", 7]] },
     { dim: "G", codes: ["U-S"], steps: [["line", [-10, 5.5], [10, 5.5]]] },
+    { dim: "G", exact: ["U-C"], steps: [["text", "CBT"]] },
     { dim: "G", codes: ["U-C", "U-U"], steps: [["line", [-4, 0], [4, 0]]] },
     {
       dim: "G",
@@ -142,6 +143,9 @@
 
   const FULL_TURN = Math.PI * 2;
   const GRID_HALF = 10;
+  // Text inside a symbol, such as CBT for a combat unit, is this many grid steps tall and never smaller than the minimum.
+  const TEXT_GRID_HEIGHT = 9;
+  const TEXT_MIN_PX = 5;
 
   function parse(type) {
     const p = (type || "").split("-");
@@ -327,6 +331,15 @@
       const toRadians = Math.PI / 180;
       ctx.arc(px, py, r * scale.x, startDegrees * toRadians, endDegrees * toRadians);
       ctx.stroke();
+    } else if (kind === "text") {
+      const [px, py] = at(0, 0);
+      ctx.font =
+        "700 " +
+        Math.max(TEXT_MIN_PX, scale.y * TEXT_GRID_HEIGHT) +
+        "px 'Atkinson Hyperlegible Next', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(v[0], px, py);
     } else if (kind === "plus") {
       const arm = v[0] * scale.y;
       const [px, py] = at(0, 0);
@@ -360,6 +373,13 @@
   const MilSym = {
     fill: FILL,
     parse: parse,
+    // Returns the symbol size at which a type's frame fits a square this many pixels across, as ATAK sizes them.
+    fitSize(type, boxPx) {
+      const sym = parse(type);
+      if (!sym) return null;
+      const unit = frameBox(1, sym);
+      return boxPx / Math.max(unit.w * 2, unit.bottom - unit.top);
+    },
     draw(ctx, type, x, y, s, ink, opts) {
       const sym = parse(type);
       if (!sym) return null;

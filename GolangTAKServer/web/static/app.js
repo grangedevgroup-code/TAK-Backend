@@ -7,10 +7,14 @@
   const FIRST_REAL_YEAR = 1971;
   const KM_DECIMAL_FROM_METERS = 10000;
   const SQUARE_METERS_PER_HECTARE = 10000;
+  const METERS_PER_KM = 1000;
   const UNKNOWN_ALTITUDE_METERS = 9999999;
 
   // Ports the server uses when the matching setting is empty.
   const DEFAULT_PORT = { federationV1: 9000, federationV2: 9001, callRelay: 3478 };
+
+  // HTTP status the server answers when sign-in is missing or wrong.
+  const HTTP_UNAUTHORIZED = 401;
 
   // Notices stay up longer for errors.
   const TOAST_MS = { error: 8000, normal: 3500 };
@@ -40,8 +44,13 @@
 
   // Sizes in pixels.
   const ICON_SIZE_PX = { default: 28, toolbar: 18 };
-  const MARK_SIZE_PX = { sidebar: 30, header: 22, signIn: 40 };
+  const MARK_SIZE_PX = { signIn: 40 };
+  // Windows at least this wide show the sections in the top bar instead of the slide-out menu.
+  const TOP_NAV_MIN_WIDTH_PX = 1000;
   const MIN_MENU_HEIGHT_PX = 120;
+  // Section menus open after the mouse rests on a tab this long, and close this long after it leaves.
+  const MENU_HOVER_OPEN_MS = 120;
+  const MENU_HOVER_CLOSE_MS = 300;
   const MENU_MARGIN_PX = 8;
   const CHART_WIDTH_PX = { min: 240, fallback: 600 };
   const TIP_OFFSET_PX = 12;
@@ -98,25 +107,55 @@
 
   const root = document.getElementById("app");
 
+  // Languages of NATO members and partners, listed by their own names in Latin, Greek, Cyrillic, Japanese and Korean order.
   const LANGS = [
+    ["cs", "Čeština"],
+    ["cnr", "Crnogorski"],
+    ["da", "Dansk"],
+    ["de", "Deutsch"],
+    ["et", "Eesti"],
     ["en", "English"],
     ["es", "Español"],
     ["fr", "Français"],
-    ["de", "Deutsch"],
+    ["hr", "Hrvatski"],
+    ["is", "Íslenska"],
+    ["it", "Italiano"],
+    ["lv", "Latviešu"],
+    ["lb", "Lëtzebuergesch"],
+    ["lt", "Lietuvių"],
+    ["hu", "Magyar"],
+    ["nl", "Nederlands"],
+    ["nb", "Norsk bokmål"],
+    ["pl", "Polski"],
     ["pt", "Português"],
+    ["ro", "Română"],
+    ["sq", "Shqip"],
+    ["sk", "Slovenčina"],
+    ["sl", "Slovenščina"],
+    ["fi", "Suomi"],
+    ["sv", "Svenska"],
+    ["tr", "Türkçe"],
+    ["el", "Ελληνικά"],
+    ["bg", "Български"],
+    ["mk", "Македонски"],
     ["uk", "Українська"],
+    ["ja", "日本語"],
+    ["ko", "한국어"],
   ];
+  // Browser language tags that mean one of the languages above.
+  const LANG_ALIASES = { no: "nb", nn: "nb", "sr-me": "cnr", "sr-latn-me": "cnr" };
   let DICT = null;
   let PATTERNS = [];
   let LANG = "en";
 
+  // Fills each {n} and {x} in the translation from the same kind of value in the English text, so word order can change.
   function fillPattern(k) {
-    for (const [re, out] of PATTERNS) {
+    for (const [re, out, kinds] of PATTERNS) {
       const m = re.exec(k);
-      if (m) {
-        let i = 0;
-        return out.replace(/\{[nx]\}/g, () => m[++i]);
-      }
+      if (!m) continue;
+      const values = { "{n}": [], "{x}": [] };
+      kinds.forEach((kind, i) => values[kind].push(m[i + 1]));
+      return out.replace(/\{[nx]\}/g, (kind) => values[kind].shift());
     }
     return "";
   }
@@ -135,7 +174,9 @@
     let want = stored("lang", "");
     if (!want) {
       for (const l of navigator.languages || [navigator.language || "en"]) {
-        const code = String(l).toLowerCase().split("-")[0];
+        const tag = String(l).toLowerCase();
+        const base = tag.split("-")[0];
+        const code = LANG_ALIASES[tag] || LANG_ALIASES[base] || base;
         if (LANGS.some((x) => x[0] === code)) {
           want = code;
           break;
@@ -172,6 +213,7 @@
               "$",
           ),
           DICT[k],
+          k.match(/\{[nx]\}/g),
         ]);
     } catch (e) {
       console.warn("skipped the translation patterns", e);
@@ -180,7 +222,7 @@
 
   function langSelect(id) {
     const sel = select(id, LANGS, LANG);
-    sel.setAttribute("aria-label", "Language");
+    sel.setAttribute("aria-label", TR("Language"));
     sel.addEventListener("change", () => {
       store("lang", sel.value);
       location.reload();
@@ -221,6 +263,12 @@
     return el;
   }
 
+  // Appends the children that are present, skipping null, undefined and false the way h() does.
+  function appendPresent(parent, ...kids) {
+    parent.append(...kids.flat(Infinity).filter((kid) => kid !== null && kid !== undefined && kid !== false));
+    return parent;
+  }
+
   function clear(el) {
     while (el.firstChild) el.removeChild(el.firstChild);
     return el;
@@ -249,7 +297,7 @@
     } catch (e) {
       data = text;
     }
-    if (res.status === 401 && !/^\/api\/(login|me\/password|password|register)/.test(path)) {
+    if (res.status === HTTP_UNAUTHORIZED && !/^\/api\/(login|me\/password|password|register)/.test(path)) {
       S.me = null;
       showLogin();
       throw new Error("Please sign in again.");
@@ -257,7 +305,9 @@
     if (!res.ok) {
       const msg =
         (data && data.error) || (typeof data === "string" && data.trim()) || res.statusText || "Request failed";
-      throw new Error(msg);
+      const error = new Error(msg);
+      error.status = res.status;
+      throw error;
     }
     return data;
   }
@@ -483,12 +533,14 @@
     return h("a", { class: "button" + (cls ? " " + cls : ""), href: href }, ic ? icon(ic, 16) : null, label);
   }
 
-  function modal(title, body, actions) {
+  // Opens a dialog, and calls onClose however it is closed.
+  function modal(title, body, actions, onClose) {
     const back = h("div", { class: "modal-back" });
     const close = () => {
       back.remove();
       document.removeEventListener("keydown", onKey);
       S.modals.delete(close);
+      if (onClose) onClose();
     };
     const onKey = (ev) => {
       if (ev.key === "Escape") close();
@@ -714,32 +766,50 @@
     );
   }
 
+  const SHAPE_NAMES = {
+    route: "Route",
+    "range-bearing": "Range and bearing",
+    rectangle: "Rectangle",
+    polygon: "Polygon",
+    freehand: "Freehand",
+    line: "Line",
+  };
+  const NORTH_NAMES = { magnetic: "magnetic", grid: "grid" };
+
   function shapeRows(v) {
     const sh = v.shape;
     if (!sh) return [];
+    if (sh.kind === "ellipse")
+      return [
+        ["Shape", "Ellipse"],
+        ["Length", fmtDist(sh.radius * 2)],
+        ["Width", fmtDist(sh.minor * 2)],
+        ["Area", fmtArea(Math.PI * sh.radius * sh.minor)],
+      ];
     if (sh.radius)
       return [
-        ["Shape", sh.minor && sh.minor !== sh.radius ? "Ellipse" : "Circle"],
+        ["Shape", sh.kind === "range-ring" ? "Range ring" : "Circle"],
         ["Radius", fmtDist(sh.radius)],
-        ["Area", fmtArea(Math.PI * sh.radius * (sh.minor || sh.radius))],
+        ["Area", fmtArea(Math.PI * sh.radius * sh.radius)],
       ];
-    const pts = sh.points || [];
+    const lines = sh.lines && sh.lines.length ? sh.lines : [sh.points || []];
     let len = 0;
-    for (let i = 1; i < pts.length; i++) len += geoDist(pts[i - 1], pts[i]);
-    if (sh.closed && pts.length > 2) len += geoDist(pts[pts.length - 1], pts[0]);
-    const kind = sh.route
-      ? "Route"
-      : (v.type || "").startsWith("u-rb-a")
-        ? "Range and bearing"
-        : sh.closed
-          ? "Area"
-          : "Line";
+    for (const line of lines) {
+      for (let i = 1; i < line.length; i++) len += geoDist(line[i - 1], line[i]);
+      if (sh.closed && line.length > 2) len += geoDist(line[line.length - 1], line[0]);
+    }
+    const pts = lines[0];
+    const pointCount = lines.reduce((sum, line) => sum + line.length, 0);
     const rows = [
-      ["Shape", kind],
-      [sh.route ? "Waypoints" : "Points", String(pts.length)],
+      ["Shape", SHAPE_NAMES[sh.kind] || (sh.closed ? "Area" : "Line")],
+      [sh.route ? "Waypoints" : "Points", String(pointCount)],
       [sh.closed ? "Perimeter" : "Length", fmtDist(len)],
     ];
     if (sh.closed && pts.length > 2) rows.push(["Area", fmtArea(geoArea(pts))]);
+    if (sh.kind === "range-bearing") {
+      const shown = Number.isFinite(sh.shownBearing) ? sh.shownBearing : sh.bearing;
+      rows.push(["Bearing", Math.round(shown) + "° " + TR(NORTH_NAMES[sh.northRef] || "true")]);
+    }
     return rows;
   }
 
@@ -1428,19 +1498,35 @@
     renderCallList();
   }
 
+  // A group's bar value says how the top bar shows it: tabs for each page, a menu, or nothing.
   const PAGES = [
-    { group: "Operations" },
-    { id: "map", title: "Map", icon: "map", render: pageMap, keys: "markers positions tracks contacts home" },
-    { id: "overview", title: "Overview", icon: "overview", render: pageOverview, keys: "home status dashboard" },
-    { id: "chat", title: "Chat", icon: "chat", render: pageChat, keys: "messages" },
+    { group: "Operations", bar: "tabs" },
+    {
+      id: "map",
+      title: "Map",
+      icon: "map",
+      barIcon: "nav-map",
+      render: pageMap,
+      keys: "markers positions tracks contacts home",
+    },
+    {
+      id: "overview",
+      title: "Overview",
+      icon: "overview",
+      barIcon: "nav-overview",
+      render: pageOverview,
+      keys: "home status dashboard",
+    },
+    { id: "chat", title: "Chat", icon: "chat", barIcon: "nav-chat", render: pageChat, keys: "messages" },
     {
       id: "calls",
       title: "Calls",
       icon: "phone",
+      barIcon: "nav-calls",
       render: pageCalls,
       keys: "video call voice phone conference meeting webrtc",
     },
-    { group: "Devices" },
+    { group: "Devices", barIcon: "nav-devices" },
     {
       id: "connect",
       title: "Connect a device",
@@ -1456,8 +1542,22 @@
       count: true,
       keys: "connected clients disconnect",
     },
-    { id: "devices", title: "All devices", icon: "devices", render: pageDevices, keys: "history forget" },
-    { group: "Shared data" },
+    {
+      id: "devices",
+      title: "All devices",
+      icon: "devices",
+      render: pageDevices,
+      keys: "history forget kml export tracks",
+    },
+    {
+      id: "device-logs",
+      title: "Device logs",
+      icon: "logs",
+      admin: true,
+      render: pageDeviceLogs,
+      keys: "client logs atak error reports support",
+    },
+    { group: "Shared data", barIcon: "nav-shared" },
     { id: "files", title: "Files", icon: "files", render: pageFiles, keys: "data packages upload" },
     { id: "missions", title: "Missions", icon: "missions", render: pageMissions, keys: "data sync" },
     {
@@ -1475,7 +1575,7 @@
       render: pageFeeds,
       keys: "data feeds sensors inputs map layers tiles wms",
     },
-    { group: "Administration", admin: true },
+    { group: "Administration", barIcon: "nav-admin", admin: true },
     {
       id: "performance",
       title: "Performance",
@@ -1511,7 +1611,7 @@
     },
     { id: "settings", title: "Settings", icon: "settings", admin: true, render: pageSettings, keys: "configuration" },
     { id: "logs", title: "Logs", icon: "logs", admin: true, render: pageLogs, keys: "errors" },
-    { group: "Account" },
+    { group: "Account", bar: "none" },
     { id: "tokens", title: "API tokens", icon: "tokens", render: pageTokens, keys: "bearer scripts" },
     {
       id: "account",
@@ -1524,9 +1624,9 @@
   ];
 
   let alertEl = null;
-  let countEl = null;
   let countTimer = null;
   let liveEl = null;
+  let pageTitleEl = null;
   let OPS = null;
 
   const TEAM_COLORS = {
@@ -1576,19 +1676,39 @@
     }
   }
 
-  function popover(trigger, build, align) {
+  // Moves focus between a menu's items with the arrow, Home and End keys.
+  function moveMenuFocus(box, ev) {
+    const items = [...box.querySelectorAll(".menu-list a, .menu-list button")];
+    const current = items.indexOf(document.activeElement);
+    if (current < 0) return;
+    let next = -1;
+    if (ev.key === "ArrowDown") next = (current + 1) % items.length;
+    else if (ev.key === "ArrowUp") next = (current - 1 + items.length) % items.length;
+    else if (ev.key === "Home") next = 0;
+    else if (ev.key === "End") next = items.length - 1;
+    if (next < 0) return;
+    ev.preventDefault();
+    items[next].focus();
+  }
+
+  // Opens a flyout under a trigger, kept inside the bounds element, or a tool panel down the right of the map.
+  function popover(trigger, build, align, bounds) {
     let box = null;
+    const panel = align === "tool-panel" && bounds;
+    const host = () => (panel ? bounds.parentElement : trigger.parentNode);
     const close = () => {
       if (!box) return;
       box.remove();
       box = null;
+      if (panel) host().classList.remove("has-panel");
       trigger.setAttribute("aria-expanded", "false");
-      document.removeEventListener("mousedown", outside, true);
+      document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", close);
       S.modals.delete(close);
     };
     const place = () => {
+      if (panel) return;
       const r = box.getBoundingClientRect();
       let dx = 0;
       if (r.right > window.innerWidth - 8) dx = window.innerWidth - 8 - r.right;
@@ -1597,7 +1717,18 @@
         box.style.left = box.offsetLeft + dx + "px";
         box.style.right = "auto";
       }
-      box.style.maxHeight = Math.max(MIN_MENU_HEIGHT_PX, window.innerHeight - r.top - MENU_MARGIN_PX) + "px";
+      let top = r.top;
+      if (bounds) {
+        const limit = bounds.getBoundingClientRect();
+        const overflow = r.bottom - (limit.bottom - MENU_MARGIN_PX);
+        const room = r.top - (limit.top + MENU_MARGIN_PX);
+        const lift = Math.min(overflow, room);
+        if (lift > 0) {
+          box.style.top = box.offsetTop - lift + "px";
+          top -= lift;
+        }
+      }
+      box.style.maxHeight = Math.max(MIN_MENU_HEIGHT_PX, window.innerHeight - top - MENU_MARGIN_PX) + "px";
     };
     const outside = (ev) => {
       if (box && !box.contains(ev.target) && !trigger.contains(ev.target)) close();
@@ -1607,28 +1738,32 @@
         ev.preventDefault();
         close();
         trigger.focus();
+        return;
       }
+      if (box && box.contains(document.activeElement)) moveMenuFocus(box, ev);
     };
     trigger.setAttribute("aria-haspopup", "true");
     trigger.setAttribute("aria-expanded", "false");
-    trigger.addEventListener("click", () => {
-      if (box) return close();
+    const open = (focusFirstItem) => {
+      if (box) return;
       box = h(
         "div",
         { class: "pop " + (align || "left"), onclick: (ev) => ev.target.closest("a,[data-close]") && close() },
         build(close),
       );
-      trigger.parentNode.append(box);
+      host().append(box);
+      if (panel) host().classList.add("has-panel");
       place();
       trigger.setAttribute("aria-expanded", "true");
-      document.addEventListener("mousedown", outside, true);
+      document.addEventListener("pointerdown", outside, true);
       document.addEventListener("keydown", onKey, true);
-      window.addEventListener("resize", close);
+      if (!panel) window.addEventListener("resize", close);
       S.modals.add(close);
-      const first = box.querySelector("a,button,input,select");
-      if (first) first.focus();
-    });
-    return close;
+      const first = (box.querySelector(".panel-body") || box).querySelector("a,button,input,select");
+      if (first && focusFirstItem) first.focus();
+    };
+    trigger.addEventListener("click", () => (box ? close() : open(true)));
+    return { open: open, close: close, isOpen: () => box !== null };
   }
 
   function mark(size) {
@@ -1656,7 +1791,9 @@
   function setLive(on) {
     if (!liveEl) return;
     liveEl.classList.toggle("off", !on);
-    liveEl.title = on ? "Receiving live updates from the server" : "Live updates paused. Reconnecting to the server.";
+    liveEl.title = TR(
+      on ? "Receiving live updates from the server" : "Live updates paused. Reconnecting to the server.",
+    );
     clear(liveEl).append(
       h("span", { class: "dot", "aria-hidden": "true" }),
       h("span", { class: "lt" }, on ? "Live" : "Reconnecting"),
@@ -1685,10 +1822,12 @@
   }
 
   async function updateCount() {
-    if (!countEl || !S.me) return;
+    const countEls = document.querySelectorAll(".online-count");
+    if (!countEls.length || !S.me) return;
     try {
       const list = await api("GET", "/api/clients");
-      countEl.textContent = String(list.filter(isDevice).length);
+      const deviceCount = String(list.filter(isDevice).length);
+      for (const el of countEls) el.textContent = deviceCount;
     } catch (e) {
       // The count keeps its last value when the server cannot be reached.
     }
@@ -1820,7 +1959,7 @@
     let cur = null;
     for (const p of PAGES) {
       if (p.group) {
-        cur = p.admin && !S.me.admin ? null : { title: p.group, pages: [] };
+        cur = p.admin && !S.me.admin ? null : { title: p.group, barIcon: p.barIcon, bar: p.bar || "menu", pages: [] };
         if (cur) groups.push(cur);
         continue;
       }
@@ -1830,14 +1969,110 @@
     return groups.filter((g) => g.pages.length);
   }
 
-  function groupOf(page) {
-    if (page.id === "plugin") return "Plugins";
-    let group = "";
-    for (const p of PAGES) {
-      if (p.group) group = p.group;
-      if (p === page) break;
+  function menuLink(href, iconName, title, isCurrent) {
+    return h(
+      "a",
+      { href: href, role: "menuitem", "aria-current": isCurrent ? "page" : null },
+      icon(iconName, 16),
+      h("span", { class: "t" }, title),
+    );
+  }
+
+  // A solid top bar icon, sized and colored by the .nav-ico rules.
+  function topNavIcon(name) {
+    const svg = icon(name, ICON_SIZE_PX.toolbar);
+    svg.classList.add("nav-ico");
+    return svg;
+  }
+
+  let openSectionMenu = null;
+
+  // A top bar tab whose menu of pages opens on mouse hover or on click; pageIds lists the pages that mark it as current.
+  function topNavMenu(title, iconName, pageIds, buildLinks) {
+    const trigger = h(
+      "button",
+      { type: "button", class: "tab", "data-pages": pageIds, title: title, "aria-label": title },
+      topNavIcon(iconName),
+      h("span", { class: "tl" }, title),
+      icon("chevron", 12),
+    );
+    const menu = popover(trigger, () => h("div", { class: "menu-list", role: "menu" }, buildLinks()), "left");
+    const wrap = h("div", { class: "tabwrap" }, trigger);
+    let openedByHover = false;
+    let hoverTimer = null;
+    const afterDelay = (action, delayMs) => {
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(action, delayMs);
+    };
+    const openByHover = () => {
+      if (openSectionMenu && openSectionMenu !== menu) openSectionMenu.close();
+      openedByHover = true;
+      openSectionMenu = menu;
+      menu.open(false);
+    };
+    wrap.addEventListener("pointerenter", (ev) => {
+      if (ev.pointerType !== "mouse") return;
+      clearTimeout(hoverTimer);
+      if (menu.isOpen()) return;
+      const isSwitchingMenus = Boolean(openSectionMenu && openSectionMenu !== menu && openSectionMenu.isOpen());
+      afterDelay(openByHover, isSwitchingMenus ? 0 : MENU_HOVER_OPEN_MS);
+    });
+    wrap.addEventListener("pointerleave", (ev) => {
+      if (ev.pointerType !== "mouse") return;
+      if (!menu.isOpen()) clearTimeout(hoverTimer);
+      else if (openedByHover) afterDelay(() => menu.close(), MENU_HOVER_CLOSE_MS);
+    });
+    // Clicking a menu that hover opened keeps it open; otherwise the click opens or closes it as usual.
+    wrap.addEventListener(
+      "click",
+      (ev) => {
+        if (ev.target.closest(".pop")) return;
+        clearTimeout(hoverTimer);
+        const keepHoverMenuOpen = openedByHover && menu.isOpen();
+        openedByHover = false;
+        openSectionMenu = menu;
+        if (keepHoverMenuOpen) ev.stopPropagation();
+      },
+      true,
+    );
+    return wrap;
+  }
+
+  function buildTopNav() {
+    const topNav = h("nav", { class: "topnav", "aria-label": "Sections" });
+    for (const group of navGroups()) {
+      if (group.bar === "none") continue;
+      if (group.bar === "tabs") {
+        for (const page of group.pages)
+          topNav.append(
+            h(
+              "a",
+              {
+                class: "tab",
+                href: "#/" + page.id,
+                "data-pages": page.id,
+                title: page.title,
+                "aria-label": page.title,
+              },
+              topNavIcon(page.barIcon),
+              h("span", { class: "tl" }, page.title),
+            ),
+          );
+        continue;
+      }
+      const pageIds = group.pages.map((page) => page.id).join(" ");
+      topNav.append(
+        topNavMenu(group.title, group.barIcon, pageIds, () =>
+          group.pages.map((page) => menuLink("#/" + page.id, page.icon, page.title, page.id === S.page)),
+        ),
+      );
     }
-    return group;
+    return topNav;
+  }
+
+  function showPageTitle(title) {
+    document.title = TR(title);
+    if (pageTitleEl) pageTitleEl.textContent = TR(title);
   }
 
   function isDarkNow() {
@@ -1853,8 +2088,10 @@
     liveEl = h("span", { class: "live", role: "status" });
     setLive(!!(S.ws && S.ws.readyState === 1));
     const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+    const topNavQuery = window.matchMedia("(min-width: " + TOP_NAV_MIN_WIDTH_PX + "px)");
     let head, work;
     const setOpen = (open) => {
+      if (topNavQuery.matches) return;
       if (side.classList.contains("open") === open) return;
       side.classList.toggle("open", open);
       menuBtn.setAttribute("aria-expanded", String(open));
@@ -1885,68 +2122,29 @@
         setOpen(false);
       }
     });
-    const serverName = S.me.server || "GolangTAKServer";
     const nav = h("nav", { "aria-label": "Sections" });
-    const tabs = h("nav", { class: "tabs-top", "aria-label": "Sections" });
-    const addTab = (title, items) => {
-      const b = h(
-        "button",
-        { type: "button", class: "tab", "data-tab": title },
-        h("span", null, title),
-        icon("chevron", 14),
-      );
-      tabs.append(h("div", { class: "tabwrap" }, b));
-      popover(b, () =>
-        h(
-          "div",
-          { class: "menu-list", role: "menu" },
-          items.map((it) =>
-            h(
-              "a",
-              {
-                href: it.href,
-                role: "menuitem",
-                "data-page": it.page || "",
-                "aria-current": location.hash === it.href || location.hash.startsWith(it.href + "/") ? "page" : null,
-              },
-              icon(it.icon, 16),
-              h("span", { class: "t" }, it.title),
-            ),
-          ),
-        ),
-      );
-    };
-    tabs.append(h("a", { class: "tab", href: "#/map", "data-tab": "map" }, icon("map", 16), h("span", null, "Map")));
-    countEl = null;
+    const topNav = buildTopNav();
     for (const g of navGroups()) {
       nav.append(h("div", { class: "group" }, g.title));
       for (const p of g.pages) {
-        const count = p.count ? h("span", { class: "count", title: "Connected now" }) : null;
-        if (count) countEl = count;
+        const count = p.count ? h("span", { class: "count online-count", title: "Connected now" }) : null;
         nav.append(
           h(
             "a",
-            { href: "#/" + p.id, "data-page": p.id, onclick: () => setOpen(false) },
+            { href: "#/" + p.id, "data-page": p.id, title: p.title, onclick: () => setOpen(false) },
             icon(p.icon),
             h("span", { class: "t" }, p.title),
             count,
           ),
         );
       }
-      if (g.title === "Account") continue;
-      const items = g.pages
-        .filter((p) => p.id !== "map")
-        .map((p) => ({ href: "#/" + p.id, icon: p.icon, title: p.title, page: p.id }));
-      if (items.length) addTab(g.title, items);
     }
     const ribbon = h("div", { class: "ribbon" });
+    // Hides button labels when the command bar would overflow with them shown.
     const fit = () => {
-      const levels = ["tight", "narrow", "tiny"];
-      ribbon.classList.remove(...levels);
-      for (const l of levels) {
-        if (ribbon.scrollWidth <= ribbon.clientWidth) break;
-        ribbon.classList.add(l);
-      }
+      ribbon.classList.remove("tight");
+      const isOverflowing = ribbon.scrollWidth > ribbon.clientWidth;
+      ribbon.classList.toggle("tight", isOverflowing);
     };
     api("GET", "/api/plugin-pages")
       .then((list) => {
@@ -1968,9 +2166,10 @@
               h("span", { class: "t" }, p.page),
             ),
           );
-        addTab(
-          "Plugins",
-          list.map((p) => ({ href: "#/plugin/" + enc(p.name), icon: "plugins", title: p.page, page: "plugin" })),
+        topNav.append(
+          topNavMenu("Plugins", "nav-plugins", "plugin", () =>
+            list.map((p) => menuLink("#/plugin/" + enc(p.name), "plugins", p.page, false)),
+          ),
         );
         markPluginNav();
         markTabs();
@@ -1981,17 +2180,7 @@
       h(
         "div",
         { class: "side-head" },
-        h(
-          "a",
-          { class: "brand", href: "#/map", onclick: () => setOpen(false) },
-          mark(MARK_SIZE_PX.sidebar),
-          h(
-            "span",
-            null,
-            h("span", { class: "name" }, "GolangTAKServer"),
-            h("span", { class: "srv", title: serverName }, serverName),
-          ),
-        ),
+        h("span", { class: "srv" }, "Menu"),
         h(
           "button",
           {
@@ -2030,13 +2219,15 @@
       "button",
       {
         type: "button",
-        class: "icon-only ghost",
+        class: "find",
         onclick: openPalette,
         title: TR("Go to a page or setting") + (mac ? " (⌘K)" : " (Ctrl+K)"),
         "aria-label": "Go to a page or setting",
         "aria-keyshortcuts": mac ? "Meta+K" : "Control+K",
       },
-      icon("search", 18),
+      icon("search", 16),
+      h("span", { class: "ph" }, "Search pages and settings"),
+      h("kbd", null, mac ? "⌘K" : "Ctrl K"),
     );
     const themeBtn = h("button", {
       type: "button",
@@ -2064,7 +2255,6 @@
             { class: "menu-head" },
             h("b", null, S.me.user),
             h("small", null, S.me.admin ? "Administrator" : "User"),
-            h("small", { title: serverName }, serverName),
           ),
           h("a", { href: "#/account", role: "menuitem" }, icon("account", 16), h("span", { class: "t" }, "My account")),
           h("a", { href: "#/tokens", role: "menuitem" }, icon("tokens", 16), h("span", { class: "t" }, "API tokens")),
@@ -2094,19 +2284,29 @@
         "Skip to content",
       ),
       menuBtn,
-      h(
-        "a",
-        { class: "brand", href: "#/map", title: serverName },
-        mark(MARK_SIZE_PX.header),
-        h("span", { class: "name" }, "GolangTAKServer"),
-      ),
-      tabs,
       h("span", { class: "spacer" }),
-      liveEl,
-      dockBtn,
+      topNav,
       findBtn,
+      liveEl,
       themeBtn,
       h("div", { class: "tabwrap" }, userBtn),
+    );
+    pageTitleEl = h("span", { class: "ctx-title" });
+    const mapTools = h("div", { class: "ctx-tools" });
+    const contextBar = h(
+      "div",
+      { class: "ctxbar" },
+      pageTitleEl,
+      h("span", { class: "vsep", "aria-hidden": "true" }),
+      h(
+        "a",
+        { class: "ctx-meta", href: "#/clients", title: "Connected now" },
+        h("span", null, "Online now"),
+        h("b", { class: "online-count" }),
+      ),
+      h("span", { class: "spacer" }),
+      mapTools,
+      dockBtn,
     );
     const marking = (S.me.classification || "").trim();
     const level = /TOP SECRET/i.test(marking)
@@ -2119,16 +2319,22 @@
             ? "cui"
             : "u";
     const markEl = marking ? h("div", { class: "marking " + level, role: "note" }, marking) : null;
-    head = h("header", { class: "masthead" }, markEl, ribbon, alertEl);
+    head = h("header", { class: "masthead" }, markEl, ribbon, contextBar, alertEl);
     const main = h("main", { id: "main", tabindex: "-1" });
     work = h("div", { class: "work" }, main);
     const app = h("div", { class: "app" }, head, side, scrim);
+    topNavQuery.addEventListener("change", () => {
+      side.classList.remove("open");
+      menuBtn.setAttribute("aria-expanded", "false");
+      for (const el of [head, work, OPS && OPS.stage, OPS && OPS.panel]) if (el) el.inert = false;
+    });
     const setDock = (open) => {
       app.classList.toggle("dock-open", open);
       dockBtn.setAttribute("aria-pressed", String(open));
     };
     dockBtn.addEventListener("click", () => OPS.dock(!app.classList.contains("dock-open")));
     OPS = buildOps(setDock);
+    mapTools.append(OPS.tools);
     app.append(OPS.stage, OPS.panel, work);
     root.append(app);
     const sizeHead = () => app.style.setProperty("--head-h", head.offsetHeight + "px");
@@ -2156,38 +2362,966 @@
   }
 
   function markTabs() {
-    const page = PAGES.find((p) => p.id === S.page);
-    if (!page) return;
-    const group = groupOf(page);
-    for (const t of document.querySelectorAll(".tabs-top .tab")) {
-      const on = page.id === "map" ? t.dataset.tab === "map" : t.dataset.tab === group;
-      t.classList.toggle("active", on);
-      if (on) t.setAttribute("aria-current", "true");
-      else t.removeAttribute("aria-current");
-    }
     const app = document.querySelector(".app");
-    if (app) app.classList.toggle("on-map", page.id === "map");
+    if (app) app.classList.toggle("on-map", S.page === "map");
+    for (const tab of document.querySelectorAll(".topnav .tab")) {
+      const isCurrent = tab.dataset.pages.split(" ").includes(S.page);
+      tab.classList.toggle("active", isCurrent);
+      if (isCurrent && tab.tagName === "A") tab.setAttribute("aria-current", "page");
+      else tab.removeAttribute("aria-current");
+    }
+  }
+
+  // Google map types, keyed by the lyrs code their tile URLs use.
+  const GOOGLE_MAP_TYPES = [
+    { code: "s", title: "Satellite", isImagery: true },
+    { code: "y", title: "Hybrid (satellite with labels)", isImagery: true },
+    { code: "m", title: "Roadmap", isImagery: false },
+    { code: "p", title: "Terrain", isImagery: false },
+    { code: "t", title: "Terrain without labels", isImagery: false },
+    { code: "r", title: "Roadmap (alternative)", isImagery: false },
+    { code: "h", title: "Roads and labels only", isImagery: false },
+  ];
+  const GOOGLE_STYLE_PREFIX = "google:";
+  const GOOGLE_SATELLITE_STYLE = GOOGLE_STYLE_PREFIX + "s";
+  const GOOGLE_TILE_SUBDOMAINS = "0123";
+  const STOCK_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+  const OSM_STYLE = "osm";
+
+  function googleMapType(styleId) {
+    if (!styleId.startsWith(GOOGLE_STYLE_PREFIX)) return null;
+    return GOOGLE_MAP_TYPES.find((mapType) => GOOGLE_STYLE_PREFIX + mapType.code === styleId) || null;
+  }
+
+  // ATAK's scale bar keeps one length and shows the exact distance it spans.
+  const SCALE_BAR_PX = 136;
+  // Space between the map toolbar and the panels and details box that open below it.
+  const MAP_TOP_GAP_PX = 8;
+
+  function scaleText(meters) {
+    if (meters < METERS_PER_KM) return Math.round(meters) + " m";
+    const km = meters / METERS_PER_KM;
+    if (km < 10) return km.toFixed(2) + " km";
+    if (km < 100) return km.toFixed(1) + " km";
+    return Math.round(km) + " km";
+  }
+
+  // Returns where a drawing starts, from its points or, for freehand, its first stroke.
+  function firstShapePoint(sh) {
+    if (!sh) return null;
+    if (sh.points && sh.points.length) return sh.points[0];
+    if (sh.lines && sh.lines.length && sh.lines[0].length) return sh.lines[0][0];
+    return null;
+  }
+
+  function googleTileUrl(mapType) {
+    return "https://mt{s}.google.com/vt/lyrs=" + mapType.code + "&x={x}&y={y}&z={z}";
+  }
+
+  // Google satellite, unless the administrator pointed the server at its own tiles, as offline networks do.
+  function defaultMapStyle() {
+    const hasOwnTileServer = Boolean(S.me.tileUrl) && S.me.tileUrl !== STOCK_TILE_URL;
+    return hasOwnTileServer ? "auto" : GOOGLE_SATELLITE_STYLE;
+  }
+
+  // ATAK's drawing and spot map colors, as names and RGB hex.
+  const DRAW_COLORS = [
+    ["White", "ffffff"],
+    ["Yellow", "ffff00"],
+    ["Orange", "ff7700"],
+    ["Red", "ff0000"],
+    ["Magenta", "ff00ff"],
+    ["Purple", "800080"],
+    ["Blue", "0000ff"],
+    ["Cyan", "00ffff"],
+    ["Green", "00ff00"],
+    ["Brown", "a0714f"],
+    ["Black", "000000"],
+  ];
+  const DEFAULT_DRAW_COLOR = "ff0000";
+  const DEFAULT_ROUTE_COLOR = "ffffff";
+  const OPAQUE_PERCENT = 100;
+  const CHANNEL_MAX = 255;
+  // Fill opacity choices in percent, where ATAK fills new shapes at about 60.
+  const FILL_PERCENTS = [0, 20, 40, 60, 80, 100];
+  const DEFAULT_FILL_PERCENT = 60;
+  const LINE_WEIGHTS = [1, 2, 3, 4, 5, 6, 8, 10];
+  const DEFAULT_LINE_WEIGHT = 3;
+  const KEEP_CHOICES = [
+    ["60", "1 hour"],
+    ["1440", "1 day"],
+    ["10080", "7 days"],
+    ["43200", "30 days"],
+  ];
+  const DEFAULT_KEEP_MINUTES = "1440";
+  // The zoom the map moves to for a typed position, unless it is already closer.
+  const GO_TO_ZOOM = 16;
+  const SWATCH_PX = 26;
+  const OPAQUE_WHITE_ARGB = "-1";
+
+  // Turns RGB hex and an opacity in percent into the signed ARGB number TAK clients write.
+  function argbOf(hex, percent) {
+    const alpha = Math.round((percent * CHANNEL_MAX) / OPAQUE_PERCENT);
+    return (alpha << 24) | parseInt(hex, 16) | 0;
+  }
+
+  function cssOf(hex, percent) {
+    const n = parseInt(hex, 16);
+    const channels = [(n >> 16) & CHANNEL_MAX, (n >> 8) & CHANNEL_MAX, n & CHANNEL_MAX];
+    return "rgba(" + channels.join(",") + "," + percent / OPAQUE_PERCENT + ")";
+  }
+
+  // Reads a drawing's CSS color back into RGB hex and an opacity in percent.
+  function colorParts(css) {
+    const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/.exec(css || "");
+    if (!m) return null;
+    const hex = [m[1], m[2], m[3]].map((c) => Number(c).toString(16).padStart(2, "0")).join("");
+    const alpha = m[4] === undefined ? 1 : Number(m[4]);
+    return { hex: hex, percent: Math.round(alpha * OPAQUE_PERCENT) };
+  }
+
+  function nearestFillPercent(percent) {
+    return FILL_PERCENTS.reduce((best, p) => (Math.abs(p - percent) < Math.abs(best - percent) ? p : best));
+  }
+
+  // Each drawing tool's menu name, the name ATAK numbers new ones with, and what to tap.
+  const DRAW_KINDS = {
+    rectangle: { title: "Rectangle", name: "Rectangle", help: "Select two opposite corners", filled: true },
+    polygon: { title: "Polygon", name: "Shape", help: "Select each corner, then choose Finish", filled: true },
+    line: { title: "Line", name: "Shape", help: "Select each point, then choose Finish" },
+    freehand: { title: "Freehand", name: "Freehand", help: "Drag on the map to draw, then choose Finish" },
+    circle: {
+      title: "Circle",
+      name: "Drawing Circle",
+      help: "Select the center, then a point on the edge",
+      filled: true,
+      labels: true,
+    },
+    ellipse: {
+      title: "Ellipse",
+      name: "Ellipse",
+      help: "Select the center, the end of the long axis, then the width",
+      filled: true,
+    },
+    "range-bearing": { title: "Range and bearing line", name: "R&B", help: "Select the start, then the end" },
+    "range-ring": {
+      title: "Range ring",
+      name: "R&B Circle",
+      help: "Select the center, then a point on the ring",
+      labels: true,
+    },
+    route: { title: "Route", name: "Route", help: "Select each waypoint in order, then choose Finish" },
+    // ATAK's BP/HA is always its purple with a light fill, placed from the Mission palette.
+    bpha: { title: "BP/HA", name: "BP HA", help: "", filled: true, fillPercent: 15, color: "7f007f" },
+  };
+  const SHAPE_TOOLS = ["rectangle", "polygon", "line", "freehand", "circle", "ellipse"];
+  const RANGE_TOOLS = ["range-bearing", "range-ring"];
+  const LINE_STYLES = [
+    ["solid", "Solid"],
+    ["dashed", "Dashed"],
+    ["dotted", "Dotted"],
+  ];
+  // ATAK's north reference and range unit codes, and the names the map's readout uses for them.
+  const NORTH_REFS = [
+    ["0", "True north"],
+    ["1", "Magnetic north"],
+    ["2", "Grid north"],
+  ];
+  const RANGE_UNITS = [
+    ["1", "Metric"],
+    ["0", "Imperial"],
+    ["2", "Nautical"],
+  ];
+  const NORTH_REF_CODES = { true: "0", magnetic: "1", grid: "2" };
+  const RANGE_UNIT_CODES = { english: "0", metric: "1", nautical: "2" };
+  const ROUTE_METHODS = ["Driving", "Walking", "Flying", "Swimming", "Watercraft"];
+  // ATAK draws range and bearing lines against magnetic north in meters unless told otherwise.
+  const DEFAULT_NORTH_REF = "1";
+  const DEFAULT_RANGE_UNITS = "1";
+
+  // ATAK's marker subtypes, each the part of the CoT type after the affiliation letter.
+  const MARKER_SUBTYPES = [
+    ["G", "Ground"],
+    ["G-U-C-D", "Air Defense"],
+    ["G-E-W-A", "Anti-Aircraft Artillery"],
+    ["A", "Aircraft"],
+    ["G-U-C-F", "Artillery"],
+    ["G-I", "Building"],
+    ["G-E-X-M", "Mine"],
+    ["S", "Ship"],
+    ["G-U-C-I-d", "Sniper"],
+    ["G-U-C-D-M", "Surface to Air Missile"],
+    ["G-E-V-A-T", "Tank"],
+    ["G-U-C-I", "Troops"],
+    ["G-E-V", "Vehicles"],
+  ];
+  const DEFAULT_MARKER_SUBTYPE = "G";
+  // The affiliations in the order ATAK shows them, with the letter ATAK starts a dropped marker's name with.
+  const AFFILIATIONS = [
+    { code: "u", title: "Unknown", letter: "U" },
+    { code: "n", title: "Neutral", letter: "N" },
+    { code: "h", title: "Hostile", letter: "R" },
+    { code: "f", title: "Friendly", letter: "F" },
+  ];
+  const MISSION_POINTS = [
+    ["b-m-p-c-cp", "Control point"],
+    ["b-m-p-c-ip", "Initial point"],
+    ["bpha", "BP/HA"],
+    ["b-m-p-w-GOTO", "Waypoint"],
+    ["b-m-p-s-p-loc", "Sensor"],
+    ["b-m-p-s-p-op", "Observation post"],
+  ];
+  // The palettes ATAK's point dropper lists before its icon sets.
+  const PALETTES = [
+    ["markers", "Markers"],
+    ["mission", "Mission"],
+    ["spot", "Spot Map"],
+    ["vehicles", "Vehicle Models"],
+    ["reference", "Reference Point"],
+  ];
+  const DEFAULT_PALETTE = "markers";
+  const ICONSET_PALETTE = "set:";
+  const SPOT_TYPE = "b-m-p-s-m";
+  const VEHICLE_SWATCH_PX = 56;
+  const DEFAULT_VEHICLE_COLOR = "ffffff";
+  const DEFAULT_VEHICLE_GROUP = "Aircraft";
+  const DEFAULT_REFERENCE_BACKGROUND = "0000ff";
+  const DEFAULT_REFERENCE_TEXT = "ffffff";
+
+  // The next free number after a name ATAK counts up, such as Shape 3 after Shape 2, or 4 after 3 with no prefix.
+  function nextNumberedName(prefix) {
+    const lead = prefix ? prefix + " " : "";
+    let most = 0;
+    for (const v of S.events.values()) {
+      const name = v.callsign || "";
+      if (!name.startsWith(lead)) continue;
+      const n = Number(name.slice(lead.length));
+      if (name.length > lead.length && Number.isInteger(n)) most = Math.max(most, n);
+    }
+    return lead + (most + 1);
+  }
+
+  // ATAK names a dropped point by a lead, the day and the time, such as BADER.27.223010 or R.21.175526.
+  function timeStampedName(lead) {
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, "0");
+    const clock = two(now.getHours()) + two(now.getMinutes()) + two(now.getSeconds());
+    return lead + "." + two(now.getDate()) + "." + clock;
+  }
+
+  // Draws a point the way the map draws it, for the point dropper's buttons.
+  function pointSwatch(v) {
+    const ratio = window.devicePixelRatio || 1;
+    const size = Math.round(SWATCH_PX * ratio);
+    const c = h("canvas", { width: size, height: size, class: "point-swatch", "aria-hidden": "true" });
+    const ctx = c.getContext("2d");
+    ctx.scale(ratio, ratio);
+    const mid = SWATCH_PX / 2;
+    if (v.model) {
+      Vehicles.swatch(ctx, v.model.name, SWATCH_PX);
+      return c;
+    }
+    const style = TakPoints.styleOf(v, {});
+    if (style) TakPoints.draw(ctx, style, { v: v, label: "" }, mid, mid, null);
+    else MilSym.draw(ctx, v.type, mid, mid, MilSym.fitSize(v.type, SWATCH_PX - 4), "#000");
+    return c;
+  }
+
+  function choiceButton(picture, title, onclick) {
+    return h(
+      "button",
+      { type: "button", class: "point-choice", title: title, "data-close": "", onclick: onclick },
+      picture,
+      h("span", null, title),
+    );
+  }
+
+  function colorChoice(name, selectedHex) {
+    const known = DRAW_COLORS.some(([, hex]) => hex === selectedHex);
+    const colors = known ? DRAW_COLORS : [["Current color", selectedHex], ...DRAW_COLORS];
+    return h(
+      "div",
+      { class: "color-choice", role: "radiogroup", "aria-label": "Color" },
+      colors.map(([title, hex]) =>
+        h(
+          "label",
+          { class: "color-swatch", title: title },
+          h("input", { type: "radio", name: name, value: hex, checked: hex === selectedHex, "aria-label": title }),
+          h("i", { style: "background:#" + hex }),
+        ),
+      ),
+    );
+  }
+
+  // Returns where a drawing's points are, in the form the drawing endpoint takes them, for editing.
+  function drawingGeometry(v) {
+    const sh = v.shape;
+    if (sh.kind === "freehand") return { lines: sh.lines };
+    if (sh.radius) return { points: [[v.lat, v.lon]], radius: sh.radius, minor: sh.minor, angle: sh.angle };
+    if (sh.kind === "route") return { points: sh.points, names: sh.names };
+    return { points: sh.points };
+  }
+
+  function sketchReadout(measure) {
+    if (measure.range) return fmtDist(measure.range);
+    if (measure.minor) return fmtDist(measure.radius * 2) + " × " + fmtDist(measure.minor * 2);
+    if (measure.radius) return TR("Radius") + " " + fmtDist(measure.radius);
+    if (measure.length) return fmtDist(measure.length);
+    return "";
+  }
+
+  // The color a new drawing starts with: its kind's own color, white for a route, or the last one used.
+  function startColor(kind) {
+    const meta = DRAW_KINDS[kind];
+    if (meta.color) return meta.color;
+    if (kind === "route") return DEFAULT_ROUTE_COLOR;
+    return stored("draw-color", DEFAULT_DRAW_COLOR);
+  }
+
+  // The rows of the form that names and styles a drawing, starting from an existing drawing when editing.
+  function drawingFormRows(kind, existing, startName) {
+    const meta = DRAW_KINDS[kind];
+    const sh = existing ? existing.shape : null;
+    const stroke = (sh && colorParts(sh.stroke)) || { hex: startColor(kind) };
+    const name = existing ? existing.callsign : startName || nextNumberedName(meta.name);
+    const weight = String((sh && Math.round(sh.width)) || DEFAULT_LINE_WEIGHT);
+    const rows = [
+      field("Name", input("dname", name, { required: true })),
+      field("Color", colorChoice("dcolor", stroke.hex)),
+      field(
+        "Line weight",
+        select(
+          "dweight",
+          LINE_WEIGHTS.map((w) => [String(w), String(w)]),
+          weight,
+        ),
+      ),
+      field("Line style", select("dstyle", LINE_STYLES, (sh && sh.dash) || "solid")),
+    ];
+    if (meta.filled && !meta.fillPercent) {
+      const fill = sh && colorParts(sh.fill);
+      const percent = fill ? nearestFillPercent(fill.percent) : DEFAULT_FILL_PERCENT;
+      const choices = FILL_PERCENTS.map((p) => [String(p), p + "%"]);
+      choices[0] = ["0", "None"];
+      rows.push(field("Fill", select("dfill", choices, String(percent))));
+    }
+    if (meta.labels) {
+      const labelsOn = sh ? sh.labels : true;
+      rows.push(field("Labels", checkbox("dlabels", labelsOn, "Show the radius")));
+    }
+    if (kind === "range-bearing") {
+      const north = sh ? NORTH_REF_CODES[sh.northRef] || "0" : DEFAULT_NORTH_REF;
+      const units = sh ? RANGE_UNIT_CODES[sh.units] || "1" : DEFAULT_RANGE_UNITS;
+      rows.push(
+        field("North", select("dnorth", NORTH_REFS, north)),
+        field("Units", select("dunits", RANGE_UNITS, units)),
+      );
+    }
+    if (kind === "route") rows.push(field("Travel", select("dmethod", ROUTE_METHODS, ROUTE_METHODS[0])));
+    rows.push(
+      field("Remarks", input("drem", existing ? existing.remarks || "" : "")),
+      field("Keep for", select("dmin", KEEP_CHOICES, DEFAULT_KEEP_MINUTES)),
+    );
+    return rows;
+  }
+
+  // Reads the drawing form into the body the drawing endpoint takes.
+  function drawingRequest(kind, geometry, existing, f) {
+    const meta = DRAW_KINDS[kind];
+    const hex = f.querySelector('input[name="dcolor"]:checked').value;
+    const rangeBearing = kind === "range-bearing";
+    return Object.assign({}, geometry, {
+      uid: existing ? existing.uid : undefined,
+      kind: kind,
+      name: val(f, "dname"),
+      stroke: argbOf(hex, OPAQUE_PERCENT),
+      fill: meta.filled ? argbOf(hex, meta.fillPercent || num(f, "dfill")) : undefined,
+      weight: num(f, "dweight"),
+      style: val(f, "dstyle"),
+      labels: meta.labels ? val(f, "dlabels") : false,
+      northRef: rangeBearing ? num(f, "dnorth") : 0,
+      units: rangeBearing ? num(f, "dunits") : 0,
+      method: kind === "route" ? val(f, "dmethod") : undefined,
+      remarks: val(f, "drem"),
+      minutes: num(f, "dmin"),
+    });
+  }
+
+  // Asks for a dropped point's name and sends it to every device.
+  function markerForm(choice, lat, lon) {
+    const heading = input("mcourse", "0", { type: "number", min: 0, max: 360, step: 1, inputmode: "numeric" });
+    const f = h(
+      "form",
+      { class: "grid" },
+      field("Name", input("mname", choice.name(), { required: true })),
+      field("Position", h("span", { class: "mono" }, toMGRS(lat, lon) + "  " + fmtCoord(lat, lon))),
+      choice.model ? field("Heading", heading, "Degrees from true north") : null,
+      field("Remarks", input("mrem", "")),
+      field("Keep for", select("mmin", KEEP_CHOICES, DEFAULT_KEEP_MINUTES)),
+    );
+    const place = async () => {
+      await api("POST", "/api/markers", {
+        name: val(f, "mname"),
+        type: choice.type,
+        icon: choice.icon,
+        color: choice.color,
+        model: choice.model,
+        box: choice.box,
+        course: choice.model ? num(f, "mcourse") : undefined,
+        lat: lat,
+        lon: lon,
+        remarks: val(f, "mrem"),
+        minutes: num(f, "mmin"),
+      });
+      if (choice.placed) choice.placed();
+      toast("Marker sent to all devices");
+    };
+    modal("New marker", f, [{ label: "Cancel" }, { label: "Place marker", primary: true, run: place }]);
+  }
+
+  // Asks for a drawing's name and style and sends it, or saves changes to an existing drawing.
+  function drawingForm(map, kind, geometry, existing, startName) {
+    const f = h("form", { class: "grid" }, drawingFormRows(kind, existing, startName));
+    const keepsColor = kind !== "route" && !DRAW_KINDS[kind].color;
+    const send = async () => {
+      const body = drawingRequest(kind, geometry, existing, f);
+      if (keepsColor) store("draw-color", f.querySelector('input[name="dcolor"]:checked').value);
+      await api("POST", "/api/drawings", body);
+      toast(existing ? "Drawing updated on all devices" : "Drawing sent to all devices");
+    };
+    const clearSketch = () => {
+      map.sketch = null;
+      map.draw();
+    };
+    const actions = [{ label: "Cancel" }, { label: existing ? "Save" : "Send", primary: true, run: send }];
+    modal(existing ? "Edit drawing" : "New drawing", f, actions, clearSketch);
+  }
+
+  function iconChoice(set, ic, placePoint) {
+    const path = set.uid + "/" + ic.group + "/" + ic.name;
+    const name = ic.name.replace(/\.[a-z]+$/i, "");
+    const choice = {
+      type: ic.type || "a-u-G",
+      icon: path,
+      color: OPAQUE_WHITE_ARGB,
+      name: () => nextNumberedName(name),
+    };
+    return h(
+      "button",
+      {
+        type: "button",
+        class: "icon-choice",
+        title: name,
+        "aria-label": name,
+        "data-close": "",
+        onclick: () => placePoint(choice),
+      },
+      h("img", { src: TakPoints.iconUrl(path), alt: "", loading: "lazy", width: 24, height: 24 }),
+    );
+  }
+
+  // One icon set: one of its groups or a search, and the matching icons.
+  function iconSetPicker(set, placePoint) {
+    const groupSel = h("select", { id: "iconset-group", "aria-label": "Group" });
+    const search = h("input", { type: "search", placeholder: "Search icons", "aria-label": "Search icons" });
+    const grid = h("div", { class: "icon-grid" });
+    const groups = [...new Set(set.icons.map((ic) => ic.group))].sort();
+    groupSel.append(...groups.map((g) => h("option", { value: g }, g || "-")));
+    const fillIcons = () => {
+      const words = search.value.trim().toLowerCase();
+      const matches = (ic) => (words ? ic.name.toLowerCase().includes(words) : ic.group === groupSel.value);
+      clear(grid).append(...set.icons.filter(matches).map((ic) => iconChoice(set, ic, placePoint)));
+    };
+    groupSel.addEventListener("change", fillIcons);
+    search.addEventListener("input", fillIcons);
+    fillIcons();
+    return h("div", { class: "iconset-pick" }, h("div", { class: "iconset-row" }, groupSel, search), grid);
+  }
+
+  // Loads the list of icon sets once and keeps it, with the error when it could not load.
+  function loadIconSets(cache) {
+    if (cache.sets) return Promise.resolve(cache.sets);
+    return api("GET", "/api/iconsets")
+      .then((sets) => {
+        cache.sets = sets;
+        return sets;
+      })
+      .catch((e) => {
+        cache.error = e.message;
+      });
+  }
+
+  function checkedHex(group) {
+    return group.querySelector("input:checked").value;
+  }
+
+  function markerChoice(aff, subtype, placePoint) {
+    const type = "a-" + aff.code + "-" + subtype;
+    const choice = {
+      type: type,
+      icon: "COT_MAPPING_2525C/a-" + aff.code + "/" + type,
+      color: OPAQUE_WHITE_ARGB,
+      name: () => timeStampedName(aff.letter),
+    };
+    return choiceButton(pointSwatch({ type: type }), aff.title, () => placePoint(choice));
+  }
+
+  // ATAK's Markers palette: the four affiliations of one subtype, such as a hostile tank.
+  function markersPalette(placePoint) {
+    const subtype = select("marker-subtype", MARKER_SUBTYPES, stored("marker-subtype", DEFAULT_MARKER_SUBTYPE));
+    subtype.setAttribute("aria-label", TR("Subtype"));
+    const grid = h("div", { class: "point-grid" });
+    const fill = () => clear(grid).append(...AFFILIATIONS.map((aff) => markerChoice(aff, subtype.value, placePoint)));
+    subtype.addEventListener("change", () => {
+      store("marker-subtype", subtype.value);
+      fill();
+    });
+    fill();
+    return h("div", { class: "drop-form" }, grid, subtype);
+  }
+
+  function battlePositionSwatch() {
+    return h("span", { class: "bpha-swatch", "aria-hidden": "true" });
+  }
+
+  function missionChoice([type, title], placePoint, drawAt) {
+    if (type === "bpha") {
+      const choice = {
+        name: () => nextNumberedName(DRAW_KINDS.bpha.name),
+        picture: battlePositionSwatch,
+        place(lat, lon) {
+          drawAt("bpha", { points: [[lat, lon]] }, this.name());
+        },
+      };
+      return choiceButton(battlePositionSwatch(), title, () => placePoint(choice));
+    }
+    const choice = { type: type, color: OPAQUE_WHITE_ARGB, name: () => timeStampedName(S.me.user) };
+    return choiceButton(pointSwatch({ type: type }), title, () => placePoint(choice));
+  }
+
+  function spotChoice([title, hex], placePoint) {
+    const argb = String(argbOf(hex, OPAQUE_PERCENT));
+    const spot = { type: SPOT_TYPE, icon: "COT_MAPPING_SPOTMAP/" + SPOT_TYPE + "/" + argb, color: argb };
+    const choice = Object.assign({ name: () => nextNumberedName(title.charAt(0)) }, spot);
+    return choiceButton(pointSwatch(spot), title, () => placePoint(choice));
+  }
+
+  function labelChoice(placePoint) {
+    const choice = {
+      type: SPOT_TYPE,
+      icon: "COT_MAPPING_SPOTMAP/" + SPOT_TYPE + "/LABEL",
+      color: OPAQUE_WHITE_ARGB,
+      name: () => nextNumberedName(""),
+    };
+    const picture = h("span", { class: "label-swatch", "aria-hidden": "true" }, "Aa");
+    return choiceButton(picture, "Label", () => placePoint(choice));
+  }
+
+  function vehicleChoice(m, settings, placePoint) {
+    const pick = () => {
+      const hex = checkedHex(settings.colors);
+      store("vehicle-color", hex);
+      placePoint({
+        type: "u-d-v-m",
+        model: { name: m.name, category: m.group, outline: settings.outline.checked, height: m.height },
+        color: String(argbOf(hex, OPAQUE_PERCENT)),
+        name: () => m.name,
+      });
+    };
+    const picture = h("canvas", { class: "vehicle-swatch", "aria-hidden": "true" });
+    const ratio = window.devicePixelRatio || 1;
+    picture.width = picture.height = Math.round(VEHICLE_SWATCH_PX * ratio);
+    const ctx = picture.getContext("2d");
+    ctx.scale(ratio, ratio);
+    Vehicles.swatch(ctx, m.name, VEHICLE_SWATCH_PX);
+    return choiceButton(picture, m.name, pick);
+  }
+
+  // ATAK's Vehicle Models palette: a group of models drawn at their real size, in a color or as outlines.
+  function vehiclePalette(placePoint) {
+    const group = select(
+      "vehicle-group",
+      Vehicles.groups.map((g) => [g, g]),
+      stored("vehicle-group", DEFAULT_VEHICLE_GROUP),
+    );
+    group.setAttribute("aria-label", TR("Vehicle group"));
+    const outlineRow = checkbox("vehicle-outline", stored("vehicle-outline", "off") === "on", "Outline only");
+    const settings = {
+      colors: colorChoice("vehicle-color", stored("vehicle-color", DEFAULT_VEHICLE_COLOR)),
+      outline: outlineRow.querySelector("input"),
+    };
+    settings.outline.addEventListener("change", () =>
+      store("vehicle-outline", settings.outline.checked ? "on" : "off"),
+    );
+    const grid = h("div", { class: "point-grid vehicle-grid" });
+    const fill = () =>
+      clear(grid).append(...Vehicles.list(group.value).map((m) => vehicleChoice(m, settings, placePoint)));
+    group.addEventListener("change", () => {
+      store("vehicle-group", group.value);
+      fill();
+    });
+    fill();
+    return h(
+      "div",
+      { class: "drop-form" },
+      h("div", { class: "iconset-row" }, group, outlineRow),
+      settings.colors,
+      grid,
+    );
+  }
+
+  // ATAK's Reference Point palette: name boxes in chosen colors, named by the prefix and index.
+  function referencePalette(placePoint, naming, close) {
+    const background = colorChoice("ref-bg", stored("ref-bg", DEFAULT_REFERENCE_BACKGROUND));
+    const text = colorChoice("ref-fg", stored("ref-fg", DEFAULT_REFERENCE_TEXT));
+    const start = () => {
+      if (!naming.isSet()) {
+        toast("Set a prefix and an index first, such as A and 1", true);
+        return;
+      }
+      const backgroundHex = checkedHex(background);
+      const textHex = checkedHex(text);
+      store("ref-bg", backgroundHex);
+      store("ref-fg", textHex);
+      const box = { background: argbOf(backgroundHex, OPAQUE_PERCENT), text: argbOf(textHex, OPAQUE_PERCENT) };
+      const picture = () =>
+        h("span", { class: "label-swatch", style: "background:#" + backgroundHex + ";color:#" + textHex }, "A1");
+      close();
+      placePoint({ type: SPOT_TYPE, color: String(box.background), box: box, name: () => "", picture: picture });
+    };
+    return h(
+      "div",
+      { class: "drop-form" },
+      h("div", { class: "drop-label" }, "Background"),
+      background,
+      h("div", { class: "drop-label" }, "Text"),
+      text,
+      h("button", { type: "button", class: "primary small", onclick: start }, "Place reference point"),
+    );
+  }
+
+  // The dropper's prefix and index, which ATAK uses in place of a point's usual name and counts up.
+  function dropNaming(palette) {
+    const prefixKey = "drop-prefix-" + palette;
+    const indexKey = "drop-index-" + palette;
+    const prefix = input("drop-prefix", stored(prefixKey, ""), { placeholder: "Prefix", "aria-label": "Name prefix" });
+    const index = input("drop-index", stored(indexKey, ""), {
+      placeholder: "Index",
+      "aria-label": "Starting number",
+      inputmode: "numeric",
+    });
+    prefix.addEventListener("input", () => store(prefixKey, prefix.value));
+    index.addEventListener("input", () => store(indexKey, index.value));
+    const isSet = () => prefix.value.trim() !== "" && /^\d+$/.test(index.value.trim());
+    return {
+      row: h("div", { class: "drop-naming" }, prefix, index),
+      isSet: isSet,
+      // Gives a choice the prefixed name while one is set, and counts the index up once the point is placed.
+      apply(choice) {
+        if (!isSet()) return choice;
+        const name = prefix.value.trim() + " " + index.value.trim();
+        const placed = () => store(indexKey, String(Number(index.value.trim()) + 1));
+        return Object.assign({}, choice, { name: () => name, placed: placed });
+      },
+    };
+  }
+
+  function paletteBody(key, place, naming, tools, close) {
+    if (key === "markers") return markersPalette(place);
+    if (key === "mission")
+      return h(
+        "div",
+        { class: "point-grid" },
+        MISSION_POINTS.map((item) => missionChoice(item, place, tools.drawAt)),
+      );
+    if (key === "spot")
+      return h(
+        "div",
+        { class: "point-grid" },
+        DRAW_COLORS.map((color) => spotChoice(color, place)),
+        labelChoice(place),
+      );
+    if (key === "vehicles") return vehiclePalette(place);
+    if (key === "reference") return referencePalette(place, naming, close);
+    const set = (tools.cache.sets || []).find((s) => ICONSET_PALETTE + s.uid === key);
+    if (set) return iconSetPicker(set, place);
+    return h("p", { class: "hint" }, tools.cache.error || "Loading icon sets");
+  }
+
+  // ATAK's point dropper: one palette at a time, from the built-in palettes and the uploaded icon sets.
+  function pointDropper(tools, close) {
+    const paletteSel = h("select", { id: "drop-palette", "aria-label": "Palette" });
+    const namingSlot = h("div");
+    const body = h("div", { class: "drop-body" });
+    const fillPalettes = () => {
+      const wanted = stored("drop-palette", DEFAULT_PALETTE);
+      const sets = tools.cache.sets || [];
+      const options = PALETTES.concat(sets.map((set) => [ICONSET_PALETTE + set.uid, set.name]));
+      clear(paletteSel).append(...options.map(([v, t]) => h("option", { value: v, selected: v === wanted }, t)));
+      if (tools.cache.sets && !sets.length)
+        paletteSel.append(h("option", { disabled: true }, "No icon sets uploaded yet"));
+    };
+    const render = () => {
+      const naming = dropNaming(paletteSel.value);
+      const place = (choice) => tools.placePoint(naming.apply(choice));
+      clear(namingSlot).append(naming.row);
+      clear(body).append(paletteBody(paletteSel.value, place, naming, tools, close));
+    };
+    paletteSel.addEventListener("change", () => {
+      store("drop-palette", paletteSel.value);
+      render();
+    });
+    fillPalettes();
+    render();
+    if (!tools.cache.sets)
+      loadIconSets(tools.cache).then(() => {
+        fillPalettes();
+        render();
+      });
+    return h("div", { class: "tools-pop" }, h("div", { class: "drop-head" }, paletteSel), namingSlot, body);
+  }
+
+  // Moves the map to a typed MGRS reference or latitude and longitude.
+  function goToForm(map, close) {
+    const q = h("input", {
+      type: "search",
+      id: "goto-q",
+      placeholder: "MGRS or latitude, longitude",
+      "aria-label": "Position",
+      autocomplete: "off",
+    });
+    const status = h("div", { class: "hint", role: "status" });
+    const submit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const r = await api("GET", "/api/goto?q=" + enc(q.value));
+        map.setView(r.lat, r.lon, Math.max(map.zoom, GO_TO_ZOOM));
+        close();
+      } catch (e) {
+        status.textContent = e.message;
+      }
+    };
+    return h(
+      "form",
+      { class: "goto-pop", onsubmit: submit },
+      h("label", { for: "goto-q" }, "Go to"),
+      h("div", { class: "goto-row" }, q, h("button", { type: "submit", class: "primary small" }, "Go")),
+      status,
+    );
+  }
+
+  function railButton(label, ic, onclick) {
+    return h(
+      "button",
+      { type: "button", class: "icon-only rail-btn", title: label, "aria-label": label, onclick: onclick },
+      icon(ic, ICON_SIZE_PX.toolbar),
+    );
+  }
+
+  // A map tool that opens as a panel down the right of the map below the toolbar, as ATAK's tools do.
+  function railFlyout(label, ic, build, bounds) {
+    const button = railButton(label, ic, null);
+    const closeButton = h(
+      "button",
+      {
+        type: "button",
+        class: "icon-only ghost small",
+        title: "Close",
+        "aria-label": "Close " + label,
+        "data-close": "",
+      },
+      icon("close", 16),
+    );
+    const panel = (close) => [
+      h("div", { class: "panel-head" }, h("span", { class: "panel-title" }, label), closeButton),
+      h("div", { class: "panel-body" }, build(close)),
+    ];
+    popover(button, panel, "tool-panel", bounds);
+    return button;
+  }
+
+  // The pointer handlers that feed map input into a sketch while it is drawn.
+  function sketchPointer(sketch, refresh, onTap) {
+    const then = (change) => (lat, lon) => {
+      change(lat, lon);
+      refresh();
+    };
+    return {
+      drags: sketch.drags,
+      tap: onTap,
+      hover: then((lat, lon) => sketch.hover(lat, lon)),
+      dragStart: then((lat, lon) => sketch.startStroke(lat, lon)),
+      drag: then((lat, lon) => sketch.extendStroke(lat, lon)),
+      dragEnd: then(() => sketch.endStroke()),
+    };
+  }
+
+  // Starts drawing one kind of shape, with a live preview and readout until the drawing form opens.
+  function startDrawing(map, kind, controls) {
+    const startHex = kind === "route" ? DEFAULT_ROUTE_COLOR : stored("draw-color", DEFAULT_DRAW_COLOR);
+    const sketch = new MapSketch.Sketch(kind, {
+      stroke: cssOf(startHex, OPAQUE_PERCENT),
+      fill: DRAW_KINDS[kind].filled ? cssOf(startHex, DEFAULT_FILL_PERCENT) : "",
+      width: DEFAULT_LINE_WEIGHT,
+      dash: "solid",
+      northRef: "magnetic",
+      units: "metric",
+    });
+    let declination = null;
+    const readout = h("span", { class: "hint-measure mono" });
+    const undoBtn = h("button", { type: "button", class: "small", onclick: () => session.undo() }, "Undo");
+    const finishBtn = h(
+      "button",
+      { type: "button", class: "small primary", onclick: () => session.finish() },
+      "Finish",
+    );
+    const magnetic = (trueBearing) => {
+      if (declination === null) return trueBearing;
+      return MapSketch.normalizeDegrees(trueBearing - declination);
+    };
+    const refresh = () => {
+      map.sketch = { marker: sketch.preview(magnetic), handles: sketch.handles() };
+      readout.textContent = sketchReadout(sketch.measure());
+      finishBtn.disabled = !sketch.ready();
+      undoBtn.disabled = sketch.isEmpty();
+      map.draw();
+    };
+    const session = {
+      undo: () => {
+        sketch.undo();
+        refresh();
+      },
+      finish: () => {
+        if (!sketch.ready()) return;
+        controls.stop();
+        drawingForm(map, kind, sketch.geometry(), null);
+      },
+    };
+    const loadDeclination = (lat, lon) =>
+      api("GET", "/api/declination?lat=" + lat + "&lon=" + lon)
+        .then((r) => {
+          declination = r.declination;
+          refresh();
+        })
+        .catch(() => {});
+    const onTap = (lat, lon) => {
+      if (kind === "range-bearing" && sketch.isEmpty()) loadDeclination(lat, lon);
+      if (sketch.tap(lat, lon)) session.finish();
+      else refresh();
+    };
+    const handFinished = !MapSketch.TOOLS[kind].taps;
+    controls.begin(session, DRAW_KINDS[kind].help, [readout, undoBtn, handFinished ? finishBtn : null]);
+    map.tool = sketchPointer(sketch, refresh, onTap);
+    refresh();
+  }
+
+  // The map's ATAK tools: go to, the point dropper, drawing, range and bearing, and routes.
+  function buildMapTools(map, canvas, hint) {
+    let active = null;
+    const iconsetCache = { sets: null, error: "" };
+
+    const stop = () => {
+      map.tool = null;
+      canvas.classList.remove("placing");
+      hint.hidden = true;
+      clear(hint);
+      active = null;
+      document.removeEventListener("keydown", onKey);
+      S.modals.delete(cancel);
+    };
+    const cancel = () => {
+      stop();
+      map.sketch = null;
+      map.draw();
+    };
+    const onKey = (ev) => {
+      if (!active || (ev.target.closest && ev.target.closest("input,textarea,select"))) return;
+      const undoKey = ev.key === "Backspace" || (ev.key === "z" && (ev.ctrlKey || ev.metaKey));
+      if (ev.key === "Escape") cancel();
+      else if (ev.key === "Enter" && active.finish) active.finish();
+      else if (undoKey && active.undo) {
+        ev.preventDefault();
+        active.undo();
+      }
+    };
+    const begin = (session, text, extras) => {
+      cancel();
+      active = session;
+      canvas.classList.add("placing");
+      document.addEventListener("keydown", onKey);
+      S.modals.add(cancel);
+      clear(hint).append(
+        h("span", { class: "hint-text" }, text),
+        ...extras.filter(Boolean),
+        h("button", { type: "button", class: "small", onclick: cancel }, "Cancel"),
+      );
+      hint.hidden = false;
+    };
+
+    const placePoint = (choice) => {
+      const swatch = choice.picture ? choice.picture() : pointSwatch(choice);
+      begin({}, "Select a spot on the map to place the marker", [swatch]);
+      map.tool = {
+        drags: false,
+        tap: (lat, lon) => {
+          stop();
+          if (choice.place) choice.place(lat, lon);
+          else markerForm(choice, lat, lon);
+        },
+        hover: () => {},
+      };
+    };
+    const drawAt = (kind, geometry, name) => drawingForm(map, kind, geometry, null, name);
+
+    const draw = (kind) => startDrawing(map, kind, { begin: begin, stop: stop });
+
+    const toolList = (kinds) =>
+      h(
+        "div",
+        { class: "menu-list tool-list" },
+        kinds.map((kind) =>
+          h("button", { type: "button", "data-close": "", onclick: () => draw(kind) }, DRAW_KINDS[kind].title),
+        ),
+      );
+
+    return {
+      buttons: [
+        railFlyout("Go to coordinates", "crosshair", (close) => goToForm(map, close), canvas),
+        railFlyout(
+          "Add marker",
+          "pin",
+          (close) => pointDropper({ cache: iconsetCache, placePoint: placePoint, drawAt: drawAt }, close),
+          canvas,
+        ),
+        railFlyout("Draw", "shapes", () => toolList(SHAPE_TOOLS), canvas),
+        railFlyout("Range and bearing", "ruler", () => toolList(RANGE_TOOLS), canvas),
+        railButton("Route", "route", () => draw("route")),
+      ],
+      cancel: cancel,
+      editDrawing: (v) => drawingForm(map, v.shape.bpha ? "bpha" : v.shape.kind, drawingGeometry(v), v),
+    };
   }
 
   function buildOps(onDock) {
-    const canvas = h("canvas", { role: "application", "aria-label": "Map. Drag to pan, scroll or pinch to zoom." });
+    const canvas = h("canvas", {
+      class: "map-canvas",
+      role: "application",
+      "aria-label": "Map. Drag to pan, scroll or pinch to zoom.",
+    });
     const infoBox = h("div", { class: "map-info" });
-    const cursorEl = h("div", { class: "hud-cursor", title: "Map centre, or the pointer when it is over the map" });
+    const cursorEl = h("div", { class: "hud-cursor", title: "Map center, or the pointer when it is over the map" });
     const countLine = h("div", { class: "hud-count" });
     const attr = h("div", { class: "map-attr" });
-    const hint = h(
-      "div",
-      { class: "map-hint", hidden: true },
-      h("span", null, "Click the map to place the marker"),
-      h("button", { type: "button", class: "small", onclick: () => setAdd(false) }, "Cancel"),
-    );
-    let style = stored("map-style", "auto");
+    const hint = h("div", { class: "map-hint", hidden: true, role: "status" });
+    let style = stored("map-style", defaultMapStyle());
     let symbology = stored("map-symbols", "2525");
+    let usersAsSymbols = stored("map-users-as-symbols", "on") === "on";
     let showTracks = false;
-    let addMode = false;
     let tileLayers = [];
     let fitted = false;
     const mapLook = () => {
+      const googleType = googleMapType(style);
+      if (googleType) return ["none", googleType.isImagery];
       if (style.startsWith("layer:")) return ["none", isDarkNow()];
       let s = style;
       if (style === "auto") s = isDarkNow() ? "dark" : "light";
@@ -2196,12 +3330,21 @@
       return ["none", isDarkNow()];
     };
     const [tf, dk] = mapLook();
-    const map = new SlippyMap(canvas, { tileUrl: S.me.tileUrl, lat: 20, lon: 0, zoom: 3, tileFilter: tf, dark: dk });
+    const map = new SlippyMap(canvas, { lat: 20, lon: 0, zoom: 3, tileFilter: tf, dark: dk });
     map.symbology = symbology;
+    map.usersAsSymbols = usersAsSymbols;
     const applyBase = () => {
-      const l = tileLayers.find((x) => "layer:" + x.uid === style);
-      map.setTileUrl(l ? l.url : S.me.tileUrl);
-      const url = l ? l.url : S.me.tileUrl || "";
+      const googleType = googleMapType(style);
+      if (googleType) {
+        map.setTileUrl(googleTileUrl(googleType), GOOGLE_TILE_SUBDOMAINS);
+        attr.textContent = TR("Map data © Google");
+        return;
+      }
+      const tileLayer = tileLayers.find((layer) => "layer:" + layer.uid === style);
+      let url = S.me.tileUrl || "";
+      if (style === OSM_STYLE) url = STOCK_TILE_URL;
+      else if (tileLayer) url = tileLayer.url;
+      map.setTileUrl(url);
       attr.textContent = url.includes("openstreetmap") ? TR("Map data © OpenStreetMap contributors") : "";
     };
     applyBase();
@@ -2217,66 +3360,85 @@
       })
       .catch(() => {});
 
-    const railBtn = (label, ic, fn) =>
-      h(
-        "button",
-        { type: "button", class: "icon-only", title: label, "aria-label": label, onclick: fn },
-        icon(ic, ICON_SIZE_PX.toolbar),
-      );
-    const addBtn = railBtn("Add marker", "pin", () => setAdd(!addMode));
-    const tracksBtn = railBtn("Tracks (last hour)", "route", () => {
+    const tools = buildMapTools(map, canvas, hint);
+    const tracksBtn = railButton("Tracks (last hour)", "trail", () => {
       showTracks = !showTracks;
       tracksBtn.setAttribute("aria-pressed", String(showTracks));
       loadTracks();
     });
     tracksBtn.setAttribute("aria-pressed", "false");
-    addBtn.setAttribute("aria-pressed", "false");
-    const setAdd = (on) => {
-      addMode = on;
-      addBtn.setAttribute("aria-pressed", String(on));
-      hint.hidden = !on;
-      canvas.classList.toggle("placing", on);
-    };
     const rail = h(
       "div",
-      { class: "rail", role: "toolbar", "aria-label": "Map tools", "aria-orientation": "vertical" },
-      railBtn("Zoom in", "plus", () => map.zoomAt(1)),
-      railBtn("Zoom out", "minus", () => map.zoomAt(-1)),
-      railBtn("Show all", "fit", () => fitAll(true)),
-      h("span", { class: "sep" }),
-      addBtn,
-      tracksBtn,
+      { class: "rail", role: "toolbar", "aria-label": "Map tools", "aria-orientation": "horizontal" },
+      h(
+        "div",
+        { class: "rail-group" },
+        railButton("Zoom in", "plus", () => map.zoomAt(1)),
+        railButton("Zoom out", "minus", () => map.zoomAt(-1)),
+        railButton("Show all", "fit", () => fitAll(true)),
+      ),
+      h("div", { class: "rail-group" }, tools.buttons),
+      h("div", { class: "rail-group" }, tracksBtn),
     );
 
-    const layersBtn = railBtn("Layers", "layers", () => {});
-    popover(
-      layersBtn,
-      () => {
-        const sel = select(
-          "mapstyle",
-          [
-            ["auto", "Match theme"],
-            ["dark", "Dark"],
-            ["light", "Light"],
-            ["color", "Color"],
+    const baseMapGroups = () => {
+      const groups = [
+        {
+          title: "Google",
+          choices: GOOGLE_MAP_TYPES.map((mapType) => ({
+            style: GOOGLE_STYLE_PREFIX + mapType.code,
+            title: mapType.title,
+          })),
+        },
+        { title: "OpenStreetMap", choices: [{ style: OSM_STYLE, title: "OpenStreetMap" }] },
+        {
+          title: "Server map",
+          choices: [
+            { style: "auto", title: "Match theme" },
+            { style: "dark", title: "Dark" },
+            { style: "light", title: "Light" },
+            { style: "color", title: "Color" },
           ],
-          style,
-        );
-        if (tileLayers.length)
-          sel.append(
-            h(
-              "optgroup",
-              { label: "Map layers" },
-              tileLayers.map((l) => h("option", { value: "layer:" + l.uid }, l.name)),
-            ),
-          );
-        sel.value = style;
-        sel.addEventListener("change", () => {
-          style = sel.value;
-          store("map-style", style);
-          applyBase();
-          map.setStyle(...mapLook());
+        },
+      ];
+      if (tileLayers.length)
+        groups.push({
+          title: "Map layers",
+          choices: tileLayers.map((layer) => ({ style: "layer:" + layer.uid, title: layer.name })),
         });
+      return groups;
+    };
+    const baseMapList = () =>
+      h(
+        "div",
+        { class: "menu-list", role: "group", "aria-label": "Base map" },
+        baseMapGroups().map((group) => [
+          h("div", { class: "menu-group" }, group.title),
+          group.choices.map((choice) =>
+            h(
+              "button",
+              {
+                type: "button",
+                "aria-pressed": String(choice.style === style),
+                "data-close": "1",
+                onclick: () => chooseStyle(choice.style),
+              },
+              icon("check", 16),
+              h("span", { class: "t" }, choice.title),
+            ),
+          ),
+        ]),
+      );
+    const baseBtn = h(
+      "button",
+      { type: "button", class: "ghost", title: "Base map and symbols" },
+      icon("layers", 16),
+      h("span", { class: "lbl" }, "Base map"),
+      icon("chevron", 12),
+    );
+    popover(
+      baseBtn,
+      () => {
         const sym = checkbox("milsym", symbology !== "simple", "MIL-STD-2525 symbols");
         sym.querySelector("input").addEventListener("change", (ev) => {
           symbology = ev.target.checked ? "2525" : "simple";
@@ -2284,13 +3446,20 @@
           store("map-symbols", symbology);
           map.draw();
         });
+        const users = checkbox("users-as-symbols", usersAsSymbols, "Show users as symbols");
+        users.querySelector("input").addEventListener("change", (ev) => {
+          usersAsSymbols = ev.target.checked;
+          map.usersAsSymbols = usersAsSymbols;
+          store("map-users-as-symbols", usersAsSymbols ? "on" : "off");
+          map.draw();
+        });
         return h(
           "div",
           { class: "layers-pop" },
-          h("div", { class: "pop-title" }, "Layers"),
-          h("label", { for: "mapstyle", class: "pop-label" }, "Base map"),
-          sel,
+          baseMapList(),
+          h("div", { class: "menu-group" }, "Symbols"),
           sym,
+          users,
           h("div", { class: "pop-label" }, "Affiliation"),
           h(
             "div",
@@ -2305,38 +3474,68 @@
           ),
         );
       },
-      "beside",
+      "right",
     );
-    rail.append(h("span", { class: "sep" }), h("div", { class: "tabwrap" }, layersBtn));
+    const chooseStyle = (nextStyle) => {
+      style = nextStyle;
+      store("map-style", style);
+      applyBase();
+      map.setStyle(...mapLook());
+    };
 
+    const scaleLabel = h("span", { class: "label" });
+    const scaleBar = h(
+      "div",
+      { class: "hud-scale", style: "width:" + SCALE_BAR_PX + "px" },
+      h("span", { class: "line" }),
+      scaleLabel,
+    );
+    const updateScale = () => {
+      scaleLabel.textContent = scaleText(SCALE_BAR_PX / map.metersToPx(map.lat, 1));
+    };
+
+    const mapTop = h("div", { class: "map-top" }, rail, hint);
     const stage = h(
       "div",
       { class: "stage" },
       canvas,
-      rail,
+      mapTop,
       infoBox,
-      hint,
-      h("div", { class: "hud" }, cursorEl, countLine),
+      scaleBar,
+      h("div", { class: "hud-coords" }, cursorEl, countLine),
       attr,
     );
 
+    // Keeps tool panels and the details box below the toolbar and hint, which wrap onto more rows on narrow screens.
+    const mapTopWatch = new ResizeObserver(() => {
+      const below = mapTop.getBoundingClientRect().bottom - stage.getBoundingClientRect().top + MAP_TOP_GAP_PX;
+      stage.style.setProperty("--map-top", Math.max(below, MAP_TOP_GAP_PX) + "px");
+    });
+    mapTopWatch.observe(mapTop);
+
+    let shownPos = "";
     const showPos = (lat, lon) => {
-      clear(cursorEl).append(
-        h("b", null, toMGRS(lat, lon) || "-"),
-        h("span", null, lat.toFixed(5) + ", " + lon.toFixed(5)),
-      );
+      const latLon = lat.toFixed(5) + ", " + lon.toFixed(5);
+      if (latLon === shownPos) return;
+      shownPos = latLon;
+      clear(cursorEl).append(h("b", null, toMGRS(lat, lon) || "-"), h("span", null, latLon));
     };
     map.onmove = showPos;
+    map.onview = () => {
+      updateScale();
+      if (map.pointerPx) showPos(...map.toLatLon(map.pointerPx[0], map.pointerPx[1]));
+      else showPos(map.lat, map.lon);
+    };
     canvas.addEventListener("pointerleave", () => showPos(map.lat, map.lon));
 
     const markers = () => {
       const out = [];
       for (const v of S.events.values()) {
         if (!isLive(v)) continue;
-        const pts = v.shape && v.shape.points;
-        if (v.lat === 0 && v.lon === 0 && !(pts && pts.length)) continue;
+        const start = firstShapePoint(v.shape);
+        if (v.lat === 0 && v.lon === 0 && !start) continue;
         if (!v.type || v.type.startsWith("t-") || v.type.startsWith("b-t-f") || v.type.startsWith("b-f-t")) continue;
-        const [lat, lon] = v.lat === 0 && v.lon === 0 ? pts[0] : [v.lat, v.lon];
+        const [lat, lon] = v.lat === 0 && v.lon === 0 ? start : [v.lat, v.lon];
         out.push({
           uid: v.uid,
           lat: lat,
@@ -2428,7 +3627,7 @@
                 { href: "/api/cot/" + enc(v.uid) + "/image", target: "_blank", rel: "noopener", class: "cot-image" },
                 h("img", {
                   src: "/api/cot/" + enc(v.uid) + "/image",
-                  alt: "Image attached to " + (v.callsign || v.uid),
+                  alt: TR("Image attached to " + (v.callsign || v.uid)),
                   loading: "lazy",
                 }),
               ),
@@ -2462,6 +3661,7 @@
                 "small",
               )
             : null,
+          v.shape && DRAW_KINDS[v.shape.kind] ? btn("Edit", () => tools.editDrawing(v), "small", "edit") : null,
           btn(
             "Delete",
             () =>
@@ -2481,75 +3681,7 @@
         ),
       );
     };
-    map.onselect = (m, lat, lon) => {
-      if (addMode) {
-        setAdd(false);
-        const f = h(
-          "form",
-          { class: "grid" },
-          field("Name", input("mname", "Marker", { required: true })),
-          field(
-            "Type",
-            select(
-              "mtype",
-              [
-                ["a-u-G", "Unknown ground"],
-                ["a-f-G", "Friendly ground"],
-                ["a-h-G", "Hostile ground"],
-                ["a-n-G", "Neutral ground"],
-                ["b-m-p-s-m", "Spot map point"],
-                ["b-m-p-w", "Waypoint"],
-              ],
-              "a-u-G",
-            ),
-          ),
-          field("Position", h("span", { class: "mono" }, toMGRS(lat, lon) + "  " + fmtCoord(lat, lon))),
-          field("Remarks", input("mrem", "")),
-          field(
-            "Keep for",
-            select(
-              "mmin",
-              [
-                ["60", "1 hour"],
-                ["1440", "1 day"],
-                ["10080", "7 days"],
-                ["43200", "30 days"],
-              ],
-              "1440",
-            ),
-          ),
-        );
-        modal("New marker", f, [
-          { label: "Cancel" },
-          {
-            label: "Place marker",
-            primary: true,
-            run: async () => {
-              const r = await api("POST", "/api/markers", {
-                name: val(f, "mname"),
-                type: val(f, "mtype"),
-                lat: lat,
-                lon: lon,
-                remarks: val(f, "mrem"),
-                minutes: num(f, "mmin"),
-              });
-              toast("Marker sent to all devices");
-              S.events.set(r.uid, {
-                uid: r.uid,
-                type: val(f, "mtype"),
-                callsign: val(f, "mname"),
-                lat: lat,
-                lon: lon,
-                time: new Date().toISOString(),
-                remarks: val(f, "mrem"),
-              });
-              redraw();
-              renderDock();
-            },
-          },
-        ]);
-        return;
-      }
+    map.onselect = (m) => {
       showInfo(m);
       renderDock();
     };
@@ -2637,8 +3769,7 @@
     const posOf = (v) => {
       if (!v) return null;
       if (!(v.lat === 0 && v.lon === 0) && Number.isFinite(v.lat)) return [v.lat, v.lon];
-      const pts = v.shape && v.shape.points;
-      return pts && pts.length ? pts[0] : null;
+      return firstShapePoint(v.shape);
     };
     const focusItem = (it) => {
       const v = it.uid && S.events.get(it.uid);
@@ -2832,7 +3963,7 @@
       const bat = Number(it.battery);
       return h(
         "div",
-        { class: cls },
+        { class: cls, style: it.team ? "--team:" + teamColor(it.team) : null },
         lead,
         main,
         it.battery
@@ -2874,6 +4005,7 @@
       clearTimeout(renderTimer);
       renderTimer = null;
       if (!dockOpen) return;
+      panel.dataset.tab = dockTab;
       for (const b of [tabC, tabM]) b.setAttribute("aria-selected", String(b.dataset.tab === dockTab));
       for (const b of seg.children) b.setAttribute("aria-pressed", String(b.dataset.scope === scope));
       seg.hidden = dockTab !== "contacts";
@@ -2973,6 +4105,7 @@
     S.stopOps = () => {
       clearInterval(timer);
       S.keep.delete(keep);
+      mapTopWatch.disconnect();
       map.destroy();
     };
     refreshEvents().then(() => {
@@ -2988,6 +4121,7 @@
       panel: panel,
       map: map,
       dock: setDock,
+      tools: h("div", { class: "tabwrap" }, baseBtn),
       restyle: () => map.setStyle(...mapLook()),
       focusAlert: focusAlert,
       shown: () => {
@@ -3016,7 +4150,7 @@
       main.append(h("div", { class: "notice" }, "That plugin page is not available."));
       return;
     }
-    document.title = info.page + " - GolangTAKServer";
+    showPageTitle(info.page);
     pageHead(
       main,
       info.page,
@@ -3060,7 +4194,7 @@
     if (S.page !== page.id) window.scrollTo(0, 0);
     S.page = page.id;
     markTabs();
-    document.title = page.title + " - GolangTAKServer";
+    showPageTitle(page.title);
     try {
       const c = await page.render(main, rest.map(decodeURIComponent));
       if (typeof c === "function") S.cleanup = c;
@@ -3124,7 +4258,7 @@
         S.csrf = r.csrf;
         await boot();
       } catch (e) {
-        err.textContent = TR(e.message === "invalid credentials" ? "Wrong user name or password." : e.message);
+        err.textContent = TR(e.status === HTTP_UNAUTHORIZED ? "Wrong user name or password." : e.message);
       }
     });
     const links = h("div", { class: "login-links" });
@@ -3134,7 +4268,11 @@
         "div",
         { class: "foot" },
         "GolangTAKServer is open source and not affiliated with tak.gov or the TAK Product Center.",
-        h("div", { class: "login-lang" }, langSelect("loginlang")),
+        h(
+          "div",
+          { class: "login-lang" },
+          h("span", { class: "lang-field" }, icon("globe", 18), langSelect("loginlang")),
+        ),
       ),
     );
     root.append(h("div", { class: "login-wrap" }, form));
@@ -3202,7 +4340,7 @@
         location.hash = "#/overview";
         await boot();
       } catch (e) {
-        err.textContent = e.message;
+        err.textContent = TR(e.message);
       }
     });
     root.append(h("div", { class: "login-wrap" }, form));
@@ -3306,10 +4444,10 @@
           r = { message: "Password changed. Sign in with it now." };
         }
         if (kind === "verify") r = await api("POST", "/api/register/verify", { token: token });
-        done.textContent = r.message;
+        done.textContent = TR(r.message);
         for (const el of form.querySelectorAll("input,button[type=submit]")) el.disabled = true;
       } catch (e) {
-        err.textContent = e.message;
+        err.textContent = TR(e.message);
       }
     };
     form.addEventListener("submit", (ev) => (ev.preventDefault(), submit()));
@@ -3436,7 +4574,7 @@
         width: W,
         height: H,
         role: "img",
-        "aria-label": opts.label,
+        "aria-label": TR(opts.label),
       });
       const vals = points.map((p) => p.v);
       let max = opts.max || Math.max(1, ...vals) * CHART_HEADROOM;
@@ -3547,7 +4685,7 @@
       cur = pf.current || {};
     const out = [];
     if (pf.process && pf.process.cpuMeasured)
-      out.push(meter("GolangTAKServer CPU", cur.cpu || 0, 100, "of " + sys.cpus + " CPU cores"));
+      out.push(meter("Server process CPU", cur.cpu || 0, 100, "of " + sys.cpus + " CPU cores"));
     if (sys.cpuMeasured) out.push(meter("System CPU", cur.systemCpu || 0, 100, "all processes"));
     if (sys.memoryTotal && sys.memoryAvailable !== undefined)
       out.push(
@@ -3561,7 +4699,7 @@
     else if (sys.memoryTotal)
       out.push(
         meter(
-          "GolangTAKServer memory",
+          "Server process memory",
           pf.process.memory,
           sys.memoryTotal,
           fmtBytes(pf.process.memory) + " of " + fmtBytes(sys.memoryTotal),
@@ -3590,7 +4728,7 @@
     pageHead(
       main,
       "Overview",
-      st.name + " is running. Up " + fmtDuration(st.uptimeSeconds) + ", version " + st.version + ".",
+      "Running. Up " + TR(fmtDuration(st.uptimeSeconds)) + ", version " + st.version + ".",
       btn("Open map", go("#/map"), "", "map"),
       btn("Connect a device", go("#/connect"), "primary", "connect"),
     );
@@ -3740,6 +4878,7 @@
           (st.ports || {}).federationV2 ? "v2 port " + st.ports.federationV2 : "",
         ]
           .filter(Boolean)
+          .map(TR)
           .join(", "),
         hash: "#/links",
       });
@@ -3761,7 +4900,7 @@
         name: f.name === "adsb" ? "ADS-B aircraft" : "AIS ships",
         kind: "Data feed",
         state: f.error ? "problem" : "running",
-        detail: f.error || f.items + " items, updated " + fmtAgo(f.lastOk),
+        detail: f.error || f.items + " items, updated " + TR(fmtAgo(f.lastOk)),
         hash: "#/settings/feeds",
       });
 
@@ -3835,7 +4974,8 @@
       .join(", ");
     const more = (title, ...body) =>
       h("details", { class: "more" }, h("summary", null, title), h("div", { class: "inner" }, body));
-    main.append(
+    appendPresent(
+      main,
       more(
         "Ports",
         table(
@@ -3924,11 +5064,11 @@
       if (pr.cpuMeasured)
         charts.push(
           chartPanel(
-            "GolangTAKServer CPU",
+            "Server process CPU",
             "cpu",
             fmtPct(cur.cpu),
             "share of all " + sys.cpus + " cores",
-            Object.assign(pctOpts("GolangTAKServer CPU use over time"), { caption: "now" }),
+            Object.assign(pctOpts("Server process CPU use over time"), { caption: "now" }),
           ),
         );
       if (sys.cpuMeasured)
@@ -3943,12 +5083,12 @@
         );
       charts.push(
         chartPanel(
-          "GolangTAKServer memory",
+          "Server process memory",
           "memory",
           fmtBytes(cur.memory || pr.memory),
           pr.memoryIsRss ? "resident in RAM" : "reserved by the Go runtime",
           {
-            label: "GolangTAKServer memory over time",
+            label: "Server process memory over time",
             bytes: true,
             fmt: fmtBytes,
             fmtAxis: (v) => fmtBytes(v).replace(".0 ", " "),
@@ -3996,7 +5136,7 @@
             null,
             kv([
               ["Host", sys.hostname],
-              ["System", sys.os + " on " + sys.arch],
+              ["System", sys.os + "/" + sys.arch],
               ["CPU cores", String(sys.cpus)],
               ["Installed memory", sys.memoryTotal ? fmtBytes(sys.memoryTotal) : "not reported on this system"],
               [
@@ -4018,7 +5158,7 @@
             ]),
           ),
           panel(
-            "GolangTAKServer process",
+            "Server process",
             null,
             kv([
               ["Process ID", h("span", { class: "mono" }, String(pr.pid))],
@@ -4487,7 +5627,12 @@
   }
 
   async function pageDevices(main) {
-    pageHead(main, "All devices", "Every device that has connected, with its last known position.");
+    pageHead(
+      main,
+      "All devices",
+      "Every device that has connected, with its last known position.",
+      linkBtn("Export last day of tracks (KML)", "/api/kml?secago=" + SECONDS_PER_DAY, "", "download"),
+    );
     const box = h("div");
     const search = searchBox(box, "Filter by callsign, user or software");
     main.append(h("div", { class: "toolbar" }, search.el), box);
@@ -4532,6 +5677,56 @@
           ].filter(Boolean),
           list,
           h("span", null, "No devices have connected yet. ", h("a", { href: "#/connect" }, "Connect a device"), "."),
+        ),
+      );
+      search.apply();
+    };
+    await load();
+  }
+
+  async function pageDeviceLogs(main) {
+    pageHead(
+      main,
+      "Device logs",
+      "Logs that ATAK and other TAK clients sent to this server, usually from their error report or support screens.",
+      linkBtn("Download all", "/api/client-logs?id=ALL", "", "download"),
+    );
+    const box = h("div");
+    const search = searchBox(box, "Filter by callsign, software or file");
+    main.append(h("div", { class: "toolbar" }, search.el), box);
+    const load = async () => {
+      const list = await api("GET", "/api/client-logs");
+      list.sort((a, b) => new Date(b.time) - new Date(a.time));
+      clear(box).append(
+        table(
+          [
+            { title: "Received", render: (r) => fmtTime(r.time) },
+            { title: "Callsign", render: (r) => r.callsign || r.uid },
+            {
+              title: "Software",
+              render: (r) => [r.platform, r.majorVersion, r.minorVersion].filter(Boolean).join(" "),
+            },
+            { title: "File", render: (r) => h("span", { class: "mono small" }, r.filename) },
+            { title: "Size", cls: "num", render: (r) => fmtBytes(r.size) },
+            {
+              title: "",
+              cls: "actions",
+              render: (r) => [
+                linkBtn("Download", "/api/client-logs/" + enc(r.id), "small", "download"),
+                btn(
+                  "Delete",
+                  () =>
+                    confirmAction("Delete log", "Delete " + r.filename + "?", "Delete", async () => {
+                      await api("DELETE", "/api/client-logs/" + enc(r.id));
+                      load().catch(fail);
+                    }),
+                  "small danger",
+                ),
+              ],
+            },
+          ],
+          list,
+          "No device has sent a log yet. In ATAK, open Settings, Support, and send the logs to this server.",
         ),
       );
       search.apply();
@@ -4788,7 +5983,8 @@
 
   async function missionDetail(main, name) {
     const mission = await api("GET", "/api/missions/" + enc(name));
-    main.append(
+    appendPresent(
+      main,
       h("p", { class: "crumb" }, h("a", { href: "#/missions" }, "Missions"), " / " + mission.name),
       h("h1", null, mission.name),
       mission.description ? h("p", { class: "lead" }, mission.description) : null,
@@ -4989,7 +6185,8 @@
     const srcBox = h("div");
     const box = h("div");
     const recBox = h("div");
-    main.append(
+    appendPresent(
+      main,
       h("h2", null, "Live streams"),
       liveBox,
       h("h2", null, "Recordings"),
@@ -6076,7 +7273,7 @@
     pageHead(
       main,
       "Server links",
-      "Share traffic in both directions with other servers: another GolangTAKServer, TAK Server, OpenTAKServer, FreeTAKServer, zyrntopo-tak-server, or any software that speaks CoT.",
+      "Share traffic in both directions with other servers: another server running this software, TAK Server, OpenTAKServer, FreeTAKServer, zyrntopo-tak-server, or any software that speaks CoT.",
       btn("Use a link code", () => joinCode(), "", "links"),
       btn("Create a link code", () => inviteCode(), "", "key"),
       btn("Add link", () => editPeer(null), "primary", "plus"),
@@ -6098,7 +7295,7 @@
             ],
             [
               [
-                "Another GolangTAKServer",
+                "Another server running this software",
                 "Create a link code on one server and use it on the other. It sets up the encrypted connection, certificates and trust in one step.",
               ],
               [
@@ -6304,7 +7501,7 @@
           h(
             "span",
             null,
-            "No links yet. Linking two GolangTAKServer instances? Use ",
+            "No links yet. Linking two servers that run this software? Use ",
             h("b", null, "Create a link code"),
             " on one and ",
             h("b", null, "Use a link code"),
@@ -6620,7 +7817,7 @@
             "div",
             { class: "notice inv full" },
             "This server's address is " +
-              (addr || "not set") +
+              (addr || TR("not set")) +
               ". The other server must be able to reach it; set the public address under Settings, General first.",
           ),
         );
@@ -6645,7 +7842,7 @@
                 h(
                   "p",
                   null,
-                  "On the other GolangTAKServer instance, open Server links, choose ",
+                  "On the other server, open Server links, choose ",
                   h("b", null, "Use a link code"),
                   " and paste this. Or run ",
                   h("span", { class: "mono" }, "golangtakserver peer join CODE"),
@@ -6721,7 +7918,7 @@
     const kinds = [
       [
         "golangtakserver",
-        "Another GolangTAKServer",
+        "Another server running this software",
         "tls://HOST:8089",
         "Easiest: use a link code instead. Otherwise sign in with a user name and password from the other server.",
       ],
@@ -6792,7 +7989,7 @@
         if (!urlInput.value || urlInput.value === template) urlInput.value = k[2];
         template = k[2];
         urlInput.placeholder = k[2];
-        hint.textContent = TR(k[3] + " Replace HOST with the other server's address.");
+        hint.textContent = TR(k[3]) + " " + TR("Replace HOST with the other server's address.");
       };
       kindSel.addEventListener("change", applyKind);
       const linkForm = h(
@@ -6890,7 +8087,7 @@
       h(
         "p",
         null,
-        "Programs that run next to GolangTAKServer and use its API: bots, bridges to other systems, alerting, logging. GolangTAKServer starts them, gives each one an API token, and restarts them if they stop. For safety, plugins are installed only on the server itself, with ",
+        "Programs that run next to this server and use its API: bots, bridges to other systems, alerting, logging. The server starts them, gives each one an API token, and restarts them if they stop. For safety, plugins are installed only on the server itself, with ",
         h("span", { class: "mono" }, "golangtakserver plugin install FOLDER, ZIP or URL"),
         " or ",
         h("span", { class: "mono" }, "golangtakserver plugin add NAME COMMAND"),
@@ -7950,8 +9147,9 @@
       else parts.push("No certificate yet.");
       if (st.running) parts.push("Requesting a certificate now.");
       if (st.error) parts.push("Last attempt failed: " + st.error);
-      clear(box).append(
-        h("p", { class: "small" + (st.error ? " bad" : " muted") }, parts.join(" ")),
+      appendPresent(
+        clear(box),
+        h("p", { class: "small" + (st.error ? " bad" : " muted") }, parts.map(TR).join(" ")),
         st.enabled
           ? btn(
               "Request now",
@@ -7983,8 +9181,9 @@
         );
       if (st.error) parts.push("Last check failed: " + st.error);
       if (st.blocked) parts.push(st.blocked.charAt(0).toUpperCase() + st.blocked.slice(1) + ".");
-      clear(box).append(
-        h("p", { class: "small" + (st.error ? " bad" : " muted") }, parts.join(" ")),
+      appendPresent(
+        clear(box),
+        h("p", { class: "small" + (st.error ? " bad" : " muted") }, parts.map(TR).join(" ")),
         btn("Check now", () => loadUpdStatus(true).catch(fail), "small"),
         st.available && !st.blocked
           ? btn(
@@ -8014,18 +9213,13 @@
     try {
       const st = await api("GET", "/api/telegram");
       if (!st.enabled) return clear(box);
-      const text = st.error
-        ? "Last error: " + st.error
-        : st.running
-          ? "Connected" +
-            (st.bot ? " as @" + st.bot : "") +
-            ". " +
-            (st.received || 0) +
-            " received, " +
-            (st.sent || 0) +
-            " sent."
-          : "Not running. Save and restart to start it.";
-      clear(box).append(
+      const counts = (st.received || 0) + " received, " + (st.sent || 0) + " sent.";
+      let text = "Not running. Save and restart to start it.";
+      if (st.error) text = "Last error: " + st.error;
+      else if (st.running && st.bot) text = "Connected as @" + st.bot + ". " + counts;
+      else if (st.running) text = "Connected. " + counts;
+      appendPresent(
+        clear(box),
         h("p", { class: "small" + (st.error ? " bad" : " muted") }, text),
         st.running
           ? btn(
@@ -8075,7 +9269,7 @@
             title: "Last run",
             render: (r) =>
               r.runs
-                ? fmtAgo(r.lastRun) +
+                ? TR(fmtAgo(r.lastRun)) +
                   " (" +
                   (r.durationMs < 1000 ? Math.round(r.durationMs) + " ms" : (r.durationMs / 1000).toFixed(1) + " s") +
                   ")"
@@ -8529,7 +9723,7 @@
           checkbox(
             "mt_anon",
             meshtastic.brokerAnonymous,
-            "Accept nodes without a GolangTAKServer user name and password",
+            "Accept nodes without a user name and password on this server",
           ),
         ),
         field(
@@ -9392,12 +10586,10 @@
               password: f.querySelector("#tp").value,
               config: ldapFromForm(),
             });
-            toast(
-              "Signed in. Groups: " +
-                (r.groups.join(", ") || "none") +
-                (r.admin ? ". Administrator." : ".") +
-                (r.callsign ? " Callsign " + r.callsign + "." : ""),
-            );
+            const parts = ["Signed in. Groups: " + (r.groups.join(", ") || TR("none")) + "."];
+            if (r.admin) parts.push("Administrator.");
+            if (r.callsign) parts.push("Callsign " + r.callsign + ".");
+            toast(parts.map(TR).join(" "));
             return true;
           },
         },
@@ -10007,7 +11199,7 @@
             "p",
             { class: "full" },
             "Two-step sign-in is on with " +
-              (account.twoFactor === "totp" ? "an authenticator app" : "email codes") +
+              TR(account.twoFactor === "totp" ? "an authenticator app" : "email codes") +
               ". " +
               account.recoveryCodes +
               " recovery codes left.",

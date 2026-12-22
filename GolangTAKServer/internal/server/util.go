@@ -56,10 +56,12 @@ func writeText(w http.ResponseWriter, status int, s string) {
 	w.Write([]byte(s)) // #nosec G705 -- text/plain with nosniff
 }
 
+// writeXML sends XML under a sandbox policy, since stored CoT can carry script elements a browser would run.
 func writeXML(w http.ResponseWriter, status int, s string) {
 	w.Header().Set("Content-Type", "application/xml")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.WriteHeader(status)
-	w.Write([]byte(s))
+	w.Write([]byte(s)) // #nosec G705 -- the sandbox policy above stops scripts in the document
 }
 
 func isoTime(t time.Time) string {

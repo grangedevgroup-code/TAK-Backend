@@ -191,12 +191,12 @@ The full list is under [Commands](#commands).
 
 | | |
 | --- | --- |
-| ![Live map with team positions, aircraft from the ADS-B feed and an emergency](docs/images/map.png) | ![Server performance with CPU, memory, disk and message rates](docs/images/performance.png) |
-| **Map**: team positions, markers, aircraft from the ADS-B feed and an active emergency | **Performance**: CPU, memory, disk and message rates over the last ten minutes |
+| ![Live map with team positions, markers and an emergency](docs/images/map.png) | ![Server performance with CPU, memory, disk and message rates](docs/images/performance.png) |
+| **Map**: team positions on satellite imagery, markers, the contacts list and an active emergency | **Performance**: CPU, memory, disk and message rates over the last ten minutes |
 | ![Connect a device with QR codes and connection packages](docs/images/connect.png) | ![Settings, Meshtastic section](docs/images/settings.png) |
 | **Connect a device**: QR codes for ATAK, WinTAK and iTAK, packages and manual settings | **Settings**: grouped sections with a save bar that tracks unsaved changes |
 | ![Overview in the light theme](docs/images/overview-light.png) | ![Sign-in screen](docs/images/sign-in.png) |
-| **Light theme**: follows the system setting, or choose it under My account | **Sign in** |
+| **Light theme**: follows the system setting, or switch it from the top bar or under My account | **Sign in**: in 32 languages, picked from the globe menu |
 
 <p>
 <img src="docs/images/phone-overview.png" alt="Overview on a phone" width="260">
@@ -268,7 +268,7 @@ GolangTAKServer is one static program built with Go 1.27 and no C libraries, so 
 - **Accounts**: two-step dashboard sign-in with an authenticator app or emailed codes (with recovery codes), password reset by email, optional self-registration with email confirmation, domain allow and block lists and administrator approval, local users with groups, or sign-in with LDAP and Active Directory accounts whose directory groups become TAK groups, with an administrator group and a callsign attribute.
 - **Certificates**: free browser-trusted certificates from Let's Encrypt for the dashboard and enrollment port, renewed automatically, built-in certificate authority, certificate enrollment (signClient v1 and v2, JSON and XML), one-time enrollment codes, revocation, server certificate that renews itself when the address changes, import of an existing CA.
 - **Data**: data packages and the Data Sync API, missions with subscriptions, roles, passwords, invitations and change notifications, ExCheck checklists, CI-TRAP reports, video feeds, KML export, track history.
-- **Languages**: the dashboard is in English, Spanish, French, German, Portuguese and Ukrainian. It follows the browser language, and each person can choose another on the sign-in page or under My account.
+- **Languages**: the dashboard and sign-in page come in 32 languages: Albanian, Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Icelandic, Italian, Japanese, Korean, Latvian, Lithuanian, Luxembourgish, Macedonian, Montenegrin, Norwegian Bokmål, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Turkish and Ukrainian. The dashboard follows the browser language, and each person can choose another on the sign-in page or under My account.
 - **Administration**: web dashboard (map with MIL-STD-2525 unit symbols by affiliation, dimension and function, heading lines, routes, drawings, range and bearing lines, areas in acres and hectares (for Fire Area Survey perimeters and other drawings), CasEvac 9-line reports and attached images, chat, clients, devices, users, groups, files, missions, video, server links, plugins, settings, logs, and a performance page with CPU, memory, disk, load and message rates over the last ten minutes), command line tools, API tokens, ATAK update server for plugins, device profiles pushed at enrollment or connection.
 - **Links**: outbound links over TCP, TLS, UDP and WebSocket, inbound and outbound TAK Server federation, version 1 and version 2.
 - **Meshtastic**: built-in MQTT broker for Meshtastic gateway nodes (or an upstream broker); mesh positions, names, battery and chat appear in TAK, and TAK positions and chat go out to the mesh, encrypted with the channel key.
@@ -548,7 +548,7 @@ Settings live in `config.json` in the data directory and can be changed in the d
 
 ## Translations
 
-Dashboard translations are JSON files in `web/static/i18n`, one per language, mapping the English text to the translation. Text with `{n}` (a number) or `{x}` (a name) matches sentences built around those values. To add a language, add its file and an entry in the `LANGS` list at the top of `web/static/app.js`; `go test ./web` checks every file.
+Dashboard translations are JSON files in `web/static/i18n`, one per language, mapping the English text to the translation. Text with `{n}` (a number) or `{x}` (a name) matches sentences built around those values, and a translation may put them in a different order as long as each kind appears as often as in the English. To add a language, add its file and an entry in the `LANGS` list at the top of `web/static/app.js`; `go test ./web` checks every file.
 
 ## Building from source
 
