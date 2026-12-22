@@ -1,18 +1,20 @@
 version: 2
+multi-ecosystem-groups:
+  updates:
+    schedule:
+      interval: weekly
 updates:
   - package-ecosystem: docker
     directory: /GolangTAKServer
-    schedule:
-      interval: weekly
+    patterns:
+      - "*"
+    multi-ecosystem-group: updates
     cooldown:
       default-days: 7
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
+    patterns:
+      - "*"
+    multi-ecosystem-group: updates
     cooldown:
       default-days: 7
-    groups:
-      actions:
-        patterns:
-          - "*"
