@@ -36,6 +36,27 @@
   const MIN_MOVING_SPEED_MPS = 0.5;
   const COURSE_WEDGE = { gap: 1, length: 7, halfWidth: 4 };
   const NORTH_FROM_EAST_DEGREES = 90;
+  const CHANNEL_MAX = 255;
+  const OUTLINE_WIDTH_PX = 1.5;
+  const FRAME_WIDTH_PX = 2.5;
+  // How far text sits below the middle baseline.
+  const TEXT_DROP_PX = 0.5;
+  // Where the light spot sits on a contact's circle, as fractions of the radius.
+  const CONTACT_LIGHT = { offset: 0.35, radius: 0.2 };
+  // The cross on a medic, with its arm as a fraction of the radius.
+  const MEDIC_CROSS = { arm: 0.62, halfThicknessPx: 1.2 };
+  // The stripe on a contact, with its reach as a fraction of the radius.
+  const MANUAL_STRIPE = { reach: 0.7, borderWidthPx: 3 };
+  // The CASEVAC cross as fractions of the radius, and the white border around the red disc.
+  const CASEVAC = { crossArm: 0.62, crossHalfThickness: 0.2, borderPx: 1.5 };
+  // The parts of the drawn markers in pixels from the point they mark.
+  const FLAG_PX = { poleLeft: 5, poleBottom: 9, top: 10, length: 14, tipAbove: 5.5, clothBottomAbove: 1 };
+  const CAMERA_PX = { left: 9, top: 5, width: 13, height: 10, labelAbove: 6 };
+  const CAMERA_LENS_PX = { left: 4, right: 9, halfNeck: 1, halfHeight: 5 };
+  const CAMERA_SCREEN_PX = { left: 6.5, top: 2.5, width: 8, height: 5 };
+  const BINOCULARS_PX = { outer: 8, inner: 2.5, top: 6, tubeWidth: 5.5, tubeHeight: 6, labelAbove: 7 };
+  const BINOCULARS_BRIDGE_PX = { left: 2.5, top: 4, width: 5, height: 3 };
+  const BINOCULARS_LENS_PX = { across: 5.2, below: 2, rimRadius: 4.6, glassRadius: 2.6 };
   const LABEL = {
     font: "600 11px 'Atkinson Hyperlegible Next', system-ui, sans-serif",
     padX: 4,
@@ -65,7 +86,7 @@
     const n = Number(value);
     if (!Number.isInteger(n)) return "";
     const u = n >>> 0;
-    const alpha = ((u >>> 24) & 0xff) / 255;
+    const alpha = ((u >>> 24) & 0xff) / CHANNEL_MAX;
     return "rgba(" + ((u >>> 16) & 0xff) + "," + ((u >>> 8) & 0xff) + "," + (u & 0xff) + "," + alpha.toFixed(2) + ")";
   }
 
@@ -156,7 +177,7 @@
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fillStyle = color;
     ctx.fill();
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = OUTLINE_WIDTH_PX;
     ctx.strokeStyle = OUTLINE;
     ctx.stroke();
     return r;
@@ -168,12 +189,13 @@
     if (isMoving(v)) courseWedge(ctx, x, y, r, v.course, color);
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
-    const shade = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.2, x, y, r);
+    const lightOffset = r * CONTACT_LIGHT.offset;
+    const shade = ctx.createRadialGradient(x - lightOffset, y - lightOffset, r * CONTACT_LIGHT.radius, x, y, r);
     shade.addColorStop(0, color);
     shade.addColorStop(1, darker(color, SHADE_FRACTION));
     ctx.fillStyle = shade;
     ctx.fill();
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = OUTLINE_WIDTH_PX;
     ctx.strokeStyle = OUTLINE;
     ctx.stroke();
     if ((v.how || "").startsWith("h-")) manualStripe(ctx, x, y, r);
@@ -183,19 +205,19 @@
           .trim()
           .toLowerCase()
       ];
-    if (mark === "+") cross(ctx, x, y, r * 0.62, 1.2, OUTLINE);
+    if (mark === "+") cross(ctx, x, y, r * MEDIC_CROSS.arm, MEDIC_CROSS.halfThicknessPx, OUTLINE);
     else if (mark) roleText(ctx, mark, x, y);
     return r;
   }
 
   // A diagonal stripe marks a contact whose position was typed in rather than taken from GPS.
   function manualStripe(ctx, x, y, r) {
-    const reach = r * 0.7;
+    const reach = r * MANUAL_STRIPE.reach;
     ctx.beginPath();
     ctx.moveTo(x - reach, y + reach);
     ctx.lineTo(x + reach, y - reach);
     ctx.lineCap = "round";
-    ctx.lineWidth = 3;
+    ctx.lineWidth = MANUAL_STRIPE.borderWidthPx;
     ctx.strokeStyle = "rgba(255,255,255,0.55)";
     ctx.stroke();
     ctx.lineWidth = 1;
@@ -208,7 +230,7 @@
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = OUTLINE;
-    ctx.fillText(mark, x, y + 0.5);
+    ctx.fillText(mark, x, y + TEXT_DROP_PX);
   }
 
   function cross(ctx, x, y, arm, halfThickness, color) {
@@ -248,19 +270,20 @@
 
   function casevac(ctx, x, y) {
     const r = RADIUS_PX.casevac;
-    disc(ctx, x, y, r + 1.5, WHITE);
+    const outerRadius = r + CASEVAC.borderPx;
+    disc(ctx, x, y, outerRadius, WHITE);
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fillStyle = "#e00000";
     ctx.fill();
-    cross(ctx, x, y, r * 0.62, r * 0.2, WHITE);
-    return r + 1.5;
+    cross(ctx, x, y, r * CASEVAC.crossArm, r * CASEVAC.crossHalfThickness, WHITE);
+    return outerRadius;
   }
 
   function ring(ctx, x, y) {
     ctx.beginPath();
     ctx.arc(x, y, RADIUS_PX.ring, 0, Math.PI * 2);
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = FRAME_WIDTH_PX;
     ctx.strokeStyle = "#00ff00";
     ctx.stroke();
     return RADIUS_PX.ring + 1;
@@ -268,50 +291,53 @@
 
   function square(ctx, x, y) {
     const half = RADIUS_PX.square;
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = FRAME_WIDTH_PX;
     ctx.strokeStyle = "#000080";
     ctx.strokeRect(x - half, y - half, half * 2, half * 2);
     return half + 1;
   }
 
   function flag(ctx, x, y) {
-    const pole = x - 5;
+    const pole = x - FLAG_PX.poleLeft;
+    const top = y - FLAG_PX.top;
     ctx.beginPath();
-    ctx.moveTo(pole, y + 9);
-    ctx.lineTo(pole, y - 10);
-    ctx.lineWidth = 1.5;
+    ctx.moveTo(pole, y + FLAG_PX.poleBottom);
+    ctx.lineTo(pole, top);
+    ctx.lineWidth = OUTLINE_WIDTH_PX;
     ctx.strokeStyle = "#a0a0a0";
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(pole, y - 10);
-    ctx.lineTo(pole + 14, y - 5.5);
-    ctx.lineTo(pole, y - 1);
+    ctx.moveTo(pole, top);
+    ctx.lineTo(pole + FLAG_PX.length, y - FLAG_PX.tipAbove);
+    ctx.lineTo(pole, y - FLAG_PX.clothBottomAbove);
     ctx.closePath();
     ctx.fillStyle = "#2fbf2f";
     ctx.fill();
     ctx.lineWidth = 1;
     ctx.strokeStyle = "#145214";
     ctx.stroke();
-    return 10;
+    return FLAG_PX.top;
   }
 
   function camera(ctx, x, y) {
     ctx.lineJoin = "round";
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = OUTLINE_WIDTH_PX;
     ctx.strokeStyle = WHITE;
     ctx.fillStyle = "#1b1b1b";
     ctx.beginPath();
-    ctx.rect(x - 9, y - 5, 13, 10);
-    ctx.moveTo(x + 4, y - 1);
-    ctx.lineTo(x + 9, y - 5);
-    ctx.lineTo(x + 9, y + 5);
-    ctx.lineTo(x + 4, y + 1);
+    ctx.rect(x - CAMERA_PX.left, y - CAMERA_PX.top, CAMERA_PX.width, CAMERA_PX.height);
+    const lens = CAMERA_LENS_PX;
+    ctx.moveTo(x + lens.left, y - lens.halfNeck);
+    ctx.lineTo(x + lens.right, y - lens.halfHeight);
+    ctx.lineTo(x + lens.right, y + lens.halfHeight);
+    ctx.lineTo(x + lens.left, y + lens.halfNeck);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+    const screen = CAMERA_SCREEN_PX;
     ctx.fillStyle = "#d8d8d8";
-    ctx.fillRect(x - 6.5, y - 2.5, 8, 5);
-    return 6;
+    ctx.fillRect(x - screen.left, y - screen.top, screen.width, screen.height);
+    return CAMERA_PX.labelAbove;
   }
 
   function binoculars(ctx, x, y) {
@@ -319,22 +345,25 @@
     ctx.strokeStyle = WHITE;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.rect(x - 8, y - 6, 5.5, 6);
-    ctx.rect(x + 2.5, y - 6, 5.5, 6);
-    ctx.rect(x - 2.5, y - 4, 5, 3);
+    const { outer, inner, top, tubeWidth, tubeHeight } = BINOCULARS_PX;
+    const bridge = BINOCULARS_BRIDGE_PX;
+    ctx.rect(x - outer, y - top, tubeWidth, tubeHeight);
+    ctx.rect(x + inner, y - top, tubeWidth, tubeHeight);
+    ctx.rect(x - bridge.left, y - bridge.top, bridge.width, bridge.height);
     ctx.fill();
+    const lens = BINOCULARS_LENS_PX;
     for (const side of [-1, 1]) {
       ctx.beginPath();
-      ctx.arc(x + side * 5.2, y + 2, 4.6, 0, Math.PI * 2);
+      ctx.arc(x + side * lens.across, y + lens.below, lens.rimRadius, 0, Math.PI * 2);
       ctx.fillStyle = "#151515";
       ctx.fill();
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(x + side * 5.2, y + 2, 2.6, 0, Math.PI * 2);
+      ctx.arc(x + side * lens.across, y + lens.below, lens.glassRadius, 0, Math.PI * 2);
       ctx.fillStyle = WHITE;
       ctx.fill();
     }
-    return 7;
+    return BINOCULARS_PX.labelAbove;
   }
 
   // Returns the URL of an iconset icon on this server from an ATAK iconsetpath of uid/group/name or uid/name.
@@ -415,7 +444,7 @@
     ctx.fillStyle = (colors && colors.text) || LABEL.text;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(text, x, bottom - LABEL.height / 2 + 0.5);
+    ctx.fillText(text, x, bottom - LABEL.height / 2 + TEXT_DROP_PX);
     return box;
   }
 

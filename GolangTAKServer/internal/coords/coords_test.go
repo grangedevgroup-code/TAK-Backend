@@ -47,6 +47,32 @@ func TestUTMMatchesProj(t *testing.T) {
 	}
 }
 
+func TestZonesAroundNorwayAndSvalbard(t *testing.T) {
+	cases := []struct {
+		name     string
+		lat, lon float64
+		zone     int
+	}{
+		{"south of the widened Norway zone", 55.9, 4, 31},
+		{"south edge of the widened Norway zone", 56, 3, 32},
+		{"west of the widened Norway zone", 60, 2.9, 31},
+		{"north of the widened Norway zone", 64, 4, 31},
+		{"south of Svalbard", 71.9, 10, 32},
+		{"west of Svalbard", 75, -0.1, 30},
+		{"first Svalbard zone", 72, 0, 31},
+		{"second Svalbard zone", 75, 9, 33},
+		{"third Svalbard zone", 75, 21, 35},
+		{"last Svalbard zone", 75, 33, 37},
+		{"east of Svalbard", 75, 42, 38},
+		{"the pole", 90, 10, 33},
+	}
+	for _, c := range cases {
+		if zone := Zone(c.lat, c.lon); zone != c.zone {
+			t.Errorf("%s: zone %d, want %d", c.name, zone, c.zone)
+		}
+	}
+}
+
 func TestMGRSRoundTrips(t *testing.T) {
 	for _, r := range references {
 		if got := MGRS(r.lat, r.lon); got != r.mgrs {

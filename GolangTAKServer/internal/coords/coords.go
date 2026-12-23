@@ -18,14 +18,21 @@ const (
 	utmFalseEasting        = 500000
 	utmFalseNorthingSouth  = 10000000
 	utmZoneWidthDegrees    = 6
+	utmZoneCount           = 60
 	gridSquareMeters       = 100000
 	northingCycleMeters    = 2000000
 	mgrsSouthLimit         = -80
 	mgrsNorthLimit         = 84
 	bandHeightDegrees      = 8
+	maxLatitudeDegrees     = 90
+	maxLongitudeDegrees    = 180
+	fullTurnDegrees        = 360
 	minutesPerDegree       = 60
 	secondsPerDegree       = 3600
 )
+
+// utmZoneZeroMeridianDegrees is the central meridian of zone 0, which would sit one zone west of the first.
+const utmZoneZeroMeridianDegrees = -183
 
 // MGRS letters: latitude bands from 80 S, the three column sets, and the row letters.
 const (
@@ -33,7 +40,33 @@ const (
 	rowLetters  = "ABCDEFGHJKLMNPQRSTUV"
 )
 
+const (
+	evenZoneRowOffset = 5
+	maxDigitsPerAxis  = 5
+	// A coordinate is at most degrees, minutes and seconds.
+	maxNumbersPerCoordinate = 3
+)
+
 var columnSets = [3]string{"ABCDEFGH", "JKLMNPQR", "STUVWXYZ"}
+
+// wideZone is a zone that covers more than its regular six degrees, with its edges in degrees.
+type wideZone struct {
+	zone                     int
+	south, north, west, east float64
+}
+
+func (w wideZone) covers(lat, lon float64) bool {
+	return lat >= w.south && lat < w.north && lon >= w.west && lon < w.east
+}
+
+// wideZones are the zones widened over southwest Norway, and over Svalbard all the way to the pole.
+var wideZones = []wideZone{
+	{zone: 32, south: 56, north: 64, west: 3, east: 12},
+	{zone: 31, south: 72, north: math.Inf(1), west: 0, east: 9},
+	{zone: 33, south: 72, north: math.Inf(1), west: 9, east: 21},
+	{zone: 35, south: 72, north: math.Inf(1), west: 21, east: 33},
+	{zone: 37, south: 72, north: math.Inf(1), west: 33, east: 42},
+}
 
 // ErrUnreadable is returned when text is neither MGRS nor latitude and longitude.
 var ErrUnreadable = errors.New("enter MGRS such as 18S UJ 23478 06483, or latitude and longitude " +
@@ -65,21 +98,22 @@ func ParseMGRS(text string) (float64, float64, error) {
 	}
 	zone, _ := strconv.Atoi(m[1])
 	digits := m[5]
-	if zone < 1 || zone > 60 || len(digits)%2 != 0 || len(digits) > 10 {
-		return 0, 0, errors.New("an MGRS reference has a zone from 1 to 60 and the same number of easting " +
-			"and northing digits, up to 5 each")
+	if zone < 1 || zone > utmZoneCount || len(digits)%2 != 0 || len(digits) > 2*maxDigitsPerAxis {
+		return 0, 0, fmt.Errorf("an MGRS reference has a zone from 1 to %d and the same number of easting "+
+			"and northing digits, up to %d each", utmZoneCount, maxDigitsPerAxis)
 	}
-	column := strings.IndexByte(columnSets[(zone-1)%3], m[3][0])
+	column := strings.IndexByte(columnSets[(zone-1)%len(columnSets)], m[3][0])
 	row := strings.IndexByte(rowLetters, m[4][0])
 	if column < 0 {
 		return 0, 0, fmt.Errorf("the column letter %s is not used in zone %d", m[3], zone)
 	}
 	half := len(digits) / 2
-	scale := math.Pow(10, float64(5-half))
+	scale := math.Pow(10, float64(maxDigitsPerAxis-half))
 	east, _ := strconv.ParseFloat(firstNonEmpty(digits[:half], "0"), 64)
 	north, _ := strconv.ParseFloat(firstNonEmpty(digits[half:], "0"), 64)
 	easting := float64(column+1)*gridSquareMeters + east*scale + scale/2
-	rowNorthing := float64((row-rowOffset(zone)+20)%20)*gridSquareMeters + north*scale + scale/2
+	rowInCycle := (row - rowOffset(zone) + len(rowLetters)) % len(rowLetters)
+	rowNorthing := float64(rowInCycle)*gridSquareMeters + north*scale + scale/2
 	band := strings.IndexByte(bandLetters, m[2][0])
 	southern := m[2][0] < 'N'
 	northing := northingInBand(rowNorthing, zone, band, southern)
@@ -90,16 +124,20 @@ func ParseMGRS(text string) (float64, float64, error) {
 // rowOffset is how many row letters even zones are shifted by in the standard lettering.
 func rowOffset(zone int) int {
 	if zone%2 == 0 {
-		return 5
+		return evenZoneRowOffset
 	}
 	return 0
+}
+
+// centralMeridian returns the longitude in degrees down the middle of a zone.
+func centralMeridian(zone int) float64 {
+	return float64(zone*utmZoneWidthDegrees + utmZoneZeroMeridianDegrees)
 }
 
 // northingInBand adds whole 2000 km cycles to a row's northing until it reaches the band's southern edge.
 func northingInBand(rowNorthing float64, zone, band int, southern bool) float64 {
 	bandSouth := float64(mgrsSouthLimit + band*bandHeightDegrees)
-	centralMeridian := float64(zone*utmZoneWidthDegrees - 183)
-	_, bandNorthing := ToUTM(bandSouth, centralMeridian, zone)
+	_, bandNorthing := ToUTM(bandSouth, centralMeridian(zone), zone)
 	if southern {
 		bandNorthing += utmFalseNorthingSouth
 	}
@@ -121,40 +159,32 @@ func MGRS(lat, lon float64) string {
 		northing += utmFalseNorthingSouth
 	}
 	band := bandLetters[min(int((lat-mgrsSouthLimit)/bandHeightDegrees), len(bandLetters)-1)]
-	column := columnSets[(zone-1)%3][int(easting/gridSquareMeters)-1]
-	row := rowLetters[(int(northing/gridSquareMeters)+rowOffset(zone))%20]
+	column := columnSets[(zone-1)%len(columnSets)][int(easting/gridSquareMeters)-1]
+	row := rowLetters[(int(northing/gridSquareMeters)+rowOffset(zone))%len(rowLetters)]
 	return fmt.Sprintf("%d%c %c%c %05d %05d", zone, band, column, row,
 		int(math.Mod(easting, gridSquareMeters)), int(math.Mod(northing, gridSquareMeters)))
 }
 
 // Zone returns the UTM zone of a position, with the Norway and Svalbard exceptions.
 func Zone(lat, lon float64) int {
-	lon = math.Mod(math.Mod(lon+180, 360)+360, 360) - 180
-	zone := min(int((lon+180)/utmZoneWidthDegrees)+1, 60)
-	if lat >= 56 && lat < 64 && lon >= 3 && lon < 12 {
-		return 32
-	}
-	if lat >= 72 {
-		switch {
-		case lon >= 0 && lon < 9:
-			return 31
-		case lon >= 9 && lon < 21:
-			return 33
-		case lon >= 21 && lon < 33:
-			return 35
-		case lon >= 33 && lon < 42:
-			return 37
+	fromDateLine := math.Mod(math.Mod(lon+maxLongitudeDegrees, fullTurnDegrees)+fullTurnDegrees, fullTurnDegrees)
+	lon = fromDateLine - maxLongitudeDegrees
+	for _, wide := range wideZones {
+		if wide.covers(lat, lon) {
+			return wide.zone
 		}
 	}
-	return zone
+	return min(int((lon+maxLongitudeDegrees)/utmZoneWidthDegrees)+1, utmZoneCount)
 }
 
 // ToUTM returns the easting and northing of a position in a zone, with northing below the equator negative.
+//
+//nolint:mnd // This follows the transverse Mercator series step by step.
 func ToUTM(lat, lon float64, zone int) (float64, float64) {
 	e2 := eccentricitySquared()
 	ep2 := e2 / (1 - e2)
 	phi := lat * math.Pi / 180
-	dl := (lon - float64(zone*utmZoneWidthDegrees-183)) * math.Pi / 180
+	dl := (lon - centralMeridian(zone)) * math.Pi / 180
 	sinPhi, cosPhi := math.Sin(phi), math.Cos(phi)
 	n := wgs84SemiMajorMeters / math.Sqrt(1-e2*sinPhi*sinPhi)
 	t := math.Pow(math.Tan(phi), 2)
@@ -168,6 +198,8 @@ func ToUTM(lat, lon float64, zone int) (float64, float64) {
 }
 
 // FromUTM returns the latitude and longitude of a UTM easting and northing.
+//
+//nolint:mnd // This follows the transverse Mercator series step by step.
 func FromUTM(zone int, southern bool, easting, northing float64) (float64, float64) {
 	e2 := eccentricitySquared()
 	ep2 := e2 / (1 - e2)
@@ -185,11 +217,13 @@ func FromUTM(zone int, southern bool, easting, northing float64) (float64, float
 		(61+90*t1+298*c1+45*t1*t1-252*ep2-3*c1*c1)*math.Pow(d, 6)/720
 	lonSeries := d - (1+2*t1+c1)*math.Pow(d, 3)/6 + (5-2*c1+28*t1-3*c1*c1+8*ep2+24*t1*t1)*math.Pow(d, 5)/120
 	lat := (phi1 - n1*tan1/r1*latSeries) * 180 / math.Pi
-	lon := float64(zone*utmZoneWidthDegrees-183) + lonSeries/cos1*180/math.Pi
+	lon := centralMeridian(zone) + lonSeries/cos1*180/math.Pi
 	return lat, lon
 }
 
 // meridianArc returns the distance in meters along the meridian from the equator to latitude phi.
+//
+//nolint:mnd // This follows the meridian arc series step by step.
 func meridianArc(phi, e2 float64) float64 {
 	e4, e6 := e2*e2, e2*e2*e2
 	c0 := 1 - e2/4 - 3*e4/64 - 5*e6/256
@@ -200,6 +234,8 @@ func meridianArc(phi, e2 float64) float64 {
 }
 
 // footpointLatitude returns the latitude whose meridian arc is the given length, the first step back from UTM.
+//
+//nolint:mnd // This follows the footpoint latitude series step by step.
 func footpointLatitude(arc, e2 float64) float64 {
 	e4, e6 := e2*e2, e2*e2*e2
 	mu := arc / (wgs84SemiMajorMeters * (1 - e2/4 - 3*e4/64 - 5*e6/256))
@@ -231,7 +267,7 @@ func parseDegrees(text string) (float64, float64, error) {
 	if hemispheres[0] == 'E' || hemispheres[0] == 'W' {
 		lat, lon = lon, lat
 	}
-	if math.Abs(lat) > 90 || math.Abs(lon) > 180 {
+	if math.Abs(lat) > maxLatitudeDegrees || math.Abs(lon) > maxLongitudeDegrees {
 		return 0, 0, errors.New("latitude must be from -90 to 90 and longitude from -180 to 180")
 	}
 	return lat, lon, nil
@@ -257,7 +293,7 @@ func splitCoordinates(text string) ([2]string, [2]byte, error) {
 		parts = [2]string{halves[0], halves[1]}
 	case len(letters) == 0:
 		numbers := numberPattern.FindAllString(text, -1)
-		if len(numbers) == 0 || len(numbers)%2 != 0 || len(numbers) > 6 {
+		if len(numbers) == 0 || len(numbers)%2 != 0 || len(numbers) > 2*maxNumbersPerCoordinate {
 			return parts, hemispheres, ErrUnreadable
 		}
 		half := len(numbers) / 2
@@ -272,7 +308,8 @@ func splitCoordinates(text string) ([2]string, [2]byte, error) {
 func degreesOf(part string) (float64, error) {
 	cleaned := strings.Trim(part, " ,")
 	numbers := numberPattern.FindAllString(cleaned, -1)
-	if len(numbers) == 0 || len(numbers) > 3 || strings.Trim(numberPattern.ReplaceAllString(cleaned, ""), " ,") != "" {
+	leftover := strings.Trim(numberPattern.ReplaceAllString(cleaned, ""), " ,")
+	if len(numbers) == 0 || len(numbers) > maxNumbersPerCoordinate || leftover != "" {
 		return 0, ErrUnreadable
 	}
 	degrees, _ := strconv.ParseFloat(numbers[0], 64)
