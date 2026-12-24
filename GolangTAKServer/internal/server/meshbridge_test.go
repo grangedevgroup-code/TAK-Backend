@@ -78,6 +78,9 @@ func TestMeshtasticBridge(t *testing.T) {
 		t.Fatalf("chat %s", chat)
 	}
 
+	private := `<marti><dest callsign="OTHER"/></marti></detail>`
+	tak.send(strings.Replace(saXML("ANDROID-private", "PRIVATE", 38.92, -77.03), "</detail>", private, 1))
+	tak.send(cot.Chat("ANDROID-tak1", "TAK-ONE", "All Chat Rooms", "All Chat Rooms", "for one person", []cot.Dest{{Callsign: "OTHER"}}).String())
 	tak.send(saXML("ANDROID-tak1", "TAK-ONE", 38.91, -77.02))
 	tak.send(cot.Chat("ANDROID-tak1", "TAK-ONE", "All Chat Rooms", "All Chat Rooms", "copy, from TAK", nil).String())
 	gotPLI, gotText := false, false

@@ -2,7 +2,7 @@
 set -eu
 
 cd "$(dirname "$0")/.."
-VERSION="${1:-${VERSION:-dev}}"
+VERSION="${1:-${VERSION:-$(cat ../VERSION)}}"
 VERSION="${VERSION#golangtakserver-}"
 VERSION="${VERSION#v}"
 OUT="${OUT:-dist}"

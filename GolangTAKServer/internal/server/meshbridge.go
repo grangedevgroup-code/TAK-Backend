@@ -486,7 +486,7 @@ func (b *meshBridge) handlePacket(p *meshtastic.Packet, channelID string) {
 	b.mu.Lock()
 	n := b.node(p.From)
 	var publish bool
-	var chat string
+	var chat *meshChat
 	switch data.Portnum {
 	case meshtastic.PortNodeInfo:
 		if u, err := meshtastic.ParseUser(data.Payload); err == nil {
@@ -500,7 +500,7 @@ func (b *meshBridge) handlePacket(p *meshtastic.Packet, channelID string) {
 			publish = n.hasPos
 		}
 	case meshtastic.PortPosition:
-		if pos, err := meshtastic.ParsePosition(data.Payload); err == nil && pos.HasPosition {
+		if pos, err := meshtastic.ParsePosition(data.Payload); err == nil && pos.HasPosition && onGlobe(pos.Lat(), pos.Lon()) {
 			n.lat, n.lon, n.hasPos = pos.Lat(), pos.Lon(), true
 			n.alt, n.hasAlt = float64(pos.Altitude), pos.HasAltitude
 			if c, ok := pos.Course(); ok {
@@ -516,43 +516,13 @@ func (b *meshBridge) handlePacket(p *meshtastic.Packet, channelID string) {
 			n.battery = min(dm.Battery, 100)
 		}
 	case meshtastic.PortText:
-		if p.To == meshtastic.Broadcast && utf8.Valid(data.Payload) {
-			chat = strings.TrimSpace(string(data.Payload))
+		if text := strings.TrimSpace(string(data.Payload)); p.To == meshtastic.Broadcast && text != "" && utf8.ValidString(text) {
+			chat = &meshChat{text: text}
 		}
 	case meshtastic.PortATAK:
-		t, err := meshtastic.ParseTAK(data.Payload)
-		if err != nil {
-			break
-		}
-		if !t.Compressed {
-			if printable(t.Callsign) {
-				n.callsign = t.Callsign
-			}
-			if printable(t.DeviceCallsign) && validUIDChars(t.DeviceCallsign) {
-				n.takUID = t.DeviceCallsign
-			}
-		}
-		if t.Team > 0 {
-			n.team = meshtastic.TeamName(t.Team)
-		}
-		if t.Role > 0 {
-			n.role = meshtastic.RoleName(t.Role)
-		}
-		if t.Battery > 0 {
-			n.battery = min(t.Battery, 100)
-		}
-		if t.PLI != nil && !(t.PLI.LatI == 0 && t.PLI.LonI == 0) {
-			n.lat, n.lon, n.hasPos = float64(
-				t.PLI.LatI,
-			)/meshtastic.PositionUnitsPerDegree, float64(
-				t.PLI.LonI,
-			)/meshtastic.PositionUnitsPerDegree, true
-			n.alt, n.hasAlt = float64(t.PLI.Altitude), true
-			n.speed, n.course, n.hasTrack = float64(t.PLI.Speed), float64(t.PLI.Course), true
-			publish = true
-		}
-		if t.Chat != nil && !t.Compressed && printable(t.Chat.Message) {
-			chat = t.Chat.Message
+		if t, err := meshtastic.ParseTAK(data.Payload); err == nil {
+			publish = n.updateFromTAK(t)
+			chat = chatOf(p, t)
 		}
 	}
 	var ev *cot.Event
@@ -561,8 +531,8 @@ func (b *meshBridge) handlePacket(p *meshtastic.Packet, channelID string) {
 		ev = b.nodeEvent(n)
 	}
 	var chatEv *cot.Event
-	if chat != "" {
-		chatEv = cot.Chat(b.nodeUID(n), b.nodeCallsign(n), "All Chat Rooms", "All Chat Rooms", chat, nil)
+	if chat != nil {
+		chatEv = chat.event(b.nodeUID(n), b.nodeCallsign(n))
 	}
 	b.mu.Unlock()
 	if ev != nil {
@@ -573,14 +543,71 @@ func (b *meshBridge) handlePacket(p *meshtastic.Packet, channelID string) {
 	}
 }
 
-func broadcastChat(e *cot.Event) bool {
-	if ch := e.D("__chat"); ch != nil {
-		room := firstNonEmpty(ch.Attr("id"), ch.Attr("chatroom"))
-		if strings.EqualFold(room, "All Chat Rooms") {
-			return true
+// updateFromTAK takes over what an ATAK plugin packet says about its node and reports whether the node has a new position.
+func (n *meshNode) updateFromTAK(t *meshtastic.TAKPacket) bool {
+	if !t.Compressed {
+		if printable(t.Callsign) {
+			n.callsign = t.Callsign
+		}
+		if printable(t.DeviceCallsign) && validUIDChars(t.DeviceCallsign) {
+			n.takUID = t.DeviceCallsign
 		}
 	}
-	return len(e.Dests()) == 0
+	if t.Team > 0 {
+		n.team = meshtastic.TeamName(t.Team)
+	}
+	if t.Role > 0 {
+		n.role = meshtastic.RoleName(t.Role)
+	}
+	if t.Battery > 0 {
+		n.battery = min(t.Battery, 100)
+	}
+	if t.PLI == nil || t.PLI.LatI == 0 && t.PLI.LonI == 0 {
+		return false
+	}
+	lat, lon := float64(t.PLI.LatI)/meshtastic.PositionUnitsPerDegree, float64(t.PLI.LonI)/meshtastic.PositionUnitsPerDegree
+	if !onGlobe(lat, lon) {
+		return false
+	}
+	n.lat, n.lon, n.hasPos = lat, lon, true
+	n.alt, n.hasAlt = float64(t.PLI.Altitude), true
+	n.speed, n.course, n.hasTrack = float64(t.PLI.Speed), float64(t.PLI.Course), true
+	return true
+}
+
+// meshChat is a chat message from the mesh, for everyone unless it names a device.
+type meshChat struct {
+	text       string
+	toUID      string
+	toCallsign string
+}
+
+// chatOf returns the chat in an ATAK plugin packet, or nil when there is none to pass on.
+func chatOf(p *meshtastic.Packet, t *meshtastic.TAKPacket) *meshChat {
+	if t.Chat == nil || t.Compressed || !printable(t.Chat.Message) {
+		return nil
+	}
+	if to := t.Chat.To; to != "" && to != allChatRooms {
+		if !printable(to) || !validUIDChars(to) {
+			return nil
+		}
+		return &meshChat{text: t.Chat.Message, toUID: to, toCallsign: t.Chat.ToCallsign}
+	}
+	if p.To != meshtastic.Broadcast {
+		return nil
+	}
+	return &meshChat{text: t.Chat.Message}
+}
+
+func (c *meshChat) event(senderUID, senderCallsign string) *cot.Event {
+	if c.toUID == "" {
+		return cot.Chat(senderUID, senderCallsign, allChatRooms, allChatRooms, c.text, nil)
+	}
+	to := cot.Dest{UID: c.toUID}
+	if printable(c.toCallsign) {
+		to.Callsign = c.toCallsign
+	}
+	return cot.Chat(senderUID, senderCallsign, firstNonEmpty(to.Callsign, to.UID), to.UID, c.text, []cot.Dest{to})
 }
 
 func validUIDChars(s string) bool {
@@ -753,7 +780,7 @@ func (b *meshBridge) downlinkLoop() {
 		if m.Source.Relay && m.Source.Kind == KindMeshtastic {
 			return false
 		}
-		if !m.Event.IsSA() && !(m.Event.IsChat() && broadcastChat(m.Event)) {
+		if len(m.Event.Dests()) > 0 || !m.Event.IsSA() && !m.Event.IsChat() {
 			return false
 		}
 		return b.cfg.Group == "" || m.Everyone || m.Groups.Intersects(mask)

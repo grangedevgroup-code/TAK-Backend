@@ -244,7 +244,7 @@ func (s *Server) ftsChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sender := firstNonEmpty(b.str("sender"), s.Config().Name)
-	e := cot.Chat(s.UID(), sender, "All Chat Rooms", "All Chat Rooms", msg, nil)
+	e := cot.Chat(s.UID(), sender, allChatRooms, allChatRooms, msg, nil)
 	s.ftsPublish(r, e)
 	writeText(w, http.StatusOK, "success")
 }

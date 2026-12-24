@@ -24,6 +24,9 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
+// allChatRooms names the chat room that reaches everyone.
+const allChatRooms = "All Chat Rooms"
+
 const (
 	maxEnrollmentCodeHours = 30 * 24
 	defaultEnrollmentHours = 24
@@ -773,9 +776,9 @@ func (s *Server) apiChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sender := firstNonEmpty(body.Sender, s.Config().Name)
-	room, roomID := "All Chat Rooms", "All Chat Rooms"
+	room, roomID := allChatRooms, allChatRooms
 	var dests []cot.Dest
-	if t := strings.TrimSpace(body.To); t != "" && !strings.EqualFold(t, "All Chat Rooms") {
+	if t := strings.TrimSpace(body.To); t != "" && !strings.EqualFold(t, allChatRooms) {
 		if c := s.hub.ByUID(t); c != nil {
 			room, roomID = c.Callsign(), t
 			dests = []cot.Dest{{UID: t}}

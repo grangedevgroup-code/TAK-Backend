@@ -277,7 +277,7 @@ func (b *telegramBridge) handle(msg *tgMessage) {
 		return
 	}
 	text = textcut.Bytes(text, maxChatChars)
-	e := cot.Chat(uid, name, "All Chat Rooms", "All Chat Rooms", text, nil)
+	e := cot.Chat(uid, name, allChatRooms, allChatRooms, text, nil)
 	b.publish(e, true)
 }
 
@@ -303,7 +303,7 @@ func (b *telegramBridge) sendLoop() {
 			return false
 		}
 		e := m.Event
-		chat := b.cfg.Chat && e.IsChat() && broadcastChat(e)
+		chat := b.cfg.Chat && e.IsChat() && len(e.Dests()) == 0
 		alert := b.cfg.Alerts && strings.HasPrefix(e.Type, "b-a-")
 		if !chat && !alert {
 			return false
