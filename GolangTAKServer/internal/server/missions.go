@@ -711,6 +711,8 @@ func (s *Server) missionDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.missions.DeleteAllCoT(m.Name)
+	s.log.Info("mission deleted", "name", m.Name, "by", identityOf(r).Name)
+	s.notifyMissionAll(m, "t-x-m-d", "DELETE", s.callerUID(r))
 	if boolParam(r, "deepDelete") {
 		for _, c := range m.Contents {
 			if s.missionUsesHash(c.Hash) {
@@ -724,8 +726,6 @@ func (s *Server) missionDelete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.log.Info("mission deleted", "name", m.Name, "by", identityOf(r).Name)
-	s.notifyMissionAll(m, "t-x-m-d", "DELETE", s.callerUID(r))
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{s.missionJSON(m, missionOpts{})}))
 }
 
@@ -977,6 +977,7 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected JSON with hashes and/or uids"})
 		return
 	}
+	id := identityOf(r)
 	creator := s.callerUID(r)
 	var newRes []Resource
 	var newItems []MissionItem
@@ -1004,7 +1005,7 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 			if x.item(uid) != nil {
 				continue
 			}
-			it := s.itemFromCache(uid, creator)
+			it := newMissionItem(uid, creator, s.visibleEvent(id, uid))
 			x.Items = append(x.Items, it)
 			ic := it
 			x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: creator, ContentUID: uid, Item: &ic})
@@ -1017,7 +1018,7 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, it := range newItems {
-		if c := s.hub.CachedEvent(it.UID); c != nil {
+		if c := s.visibleEvent(id, it.UID); c != nil {
 			s.missions.SetCoT(m.Name, it.UID, c.XML())
 		}
 	}
@@ -1030,10 +1031,11 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{s.missionJSON(m, missionOpts{})}))
 }
 
-func (s *Server) itemFromCache(uid, creator string) MissionItem {
+// newMissionItem describes an object for a mission, with details from its live event when there is one.
+func newMissionItem(uid, creator string, live *Message) MissionItem {
 	it := MissionItem{UID: uid, CreatorUID: creator, Added: time.Now().UTC()}
-	if c := s.hub.CachedEvent(uid); c != nil {
-		fillItem(&it, c.Event)
+	if live != nil {
+		fillItem(&it, live.Event)
 	}
 	return it
 }
@@ -1094,8 +1096,11 @@ func (s *Server) missionContentsRemove(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	if err != nil {
+	if errors.Is(err, errMissionNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "content not found in mission"})
+		return
+	}
+	if s.saveFailed(w, "mission", err) {
 		return
 	}
 	if removedItem != nil {
@@ -1203,7 +1208,7 @@ func (s *Server) missionCoT(w http.ResponseWriter, r *http.Request) {
 	for _, it := range m.Items {
 		if x, ok := s.missions.CoT(m.Name, it.UID); ok {
 			b.WriteString(x)
-		} else if c := s.hub.CachedEvent(it.UID); c != nil {
+		} else if c := s.visibleEvent(identityOf(r), it.UID); c != nil {
 			b.Write(c.XML())
 		}
 	}
@@ -1283,7 +1288,7 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 	if entry.DTG.IsZero() {
 		entry.DTG = entry.ServerTime
 	}
-	var out []map[string]any
+	update := r.Method == http.MethodPut && body.ID != ""
 	for _, name := range body.MissionNames {
 		m, ok := s.missions.Get(name)
 		if !ok || !s.missionReadable(r, m) {
@@ -1298,17 +1303,24 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 			)
 			return
 		}
-		if r.Method == http.MethodPut && body.ID != "" {
-			if !slices.ContainsFunc(m.Logs, func(l MissionLog) bool { return l.ID == body.ID }) {
-				writeJSON(w, http.StatusNotFound, map[string]string{"error": "log entry not found in " + name})
-				return
-			}
-			saved, err := s.missions.Update(m.Name, func(x *Mission) error {
+		if update && !slices.ContainsFunc(m.Logs, func(l MissionLog) bool { return l.ID == body.ID }) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "log entry not found in " + name})
+			return
+		}
+	}
+	var out []map[string]any
+	for _, name := range body.MissionNames {
+		var m Mission
+		if update {
+			saved, err := s.missions.Update(name, func(x *Mission) error {
 				for i := range x.Logs {
 					if x.Logs[i].ID == body.ID {
 						x.Logs[i].Content = body.Content
 						x.Logs[i].Keywords = body.Keywords
 						x.Logs[i].ContentHashes = body.ContentHashes
+						if body.DTG != "" {
+							x.Logs[i].DTG = entry.DTG
+						}
 						entry = x.Logs[i]
 					}
 				}
@@ -1319,7 +1331,7 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 			}
 			m = saved
 		} else {
-			saved, err := s.missions.Update(m.Name, func(x *Mission) error {
+			saved, err := s.missions.Update(name, func(x *Mission) error {
 				x.Logs = append(x.Logs, entry)
 				x.addChange(MissionChange{Type: "CHANGE", CreatorUID: body.CreatorUID})
 				return nil
@@ -1343,19 +1355,15 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) missionLogDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	found := false
+	found, refused := false, false
 	for _, m := range s.missions.All() {
 		if !s.missionReadable(r, m) {
 			continue
 		}
 		if slices.ContainsFunc(m.Logs, func(l MissionLog) bool { return l.ID == id }) {
 			if !s.canWriteMission(r, m) {
-				writeJSON(
-					w,
-					http.StatusForbidden,
-					map[string]string{"error": "your mission role does not allow MISSION_WRITE"},
-				)
-				return
+				refused = true
+				continue
 			}
 			_, err := s.missions.Update(m.Name, func(x *Mission) error {
 				x.Logs = slices.DeleteFunc(x.Logs, func(l MissionLog) bool { return l.ID == id })
@@ -1367,6 +1375,10 @@ func (s *Server) missionLogDelete(w http.ResponseWriter, r *http.Request) {
 			s.rolMissionLog(m, MissionLog{ID: id}, true)
 			found = true
 		}
+	}
+	if !found && refused {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "your mission role does not allow MISSION_WRITE"})
+		return
 	}
 	if !found {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "log entry not found"})
@@ -1402,6 +1414,14 @@ func (s *Server) missionAllLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.sync.model.LogEntry", data))
+}
+
+func (s *Server) missionKeywordList(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.loadMission(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.envelope("Keyword", append([]string{}, m.Keywords...)))
 }
 
 func (s *Server) missionKeywords(w http.ResponseWriter, r *http.Request) {
@@ -2038,7 +2058,7 @@ func (s *Server) onMissionCoT(msg *Message, names []string) {
 		if e.IsDelete() {
 			for _, l := range e.Links() {
 				var removed *MissionItem
-				m, _ = s.missions.Update(m.Name, func(x *Mission) error {
+				saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 					if it := x.item(l.UID); it != nil {
 						cp := *it
 						removed = &cp
@@ -2049,6 +2069,13 @@ func (s *Server) onMissionCoT(msg *Message, names []string) {
 					}
 					return nil
 				})
+				if errors.Is(err, errMissionNotFound) {
+					break
+				}
+				if err != nil {
+					s.log.Error("could not save a removal in a mission", "mission", m.Name, "uid", l.UID, "err", err)
+				}
+				m = saved
 				if removed != nil {
 					s.missions.DeleteCoT(m.Name, l.UID)
 					s.notifyMissionChange(m, "REMOVE_CONTENT", sender, nil, removed)
@@ -2058,7 +2085,7 @@ func (s *Server) onMissionCoT(msg *Message, names []string) {
 			continue
 		}
 		var added *MissionItem
-		m, _ = s.missions.Update(m.Name, func(x *Mission) error {
+		m, err := s.missions.Update(m.Name, func(x *Mission) error {
 			if it := x.item(e.UID); it != nil {
 				fillItem(it, e)
 				return nil
@@ -2071,6 +2098,12 @@ func (s *Server) onMissionCoT(msg *Message, names []string) {
 			x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: sender, ContentUID: e.UID, Item: &cp})
 			return nil
 		})
+		if errors.Is(err, errMissionNotFound) {
+			continue
+		}
+		if err != nil {
+			s.log.Error("could not save an object in a mission", "mission", m.Name, "uid", e.UID, "err", err)
+		}
 		s.missions.SetCoT(m.Name, e.UID, msg.XML())
 		s.deliverToSubscribers(m, msg, "")
 		if added != nil {

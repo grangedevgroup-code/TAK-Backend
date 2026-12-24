@@ -391,7 +391,7 @@ func (s *Server) ftsEmergencyDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	e := cot.New(uid, "b-a-o-can", "m-g", time.Minute)
-	if m := s.hub.CachedEvent(uid); m != nil {
+	if m := s.visibleEvent(identityOf(r), uid); m != nil {
 		e.Point = m.Event.Point
 	}
 	e.Detail.AddNew("link", "uid", s.UID(), "type", "a-f-G-U-C", "relation", "p-p")

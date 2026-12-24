@@ -241,7 +241,7 @@ func (s *Server) martiCotByUIDs(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><events>`)
 	for _, uid := range uids {
-		if m := s.hub.CachedEvent(uid); m != nil && s.messageVisible(id, m) {
+		if m := s.visibleEvent(id, uid); m != nil {
 			b.Write(m.XML())
 			continue
 		}
@@ -271,7 +271,7 @@ func (s *Server) martiGetCotData(w http.ResponseWriter, r *http.Request) {
 	}
 	id := identityOf(r)
 	var xml []byte
-	if m := s.hub.CachedEvent(uid); m != nil && s.messageVisible(id, m) {
+	if m := s.visibleEvent(id, uid); m != nil {
 		xml = m.XML()
 	} else if s.history != nil {
 		if evs := s.history.Query(historyQuery{UID: uid, Limit: 1, Latest: true, Can: s.historyFilter(id)}); len(evs) > 0 {
@@ -286,7 +286,7 @@ func (s *Server) martiGetCotData(w http.ResponseWriter, r *http.Request) {
 		writeXML(w, http.StatusOK, string(xml))
 		return
 	}
-	m := s.hub.CachedEvent(uid)
+	m := s.visibleEvent(id, uid)
 	if m == nil {
 		writeXML(w, http.StatusOK, string(xml))
 		return

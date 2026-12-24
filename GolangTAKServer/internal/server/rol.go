@@ -843,7 +843,7 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 				if uid == "" || x.item(uid) != nil {
 					continue
 				}
-				it := s.itemFromCache(uid, mud.CreatorUID)
+				it := newMissionItem(uid, mud.CreatorUID, s.eventForGroups(groups, uid))
 				x.Items = append(x.Items, it)
 				ic := it
 				x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: mud.CreatorUID, ContentUID: uid, Item: &ic})
@@ -855,7 +855,7 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 			return false
 		}
 		for _, it := range newItems {
-			if c := s.hub.CachedEvent(it.UID); c != nil {
+			if c := s.eventForGroups(groups, it.UID); c != nil {
 				s.missions.SetCoT(m.Name, it.UID, c.XML())
 			}
 			s.notifyMissionChangeLocal(m, "ADD_CONTENT", mud.CreatorUID, nil, &it)

@@ -74,6 +74,24 @@ func (s *Server) messageVisible(id *Identity, m *Message) bool {
 	return m.Everyone || s.visibleTo(id, m.Groups)
 }
 
+// visibleEvent returns the live event for a uid when the caller may see it.
+func (s *Server) visibleEvent(id *Identity, uid string) *Message {
+	m := s.hub.CachedEvent(uid)
+	if m == nil || !s.messageVisible(id, m) {
+		return nil
+	}
+	return m
+}
+
+// eventForGroups returns the live event for a uid when one of the named groups receives it.
+func (s *Server) eventForGroups(groups []string, uid string) *Message {
+	m := s.hub.CachedEvent(uid)
+	if m == nil || m.direct || (!m.Everyone && !m.Groups.Intersects(s.dir.Mask(groups))) {
+		return nil
+	}
+	return m
+}
+
 // mayReadDirect reports whether the caller took part in a message sent to named people.
 func mayReadDirect(id *Identity, readers []string) bool {
 	return id != nil && (id.Admin || slices.ContainsFunc(readers, func(name string) bool { return signedInAs(id, name) }))

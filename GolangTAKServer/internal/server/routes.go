@@ -509,6 +509,22 @@ func pathSegments(r *http.Request, prefix string) []string {
 	return parts
 }
 
+func isRead(method string) bool { return method == http.MethodGet || method == http.MethodHead }
+
+// missionPathOnlyWrites reports whether a path below a mission has nothing to show and only takes changes.
+func missionPathOnlyWrites(seg []string) bool {
+	if len(seg) == 0 {
+		return false
+	}
+	switch seg[0] {
+	case "password", "expiration", "invite", "externaldata":
+		return true
+	case "parent":
+		return len(seg) > 1
+	}
+	return false
+}
+
 func (s *Server) missionRouter(w http.ResponseWriter, r *http.Request) {
 	seg := pathSegments(r, "/Marti/api/missions")
 	method := r.Method
@@ -585,6 +601,10 @@ func (s *Server) missionRouter(w http.ResponseWriter, r *http.Request) {
 	if len(seg) > 0 {
 		action = seg[0]
 	}
+	if isRead(method) && missionPathOnlyWrites(seg) {
+		notFound()
+		return
+	}
 	switch action {
 	case "":
 		switch method {
@@ -658,6 +678,10 @@ func (s *Server) missionRouter(w http.ResponseWriter, r *http.Request) {
 	case "keywords":
 		if len(seg) == 2 {
 			r.SetPathValue("keyword", seg[1])
+		}
+		if isRead(method) {
+			s.missionKeywordList(w, r)
+			return
 		}
 		s.missionKeywords(w, r)
 	case "password":
