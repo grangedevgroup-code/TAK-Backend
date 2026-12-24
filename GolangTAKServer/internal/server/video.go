@@ -352,7 +352,9 @@ func (s *Server) videoDelete(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	s.videos.Delete(f.UID)
+	if s.saveFailed(w, "video list", s.videos.Delete(f.UID)) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 

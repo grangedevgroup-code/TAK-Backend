@@ -119,7 +119,7 @@ func (s *Server) propsPut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "key and value are required"})
 		return
 	}
-	s.props.Update(uid, func(p uidProps, _ bool) (uidProps, bool, error) {
+	_, err := s.props.Update(uid, func(p uidProps, _ bool) (uidProps, bool, error) {
 		p.UID = uid
 		if p.Props == nil {
 			p.Props = map[string][]string{}
@@ -129,6 +129,9 @@ func (s *Server) propsPut(w http.ResponseWriter, r *http.Request) {
 		}
 		return p, true, nil
 	})
+	if s.saveFailed(w, "device properties", err) {
+		return
+	}
 	writeJSON(w, http.StatusOK, s.envelope("KeyValuePair", map[string]string{key: val}))
 }
 
@@ -142,16 +145,20 @@ func jsonString(v any) string {
 
 func (s *Server) propsDelete(w http.ResponseWriter, r *http.Request) {
 	uid, key := r.PathValue("uid"), r.PathValue("key")
+	var err error
 	if key == "all" {
-		s.props.Delete(uid)
+		err = s.props.Delete(uid)
 	} else {
-		s.props.Update(uid, func(p uidProps, exists bool) (uidProps, bool, error) {
+		_, err = s.props.Update(uid, func(p uidProps, exists bool) (uidProps, bool, error) {
 			if !exists {
 				return p, false, nil
 			}
 			delete(p.Props, key)
 			return p, true, nil
 		})
+	}
+	if s.saveFailed(w, "device properties", err) {
+		return
 	}
 	w.WriteHeader(http.StatusOK)
 }

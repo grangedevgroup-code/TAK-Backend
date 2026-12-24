@@ -51,14 +51,17 @@ func openClientLogs(dataDir string) (*clientLogStore, error) {
 	return &clientLogStore{Collection: c, blobs: b}, nil
 }
 
-func (c *clientLogStore) remove(l ClientLog) {
-	c.Delete(strconv.FormatInt(l.ID, 10))
+func (c *clientLogStore) remove(l ClientLog) error {
+	if err := c.Delete(strconv.FormatInt(l.ID, 10)); err != nil {
+		return err
+	}
 	for _, other := range c.All() {
 		if other.Hash == l.Hash {
-			return
+			return nil
 		}
 	}
 	c.blobs.Delete(l.Hash)
+	return nil
 }
 
 // maxLogBytes is how much one upload may unpack to.
@@ -192,7 +195,10 @@ func (s *Server) trimClientLogs() {
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
 	for _, l := range all[:len(all)-maxClientLogs] {
-		s.clientLogs.remove(l)
+		if err := s.clientLogs.remove(l); err != nil {
+			s.log.Error("an old client log could not be removed", "id", l.ID, "err", err)
+			return
+		}
 	}
 }
 
@@ -280,7 +286,9 @@ func (s *Server) clientLogDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, l := range list {
-		s.clientLogs.remove(l)
+		if s.saveFailed(w, "client log list", s.clientLogs.remove(l)) {
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"deleted": len(list)})
 }

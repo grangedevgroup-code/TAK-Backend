@@ -280,7 +280,9 @@ func (s *Server) martiPredicateFeedDelete(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, s.envelope("error", "no such predicate data feed"))
 		return
 	}
-	s.predFeeds.Delete(r.PathValue("uuid"))
+	if s.saveFailed(w, "data feed", s.predFeeds.Delete(r.PathValue("uuid"))) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 

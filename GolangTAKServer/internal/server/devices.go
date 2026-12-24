@@ -132,12 +132,12 @@ func (d *Devices) All() []Device {
 	return out
 }
 
-func (d *Devices) Delete(uid string) {
+func (d *Devices) Delete(uid string) error {
 	d.mu.Lock()
 	delete(d.live, uid)
 	delete(d.dirty, uid)
 	d.mu.Unlock()
-	d.db.Delete(uid)
+	return d.db.Delete(uid)
 }
 
 func (d *Devices) Prune(maxAge time.Duration) {

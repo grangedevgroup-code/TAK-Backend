@@ -19,34 +19,51 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
-var (
-	portMu   sync.Mutex
-	portNext = 20000 + int(time.Now().UnixNano()%6000)
-	portUsed = map[int]bool{}
+const (
+	firstTestPort  = 20000
+	portsPerRun    = 2000
+	parallelRuns   = 6
+	outOfTestPorts = "no free port for the test"
 )
+
+var (
+	portMu    sync.Mutex
+	portBlock net.Listener
+	portNext  int
+)
+
+// claimPorts takes a block of ports that no other test run on this computer is using.
+func claimPorts() {
+	for run := range parallelRuns {
+		first := firstTestPort + run*portsPerRun
+		if l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(first)); err == nil {
+			portBlock, portNext = l, first+1
+			return
+		}
+	}
+}
 
 func freePort(t *testing.T) int {
 	t.Helper()
 	portMu.Lock()
 	defer portMu.Unlock()
-	for range 12000 {
-		p := portNext
-		portNext++
-		if portNext >= 32000 {
-			portNext = 20000
-		}
-		if portUsed[p] {
-			continue
-		}
-		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(p))
+	if portBlock == nil {
+		claimPorts()
+	}
+	if portBlock == nil {
+		t.Fatal(outOfTestPorts)
+	}
+	end := portBlock.Addr().(*net.TCPAddr).Port + portsPerRun
+	for ; portNext < end; portNext++ {
+		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(portNext))
 		if err != nil {
 			continue
 		}
 		l.Close()
-		portUsed[p] = true
-		return p
+		portNext++
+		return portNext - 1
 	}
-	t.Fatal("no free port between 20000 and 32000")
+	t.Fatal(outOfTestPorts)
 	return 0
 }
 

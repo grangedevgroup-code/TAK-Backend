@@ -37,7 +37,7 @@ func OpenRepeated(dataDir string) (*Repeated, error) {
 
 func (rp *Repeated) Close() { rp.db.Close() }
 
-func (s *Server) addRepeated(m *Message, creator string) RepeatedMessage {
+func (s *Server) addRepeated(m *Message, creator string) (RepeatedMessage, error) {
 	e := m.Event
 	life := int64(e.Stale.Sub(e.Start) / time.Second)
 	if life < 60 {
@@ -54,9 +54,11 @@ func (s *Server) addRepeated(m *Message, creator string) RepeatedMessage {
 		Creator:  creator,
 		Created:  time.Now().UTC(),
 	}
-	s.repeated.db.Put(rm.UID, rm)
+	if err := s.repeated.db.Put(rm.UID, rm); err != nil {
+		return rm, err
+	}
 	s.log.Info("message will be repeated", "uid", rm.UID, "type", rm.Type, "by", creator)
-	return rm
+	return rm, nil
 }
 
 func (s *Server) repeatedMessage(rm RepeatedMessage) *Message {
@@ -99,18 +101,21 @@ func (s *Server) repeatAll() {
 	}
 }
 
-func (s *Server) removeRepeated(uid string) bool {
+// removeRepeated stops a repeated message and reports whether there was one.
+func (s *Server) removeRepeated(uid string) (bool, error) {
 	rm, ok := s.repeated.db.Get(uid)
 	if !ok {
-		return false
+		return false, nil
 	}
-	s.repeated.db.Delete(uid)
+	if err := s.repeated.db.Delete(uid); err != nil {
+		return true, err
+	}
 	m := NewMessage(cot.DeleteFor(uid, rm.Type), nil, s.dir.Mask(rm.Groups))
 	m.Everyone = rm.Everyone || len(rm.Groups) == 0
 	m.NoReplay = true
 	s.hub.Publish(m)
 	s.log.Info("message no longer repeated", "uid", uid)
-	return true
+	return true, nil
 }
 
 func (s *Server) apiRepeatedList(w http.ResponseWriter, r *http.Request) {
@@ -132,13 +137,20 @@ func (s *Server) apiRepeatedAdd(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	rm := s.addRepeated(c, identityOf(r).Name)
+	rm, err := s.addRepeated(c, identityOf(r).Name)
+	if s.saveFailed(w, "repeated message", err) {
+		return
+	}
 	rm.XML = ""
 	writeJSON(w, http.StatusOK, rm)
 }
 
 func (s *Server) apiRepeatedDelete(w http.ResponseWriter, r *http.Request) {
-	if !s.removeRepeated(r.PathValue("uid")) {
+	found, err := s.removeRepeated(r.PathValue("uid"))
+	if s.saveFailed(w, "repeated messages", err) {
+		return
+	}
+	if !found {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "that object is not being repeated"})
 		return
 	}
@@ -171,7 +183,11 @@ func (s *Server) ftsRepeatedDelete(w http.ResponseWriter, r *http.Request) {
 	ok := true
 	for _, uid := range ids {
 		uid = strings.TrimSpace(uid)
-		if !s.mayStopRepeat(identityOf(r), uid) || !s.removeRepeated(uid) {
+		if !s.mayStopRepeat(identityOf(r), uid) {
+			ok = false
+			continue
+		}
+		if found, err := s.removeRepeated(uid); !found || err != nil {
 			ok = false
 		}
 	}

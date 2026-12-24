@@ -476,7 +476,9 @@ func (s *Server) apiDevices(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiDeviceDelete(w http.ResponseWriter, r *http.Request) {
-	s.devices.Delete(r.PathValue("uid"))
+	if s.saveFailed(w, "device list", s.devices.Delete(r.PathValue("uid"))) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

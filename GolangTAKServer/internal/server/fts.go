@@ -170,7 +170,9 @@ func (s *Server) ftsGeoObject(w http.ResponseWriter, r *http.Request) {
 	e.Detail.AddNew("archive")
 	m := s.ftsPublish(r, e)
 	if b.str("repeat") == "true" {
-		s.addRepeated(m, identityOf(r).Name)
+		if _, err := s.addRepeated(m, identityOf(r).Name); s.saveFailed(w, "repeated message", err) {
+			return
+		}
 	}
 	writeText(w, http.StatusOK, uid)
 }
@@ -586,7 +588,9 @@ func (s *Server) ftsVideoDelete(w http.ResponseWriter, r *http.Request) {
 		named := f.UID == uid ||
 			(b.str("streamAddress") != "" && f.Address == b.str("streamAddress") && f.Path == b.str("streamPath"))
 		if named && mayEditFeed(identityOf(r), f) {
-			s.videos.Delete(f.UID)
+			if s.saveFailed(w, "video list", s.videos.Delete(f.UID)) {
+				return
+			}
 			s.ftsPublish(r, cot.DeleteFor(f.UID, "b-i-v"))
 		}
 	}

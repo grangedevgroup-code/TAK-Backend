@@ -393,7 +393,9 @@ func (s *Server) ldapUserDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, g := range e.Get("memberOf") {
-		s.ldapRemoveMember(a, c, ldap.CommonName(g), e.DN)
+		if err := s.ldapRemoveMember(a, c, ldap.CommonName(g), e.DN); err != nil {
+			s.log.Warn("the user could not be removed from an LDAP group", "group", g, "err", err)
+		}
 	}
 	if err := a.Delete(e.DN); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

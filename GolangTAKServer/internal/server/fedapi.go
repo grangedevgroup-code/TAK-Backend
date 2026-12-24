@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 )
@@ -38,6 +39,14 @@ func (s *Server) federateRecord(id string) (FederateConfig, bool) {
 	return FederateConfig{}, false
 }
 
+// sameFederate compares certificate ids, or names when the saved federate has no id.
+func sameFederate(saved, other FederateConfig) bool {
+	if saved.ID == "" {
+		return strings.EqualFold(saved.Name, other.Name)
+	}
+	return normFingerprint(saved.ID) == normFingerprint(other.ID)
+}
+
 func (s *Server) updateFederate(id string, fn func(f *FederateConfig) error) (FederateConfig, error) {
 	base, ok := s.federateRecord(id)
 	if !ok {
@@ -47,8 +56,7 @@ func (s *Server) updateFederate(id string, fn func(f *FederateConfig) error) (Fe
 	_, err := s.UpdateConfig(func(c *Config) error {
 		for i := range c.Federation.Federates {
 			f := &c.Federation.Federates[i]
-			if f.ID == base.ID || (base.ID != "" && normFingerprint(f.ID) == normFingerprint(base.ID)) ||
-				(f.ID == "" && strings.EqualFold(f.Name, base.Name)) {
+			if sameFederate(*f, base) {
 				if err := fn(f); err != nil {
 					return err
 				}
@@ -222,7 +230,7 @@ func (s *Server) fedDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err := s.UpdateConfig(func(c *Config) error {
 		c.Federation.Federates = slices.DeleteFunc(c.Federation.Federates, func(x FederateConfig) bool {
-			return x.ID == f.ID || (x.ID == "" && x.Name == f.Name)
+			return sameFederate(x, f)
 		})
 		return nil
 	})
@@ -230,7 +238,9 @@ func (s *Server) fedDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.fedSeen != nil {
-		s.fedSeen.Delete(f.ID)
+		if s.saveFailed(w, "federate", s.fedSeen.Delete(f.ID)) {
+			return
+		}
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -422,10 +432,13 @@ func (s *Server) fedHopLimits(w http.ResponseWriter, r *http.Request) {
 		}
 	case http.MethodDelete:
 		g := r.URL.Query().Get("group")
-		s.updateFederate(id, func(f *FederateConfig) error {
+		_, err := s.updateFederate(id, func(f *FederateConfig) error {
 			delete(f.GroupHopLimits, g)
 			return nil
 		})
+		if s.saveFailed(w, "hop limits", err) {
+			return
+		}
 	}
 	f, _ := s.federateRecord(id)
 	out := []map[string]any{}
@@ -445,15 +458,18 @@ func (s *Server) fedRemoteGroups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.envelope("java.lang.String", groups))
 }
 
+// isFederate reports whether the policy belongs to the federate with this certificate id or name.
+func (p *fedPolicy) isFederate(idOrName string) bool {
+	return idOrName != "" && (p.id == normFingerprint(idOrName) || strings.EqualFold(p.name, idOrName))
+}
+
 func (s *Server) fedContacts(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("federateId")
 	f, _ := s.federateRecord(id)
 	out := []map[string]any{}
 	for _, fc := range s.fed.clients() {
 		p := fc.c.fedPol()
-		matches := p != nil && (p.id == normFingerprint(id) || p.id == normFingerprint(f.ID) ||
-			strings.EqualFold(p.name, id) || strings.EqualFold(p.name, f.Name))
-		if !matches {
+		if p == nil || !p.isFederate(id) && !p.isFederate(f.ID) && !p.isFederate(f.Name) {
 			continue
 		}
 		fc.c.mu.Lock()
@@ -563,7 +579,7 @@ func (s *Server) fedCAGroupsAdd(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fedCAGroupsRemove(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	in, out := directionValue(q.Get("direction"))
-	s.updateFederateCA(r.PathValue("caId"), func(ca *FederateCAConfig) {
+	err := s.updateFederateCA(r.PathValue("caId"), func(ca *FederateCAConfig) {
 		if in {
 			ca.InboundGroups = removeValue(ca.InboundGroups, q.Get("group"))
 		}
@@ -571,6 +587,9 @@ func (s *Server) fedCAGroupsRemove(w http.ResponseWriter, r *http.Request) {
 			ca.OutboundGroups = removeValue(ca.OutboundGroups, q.Get("group"))
 		}
 	})
+	if s.saveFailed(w, "federation settings", err) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -613,9 +632,9 @@ func (s *Server) fedCATokenAuth(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) trustedFederationCAs() []*x509.Certificate {
+func (f FederationConfig) trustedCAs() []*x509.Certificate {
 	var out []*x509.Certificate
-	for _, entry := range s.Config().Federation.TrustPEM {
+	for _, entry := range f.TrustPEM {
 		if certs, err := pki.ParseCertPEM([]byte(entry)); err == nil {
 			out = append(out, certs...)
 		}
@@ -626,7 +645,7 @@ func (s *Server) trustedFederationCAs() []*x509.Certificate {
 func (s *Server) fedCertificates(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	cfg := s.Config().Federation
-	for _, c := range s.trustedFederationCAs() {
+	for _, c := range cfg.trustedCAs() {
 		fp := certFingerprint(c)
 		ca, _ := cfg.federateCA(fp)
 		out = append(
@@ -670,7 +689,7 @@ func (s *Server) fedCertificateAdd(w http.ResponseWriter, r *http.Request) {
 	var added []string
 	_, err = s.UpdateConfig(func(c *Config) error {
 		have := map[string]bool{}
-		for _, existing := range s.trustedFederationCAs() {
+		for _, existing := range c.Federation.trustedCAs() {
 			have[certFingerprint(existing)] = true
 		}
 		for _, cert := range certs {
@@ -978,7 +997,10 @@ func (s *Server) fedNum(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fedClearEvents(w http.ResponseWriter, r *http.Request) {
 	if s.fedSeen != nil {
 		for _, v := range s.fedSeen.All() {
-			v.LastDisconnected = v.LastDisconnected.AddDate(-100, 0, 0)
+			if v.LastDisconnected.IsZero() {
+				continue
+			}
+			v.LastDisconnected = time.Unix(0, 0).UTC()
 			err := s.fedSeen.Put(v.ID, v)
 			if s.saveFailed(w, "federation events", err) {
 				return
@@ -1128,7 +1150,7 @@ func (s *Server) fedConfigPut(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) fedConfigVerify(w http.ResponseWriter, r *http.Request) {
-	n := len(s.trustedFederationCAs())
+	n := len(s.Config().Federation.trustedCAs())
 	writeJSON(w, http.StatusOK, s.envelope("java.lang.Boolean", n > 0 || len(s.Config().Federation.TrustPEM) == 0))
 }
 

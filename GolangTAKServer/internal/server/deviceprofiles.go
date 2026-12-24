@@ -90,14 +90,17 @@ func nextID[T any](c *store.Collection[T]) int64 {
 	return max + 1
 }
 
-func (d *deviceProfileStore) deleteFile(f DeviceProfileFile) {
-	d.files.Delete(strconv.FormatInt(f.ID, 10))
+func (d *deviceProfileStore) deleteFile(f DeviceProfileFile) error {
+	if err := d.files.Delete(strconv.FormatInt(f.ID, 10)); err != nil {
+		return err
+	}
 	for _, other := range d.files.All() {
 		if other.Hash == f.Hash {
-			return
+			return nil
 		}
 	}
 	d.blobs.Delete(f.Hash)
+	return nil
 }
 
 func (d *deviceProfileStore) byName(name string) (DeviceProfile, bool) {
@@ -394,9 +397,13 @@ func (s *Server) devProfileDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, f := range s.devProfiles.filesOf(p.ID) {
-		s.devProfiles.deleteFile(f)
+		if s.saveFailed(w, "device profile", s.devProfiles.deleteFile(f)) {
+			return
+		}
 	}
-	s.devProfiles.profiles.Delete(strconv.FormatInt(p.ID, 10))
+	if s.saveFailed(w, "device profile", s.devProfiles.profiles.Delete(strconv.FormatInt(p.ID, 10))) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -444,7 +451,9 @@ func (s *Server) devProfileAddFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, s.envelope("error", err.Error()))
 		return
 	}
-	s.saveDeviceProfile(p)
+	if s.saveFailed(w, "device profile", s.saveDeviceProfile(p)) {
+		return
+	}
 	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.device.profile.model.ProfileFile", s.profileFileJSON(f)))
 }
 
@@ -482,8 +491,12 @@ func (s *Server) devProfileDeleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.devProfiles.deleteFile(f)
-	s.saveDeviceProfile(p)
+	if s.saveFailed(w, "device profile", s.devProfiles.deleteFile(f)) {
+		return
+	}
+	if s.saveFailed(w, "device profile", s.saveDeviceProfile(p)) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -499,7 +512,9 @@ func (s *Server) devProfileDirectories(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodDelete:
 		p.Directories = nil
-		s.saveDeviceProfile(p)
+		if s.saveFailed(w, "device profile", s.saveDeviceProfile(p)) {
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	case http.MethodPut:
@@ -514,7 +529,9 @@ func (s *Server) devProfileDirectories(w http.ResponseWriter, r *http.Request) {
 			dirs = append(dirs, rel)
 		}
 		p.Directories = dirs
-		s.saveDeviceProfile(p)
+		if s.saveFailed(w, "device profile", s.saveDeviceProfile(p)) {
+			return
+		}
 	}
 	dirs := p.Directories
 	if dirs == nil {

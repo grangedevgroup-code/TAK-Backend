@@ -382,7 +382,11 @@ func (s *Server) martiRepeaterRemove(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !removed && identityOf(r).Admin {
-		removed = s.removeRepeated(uid)
+		found, err := s.removeRepeated(uid)
+		if s.saveFailed(w, "repeated messages", err) {
+			return
+		}
+		removed = found
 	}
 	writeJSON(w, http.StatusOK, s.envelope("java.lang.String", removed))
 }

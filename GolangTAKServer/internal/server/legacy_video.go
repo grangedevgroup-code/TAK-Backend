@@ -21,7 +21,9 @@ func (s *Server) vcmDelete(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusForbidden, "only the creator or an administrator can delete this feed")
 		return
 	}
-	s.videos.Delete(uid)
+	if s.saveFailed(w, "video list", s.videos.Delete(uid)) {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 

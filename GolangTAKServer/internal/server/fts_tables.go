@@ -33,8 +33,11 @@ func (s *Server) ftsExCheckTable(w http.ResponseWriter, r *http.Request) {
 			if !ok || !s.canEdit(id, res) {
 				continue
 			}
-			s.missionDropContent(exTemplates, uid, "")
-			err := s.res.Delete(uid)
+			_, err := s.missionDropContent(exTemplates, uid, "")
+			if err != nil && !errors.Is(err, errMissionNotFound) && s.saveFailed(w, "checklist templates", err) {
+				return
+			}
+			err = s.res.Delete(uid)
 			if s.saveFailed(w, "checklist file", err) {
 				return
 			}
