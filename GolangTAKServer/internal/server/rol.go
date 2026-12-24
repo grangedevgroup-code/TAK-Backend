@@ -745,13 +745,14 @@ func (s *Server) rolCreateMission(md rolMissionMeta, groups []string, origin str
 		return false
 	}
 	created := false
+	_, guidTaken := s.missions.ByGUID(md.GUID)
 	m, err := s.missions.db.Update(s.missions.key(md.Name), func(m Mission, exists bool) (Mission, bool, error) {
 		if exists {
 			return m, false, nil
 		}
 		created = true
 		guid := md.GUID
-		if guid == "" {
+		if guid == "" || guidTaken {
 			guid = cot.NewUID()
 		}
 		exp := md.Expiration

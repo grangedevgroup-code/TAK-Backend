@@ -146,3 +146,14 @@ func TestProtectedMissionsStayProtectedOnFederates(t *testing.T) {
 		t.Errorf("the copy did not open with the password: %d", st)
 	}
 }
+
+func TestAFederatedMissionCannotReuseALocalID(t *testing.T) {
+	s := newTestServer(t, nil)
+	groups := []string{s.dir.AnonGroup()}
+	s.rolCreateMission(rolMissionMeta{Name: "local", GUID: "same-id"}, groups, "")
+	s.rolCreateMission(rolMissionMeta{Name: "remote", GUID: "same-id"}, groups, "partner-node")
+	remote, ok := s.missions.Get("remote")
+	if !ok || remote.GUID == "" || remote.GUID == "same-id" {
+		t.Errorf("remote mission has ID %q", remote.GUID)
+	}
+}

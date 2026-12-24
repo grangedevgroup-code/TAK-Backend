@@ -76,6 +76,27 @@ func (st *signalStore) bundleFor(uid string) (SignalBundle, bool) {
 	return list[0], true
 }
 
+// mayPublishKeys reports whether the caller owns this device or nobody does yet.
+func (s *Server) mayPublishKeys(id *Identity, uid string) bool {
+	if id == nil {
+		return false
+	}
+	if id.Admin {
+		return true
+	}
+	if c := s.hub.ByUID(uid); c != nil {
+		if owner := c.Identity(); owner != nil && !owner.Anon && !signedInAs(id, owner.Name) {
+			return false
+		}
+	}
+	for _, saved := range s.signal.db.All() {
+		if saved.UID == uid && saved.Username != "" && !signedInAs(id, saved.Username) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) signalPost(w http.ResponseWriter, r *http.Request) {
 	uid := r.URL.Query().Get("clientUid")
 	var b SignalBundle
@@ -92,8 +113,7 @@ func (s *Server) signalPost(w http.ResponseWriter, r *http.Request) {
 	s.signal.mu.Lock()
 	defer s.signal.mu.Unlock()
 	key := signalKey(uid, b.DeviceID)
-	if old, ok := s.signal.db.Get(key); ok && old.Username != "" && old.Username != b.Username &&
-		(id == nil || !id.Admin) {
+	if !s.mayPublishKeys(id, uid) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

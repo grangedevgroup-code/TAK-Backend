@@ -220,3 +220,43 @@ func TestCallsNobodyJoinsAreRemoved(t *testing.T) {
 		t.Errorf("rooms left: %v", h.rooms)
 	}
 }
+
+func TestOnlyADevicesOwnerPublishesItsKeys(t *testing.T) {
+	s := newTestServer(t, nil)
+	alice, bob := missionCaller(t, s, "alice"), missionCaller(t, s, "bob")
+	post := func(who func(method, path, body, bearer string) (int, string), uid, device string) int {
+		st, _ := who("POST", "/Marti/api/signal/identity?clientUid="+uid, `{"deviceId":`+device+`,"identityKey":"key"}`, "")
+		return st
+	}
+	if st := post(alice, "saved", "2"); st != http.StatusOK {
+		t.Fatalf("the owner could not publish keys: %d", st)
+	}
+	if st := post(bob, "saved", "1"); st != http.StatusForbidden {
+		t.Errorf("another user added keys to a known device: %d", st)
+	}
+	signedInDevice(t, s, "alice", "online", "Online")
+	if st := post(bob, "online", "1"); st != http.StatusForbidden {
+		t.Errorf("another user added keys to a connected device: %d", st)
+	}
+	if st := post(alice, "online", "1"); st != http.StatusOK {
+		t.Errorf("the owner of the connected device was refused: %d", st)
+	}
+}
+
+func TestAProfilePackageStaysInItsGroups(t *testing.T) {
+	s := newTestServer(t, nil)
+	red, blue := redAndBlue(t, s)
+	if err := s.saveDeviceProfile(DeviceProfile{ID: 1, Name: "kit", Active: true, Groups: []string{"Red"}}); err != nil {
+		t.Fatal(err)
+	}
+	get := func(who map[string]string) int {
+		st, _ := doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/device/profile/kit/missionpackage"), nil, who)
+		return st
+	}
+	if st := get(blue); st != http.StatusForbidden {
+		t.Errorf("another group got the package: %d", st)
+	}
+	if st := get(red); st == http.StatusForbidden {
+		t.Error("the profile's own group was refused")
+	}
+}

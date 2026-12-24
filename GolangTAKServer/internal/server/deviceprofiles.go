@@ -555,6 +555,10 @@ func (s *Server) devProfileMissionPackage(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	if id := identityOf(r); !id.Admin && !s.profileApplies(p, s.identityGroups(id)) {
+		writeJSON(w, http.StatusForbidden, s.envelope("error", "your groups do not use this profile"))
+		return
+	}
 	data, err := s.profilePackage(p)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, s.envelope("error", err.Error()))
