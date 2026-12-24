@@ -2,6 +2,7 @@ package ldap
 
 import (
 	"bufio"
+	"crypto/tls"
 	"errors"
 	"net"
 	"strings"
@@ -19,6 +20,8 @@ type fakeServer struct {
 	users   map[string]fakeUser
 	mu      sync.Mutex
 	filters []element
+	tls     *tls.Config
+	answers map[byte][]byte
 }
 
 func filterText(e element) string {
@@ -124,7 +127,19 @@ func (f *fakeServer) serve(c net.Conn) {
 		}
 		id := m.children[0].int()
 		op := m.children[1]
+		if answer, scripted := f.answers[op.tag]; scripted {
+			f.reply(c, id, answer)
+			continue
+		}
 		switch op.tag {
+		case opExtendedRequest:
+			if f.tls == nil {
+				f.reply(c, id, ldapResult(opExtendedResponse, 52, "no certificate"))
+				continue
+			}
+			f.reply(c, id, ldapResult(opExtendedResponse, 0, ""))
+			secure := tls.Server(c, f.tls)
+			c, r = secure, bufio.NewReader(secure)
 		case opBindRequest:
 			dn, pw := op.children[1].str(), op.children[2].str()
 			code := int64(resultInvalidCredentials)

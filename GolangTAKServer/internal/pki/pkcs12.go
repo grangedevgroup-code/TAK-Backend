@@ -62,6 +62,8 @@ var (
 	ErrUnsupportedPKCS12 = errors.New("pki: unsupported PKCS#12 encryption")
 )
 
+const maxPasswordRounds = 10_000_000
+
 func randomBytes(n int) []byte {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
@@ -422,6 +424,18 @@ func findLocalKeyID(attrs elem) []byte {
 	return nil
 }
 
+// parseRounds reads how often the password is hashed and refuses counts that would tie up the server.
+func parseRounds(e elem) (int, error) {
+	rounds, err := parseInt(e)
+	if err != nil {
+		return 0, err
+	}
+	if rounds < 1 || rounds > maxPasswordRounds {
+		return 0, ErrUnsupportedPKCS12
+	}
+	return rounds, nil
+}
+
 func verifyMAC(macData elem, authSafe []byte, password string) error {
 	f, err := children(macData.content)
 	if err != nil || len(f) < 2 {
@@ -438,7 +452,7 @@ func verifyMAC(macData elem, authSafe []byte, password string) error {
 	salt := f[1].content
 	iter := 1
 	if len(f) > 2 {
-		if iter, err = parseInt(f[2]); err != nil {
+		if iter, err = parseRounds(f[2]); err != nil {
 			return err
 		}
 	}
@@ -481,7 +495,7 @@ func decrypt(algID elem, enc []byte, password string) ([]byte, error) {
 		if len(params) < 2 {
 			return nil, errDER
 		}
-		iter, err := parseInt(params[1])
+		iter, err := parseRounds(params[1])
 		if err != nil {
 			return nil, err
 		}
@@ -508,7 +522,7 @@ func decrypt(algID elem, enc []byte, password string) ([]byte, error) {
 			return nil, errDER
 		}
 		salt := kp[0].content
-		iter, err := parseInt(kp[1])
+		iter, err := parseRounds(kp[1])
 		if err != nil {
 			return nil, err
 		}

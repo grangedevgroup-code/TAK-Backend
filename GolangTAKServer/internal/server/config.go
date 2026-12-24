@@ -58,6 +58,8 @@ type CertConfig struct {
 // maxSettingDays is a hundred years, which keeps every length of time in the range of time.Duration.
 const maxSettingDays = 36500
 
+const maxMulticastHops = 255
+
 type RetentionConfig struct {
 	HistoryDays    int                  `json:"historyDays"`
 	ChatDays       int                  `json:"chatDays"`
@@ -411,7 +413,7 @@ func (c *Config) fill() {
 	if c.Repeater.IntervalSec <= 0 {
 		c.Repeater.IntervalSec = defaults.Repeater.IntervalSec
 	}
-	if c.Mesh.TTL <= 0 {
+	if c.Mesh.TTL <= 0 || c.Mesh.TTL > maxMulticastHops {
 		c.Mesh.TTL = 1
 	}
 	if c.Federation.MaxHops <= 0 {

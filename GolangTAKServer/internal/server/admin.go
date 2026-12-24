@@ -999,6 +999,11 @@ func validateConfig(c *Config) error {
 	if err := validSchedule(c.Retention.Archive.Schedule); err != nil {
 		return fmt.Errorf("mission archive schedule: %w", err)
 	}
+	for _, f := range c.DataFeeds {
+		if f.Port < 0 || f.Port > maxPort {
+			return fmt.Errorf("data feed %s port %d is out of range", f.Name, f.Port)
+		}
+	}
 	if p := c.Federation.HTTPSPort; c.Federation.Enabled && p > 0 {
 		if err := check("federation file transfer port", p, "tcp"); err != nil {
 			return err

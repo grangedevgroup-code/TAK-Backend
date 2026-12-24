@@ -378,6 +378,17 @@ func (d *Directory) Mask(names []string) GroupMask {
 	return m
 }
 
+// relayIdentity is the access of a link limited to these groups, which are made when missing, or public access without any.
+func (d *Directory) relayIdentity(via, description string, in, out []string) *Identity {
+	if len(in) == 0 && len(out) == 0 {
+		return d.Anonymous()
+	}
+	for _, name := range slices.Concat(in, out) {
+		d.EnsureGroup(name, description, false)
+	}
+	return &Identity{Via: via, In: d.Mask(in), Out: d.Mask(out), Anon: true}
+}
+
 func (d *Directory) Names(m GroupMask) []string {
 	d.mu.RLock()
 	defer d.mu.RUnlock()

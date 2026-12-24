@@ -248,12 +248,7 @@ func (p *fedPolicy) missionAllowed(name string) bool {
 }
 
 func (s *Server) fedClient(kind, name, remote string, p *fedPolicy) *Client {
-	in, out := s.dir.Mask(p.in), s.dir.Mask(p.out)
-	id := &Identity{Via: kind, In: in, Out: out, Anon: true}
-	if in.Empty() && out.Empty() {
-		id = s.dir.Anonymous()
-	}
-	c := s.hub.NewClient(kind, remote, id)
+	c := s.hub.NewClient(kind, remote, s.dir.relayIdentity(kind, "Federate "+name, p.in, p.out))
 	c.Name = name
 	c.authed.Store(true)
 	c.fedp.Store(p)
@@ -461,10 +456,7 @@ func (s *Server) refreshFedPolicies() {
 		p := s.fedPolicyFor(old.id, old.name, old.caFP, old.link)
 		p.name, p.outbound, p.certs = old.name, old.outbound, old.certs
 		fc.c.fedp.Store(p)
-		in, out := s.dir.Mask(p.in), s.dir.Mask(p.out)
-		if !in.Empty() || !out.Empty() {
-			fc.c.SetIdentity(&Identity{Via: KindFederation, In: in, Out: out, Anon: true})
-		}
+		fc.c.SetIdentity(s.dir.relayIdentity(KindFederation, "Federate "+p.name, p.in, p.out))
 		if p.disabled || !s.stillTrusted(p) {
 			fc.c.Close()
 		}

@@ -111,14 +111,7 @@ func meshSend(c *Client, groups []*meshGroup, seen *dedupe, m *Message, protobuf
 }
 
 func (s *Server) relayClient(kind, name, remote string, groups []string) *Client {
-	id := s.dir.Anonymous()
-	if len(groups) > 0 {
-		m := s.dir.Mask(groups)
-		if !m.Empty() {
-			id = &Identity{Via: kind, In: m, Out: m, Anon: true}
-		}
-	}
-	c := s.hub.NewClient(kind, remote, id)
+	c := s.hub.NewClient(kind, remote, s.dir.relayIdentity(kind, name, groups, groups))
 	c.Name = name
 	c.authed.Store(true)
 	return c
@@ -214,6 +207,9 @@ func (s *Server) startMesh() error {
 		if cfg.Mesh.Send {
 			out, err := net.DialUDP("udp4", nil, addr)
 			if err == nil {
+				if err := setMulticastTTL(out, cfg.Mesh.TTL); err != nil {
+					s.log.Warn("could not set how far mesh messages travel", "ttl", cfg.Mesh.TTL, "err", err)
+				}
 				s.track(out)
 				mg.out = out
 			}

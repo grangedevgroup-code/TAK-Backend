@@ -99,17 +99,7 @@ func validateInput(in InputConfig) error {
 }
 
 func (s *Server) inputIdentity(in *InputConfig) *Identity {
-	id := s.dir.Anonymous()
-	if len(in.FilterGroups) > 0 {
-		for _, g := range in.FilterGroups {
-			s.dir.EnsureGroup(g, "Input "+in.Name, false)
-		}
-		m := s.dir.Mask(in.FilterGroups)
-		if !m.Empty() {
-			id = &Identity{Via: "input", In: m, Out: m, Anon: true}
-		}
-	}
-	return id
+	return s.dir.relayIdentity("input", "Input "+in.Name, in.FilterGroups, in.FilterGroups)
 }
 
 func (s *Server) syncInputs() {
@@ -578,8 +568,11 @@ func (s *Server) martiInputDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		return errNoInput
 	})
-	if err != nil {
+	if errors.Is(err, errNoInput) {
 		writeJSON(w, http.StatusNotFound, s.envelope("error", err.Error()))
+		return
+	}
+	if s.saveFailed(w, "input", err) {
 		return
 	}
 	s.syncInputs()

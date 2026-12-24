@@ -1169,8 +1169,12 @@ func (s *Server) rolDataFeed(op string, params []byte, groups []string) bool {
 		return false
 	}
 	if op == "create" || op == "update" {
-		if _, ok := s.dataFeedConfig(md.DataFeedUID); !ok || op == "update" {
-			if existing, ok := s.dataFeedConfig(md.DataFeedUID); !ok || existing.Type == "Federation" {
+		existing, known := s.dataFeedConfig(md.DataFeedUID)
+		if known && !s.groupsOverlap(existing.FilterGroups, groups) {
+			return false
+		}
+		if !known || op == "update" {
+			if !known || existing.Type == "Federation" {
 				v := dataFeedView{
 					UUID:         md.DataFeedUID,
 					Name:         firstNonEmpty(md.FeedName, md.DataFeedUID),

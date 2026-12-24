@@ -737,7 +737,8 @@ func (h *Hub) View(c *Client) ClientView {
 	return v
 }
 
-func (h *Hub) Contacts() []ClientInfo {
+// Contacts lists the devices with a known position that the viewer may see, including those behind other servers.
+func (h *Hub) Contacts(visible func(c *Client, last *Message) bool) []ClientInfo {
 	var out []ClientInfo
 	for _, c := range h.Clients() {
 		if c.Relay {
@@ -749,7 +750,11 @@ func (h *Hub) Contacts() []ClientInfo {
 			c.mu.Unlock()
 			for uid, cs := range remote {
 				info := ClientInfo{UID: uid, Callsign: cs}
-				if m := h.CachedEvent(uid); m != nil {
+				m := h.CachedEvent(uid)
+				if !visible(c, m) {
+					continue
+				}
+				if m != nil {
 					info.Type = m.Event.Type
 					info.Lat, info.Lon = m.Event.Point.Lat, m.Event.Point.Lon
 					info.Team, info.Role = m.Event.Team()
@@ -760,7 +765,7 @@ func (h *Hub) Contacts() []ClientInfo {
 			}
 			continue
 		}
-		if info := c.Info(); info.UID != "" {
+		if info := c.Info(); info.UID != "" && visible(c, nil) {
 			out = append(out, info)
 		}
 	}

@@ -362,7 +362,11 @@ func (s *Server) apiStreams(w http.ResponseWriter, r *http.Request) {
 			v.mu.Unlock()
 		}
 		if p, err := media.CleanPath(firstNonEmpty(src.Path, src.Name)); err == nil && s.live != nil {
-			_, m["live"] = s.live.reg.Get(p)
+			_, live := s.live.reg.Get(p)
+			m["live"] = live
+			if live {
+				delete(m, "error")
+			}
 		}
 		sources = append(sources, m)
 	}

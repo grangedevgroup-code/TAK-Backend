@@ -219,6 +219,27 @@ func TestMissionChangesGoToFederates(t *testing.T) {
 	}
 }
 
+func TestAFederateCannotUseAnotherGroupsFeed(t *testing.T) {
+	s, fed := sharedServer(t)
+	hidden := dataFeedView{UUID: "RED-FEED", Name: "Red trackers", Type: "Federation", FilterGroups: []string{"Red"}}
+	if _, err := s.dir.EnsureGroup("Red", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.fedFeeds.Put(hidden.UUID, hidden); err != nil {
+		t.Fatal(err)
+	}
+	sendROL(s, fed, "create", "mission", rolMissionMeta{Name: "Storm"}, "")
+	for _, op := range []string{"create", "update"} {
+		sendROL(s, fed, op, "data_feed", rolDataFeed{MissionName: "Storm", MissionFeedUID: "MF-1", DataFeedUID: hidden.UUID, FeedName: "Taken"}, "")
+	}
+	if m, _ := s.missions.Get("Storm"); len(m.Feeds) != 0 {
+		t.Errorf("the mission follows another group's feed: %+v", m.Feeds)
+	}
+	if f, _ := s.dataFeedConfig(hidden.UUID); f.Name != hidden.Name || !slices.Equal(f.FilterGroups, hidden.FilterGroups) {
+		t.Errorf("the federate changed the feed to %+v", f)
+	}
+}
+
 func TestSnapshotsCoverTheTimeAway(t *testing.T) {
 	s, fed := sharedServer(t)
 	target, _ := partnerLink(t, s, fed)

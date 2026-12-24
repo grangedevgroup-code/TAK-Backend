@@ -181,7 +181,13 @@ func (s *Server) martiContacts(w http.ResponseWriter, r *http.Request) {
 			out = append(out, entry(info, c.User(), s.dir.Names(c.InMask())))
 		}
 	}
-	for _, info := range s.hub.Contacts() {
+	mayList := func(c *Client, last *Message) bool {
+		if last != nil {
+			return s.messageVisible(id, last)
+		}
+		return s.visibleTo(id, c.InMask())
+	}
+	for _, info := range s.hub.Contacts(mayList) {
 		if owner := s.hub.ByUID(info.UID); owner != nil && !owner.Relay {
 			continue
 		}

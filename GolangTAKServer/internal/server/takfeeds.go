@@ -217,8 +217,11 @@ func (s *Server) martiDataFeedDelete(w http.ResponseWriter, r *http.Request) {
 		c.DataFeeds = append(c.DataFeeds[:i], c.DataFeeds[i+1:]...)
 		return nil
 	})
-	if err != nil {
+	if errors.Is(err, errNoFeed) {
 		writeJSON(w, http.StatusNotFound, s.envelope("error", err.Error()))
+		return
+	}
+	if s.saveFailed(w, "data feed", err) {
 		return
 	}
 	s.syncDataFeeds()
@@ -268,7 +271,7 @@ func (s *Server) martiPredicateFeedSave(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) martiPredicateFeedGet(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.predFeeds.Get(r.PathValue("uuid"))
-	if !ok {
+	if !ok || !s.feedVisible(identityOf(r), dataFeedView{FilterGroups: p.FilterGroups}) {
 		writeJSON(w, http.StatusNotFound, s.envelope("error", "no such predicate data feed"))
 		return
 	}
