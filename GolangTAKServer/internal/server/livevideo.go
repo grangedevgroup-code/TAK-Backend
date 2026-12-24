@@ -26,7 +26,7 @@ type VideoServerConfig struct {
 	RTSPSPort        int           `json:"rtspsPort"`
 	RTMPPort         int           `json:"rtmpPort"`
 	RTPPort          int           `json:"rtpPort"`
-	AnonymousRead    bool          `json:"anonymousRead"`
+	PublicViewing    bool          `json:"publicViewing"`
 	AnonymousPublish bool          `json:"anonymousPublish"`
 	MaxStreams       int           `json:"maxStreams"`
 	Sources          []VideoSource `json:"sources"`
@@ -150,7 +150,7 @@ func (f closerFunc) Close() error { return f() }
 func (s *Server) rtspAuth(user, pass string, publish bool, path, remote string) (string, error) {
 	vc := s.Config().Video
 	if user == "" {
-		if (publish && vc.AnonymousPublish) || (!publish && vc.AnonymousRead) {
+		if (publish && vc.AnonymousPublish) || (!publish && vc.PublicViewing) {
 			return "", nil
 		}
 		return "", media.ErrUnauthorized

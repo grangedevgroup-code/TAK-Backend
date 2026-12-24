@@ -2,7 +2,9 @@ package update
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -29,6 +31,18 @@ func TestNewerComparesVersions(t *testing.T) {
 	}
 }
 
+// signRelease trusts a new test key and signs a checksum list with it.
+func signRelease(t *testing.T, version, sums string) string {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := trustedKey
+	trustedKey = pub
+	t.Cleanup(func() { trustedKey = old })
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, signedText(version, []byte(sums))))
+}
+
 func fakeReleases(t *testing.T, binary []byte, badSum bool) *httptest.Server {
 	asset := AssetName()
 	sum := sha256.Sum256(binary)
@@ -36,6 +50,8 @@ func fakeReleases(t *testing.T, binary []byte, badSum bool) *httptest.Server {
 	if badSum {
 		sumHex = hex.EncodeToString(make([]byte, 32))
 	}
+	sums := fmt.Sprintf("%s  golangtakserver-other\n%s  %s\n", hex.EncodeToString(make([]byte, 32)), sumHex, asset)
+	signature := signRelease(t, "1.6.0", sums)
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -49,6 +65,7 @@ func fakeReleases(t *testing.T, binary []byte, badSum bool) *httptest.Server {
 					"assets": []map[string]string{
 						{"name": asset, "browser_download_url": srv.URL + "/bin"},
 						{"name": "SHA256SUMS", "browser_download_url": srv.URL + "/sums"},
+						{"name": "SHA256SUMS.sig", "browser_download_url": srv.URL + "/signature"},
 					},
 				},
 				{"tag_name": "golangtakserver-v1.5.0", "assets": []any{}},
@@ -57,7 +74,9 @@ func fakeReleases(t *testing.T, binary []byte, badSum bool) *httptest.Server {
 		case "/bin":
 			w.Write(binary)
 		case "/sums":
-			fmt.Fprintf(w, "%s  golangtakserver-other\n%s  %s\n", hex.EncodeToString(make([]byte, 32)), sumHex, asset)
+			fmt.Fprint(w, sums)
+		case "/signature":
+			fmt.Fprint(w, signature)
 		default:
 			http.NotFound(w, r)
 		}

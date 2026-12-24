@@ -59,7 +59,7 @@ func cmdUpdate(a *args) error {
 	} else if !isAdmin() {
 		return elevate(invocation)
 	}
-	step("Downloading %s and checking it against SHA256SUMS", update.AssetName())
+	step("Downloading %s and checking its signature and checksum", update.AssetName())
 	if err := rel.Install(ctx, hc, target); err != nil {
 		return err
 	}

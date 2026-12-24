@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -72,7 +74,6 @@ func TestLiveVideoServer(t *testing.T) {
 		c.Video = VideoServerConfig{
 			Enabled:       true,
 			RTSPPort:      rtspPort,
-			AnonymousRead: true,
 			RecordPaths:   []string{"live"},
 			RecordMinutes: 30,
 		}
@@ -105,6 +106,31 @@ func TestLiveVideoServer(t *testing.T) {
 	f, _ := s.videos.Get(streamFeedUID("live/uas1"))
 	if f.URL() != "rtsp://127.0.0.1:"+strconv.Itoa(rtspPort)+"/live/uas1" || f.Creator != "pilot" {
 		t.Fatalf("video feed: %+v %s", f, f.URL())
+	}
+
+	watch := func(address string) error {
+		c, err := media.Dial(context.Background(), address, nil)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		_, err = c.Describe()
+		return err
+	}
+	if err := watch(base); !errors.Is(err, media.ErrUnauthorized) {
+		t.Fatalf("watching without signing in: %v", err)
+	}
+	if err := watch(strings.Replace(base, "rtsp://", "rtsp://pilot:pilot-password@", 1)); err != nil {
+		t.Fatalf("watching with a password: %v", err)
+	}
+	if _, err := s.UpdateConfig(func(c *Config) error {
+		c.Video.PublicViewing = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := watch(base); err != nil {
+		t.Fatalf("watching with public viewing on: %v", err)
 	}
 
 	s.dir.AddUser("viewer", "viewer-password", true, nil)
@@ -179,4 +205,19 @@ func TestLiveVideoServer(t *testing.T) {
 		_, ok := s.videos.Get(streamFeedUID("live/uas1"))
 		return !ok
 	})
+}
+
+func TestOldOpenViewingDefaultIsNotCarriedOver(t *testing.T) {
+	dir := t.TempDir()
+	saved := []byte(`{"video":{"enabled":true,"rtspPort":8554,"anonymousRead":true}}`)
+	if err := os.WriteFile(ConfigPath(dir), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Video.PublicViewing || !cfg.Video.Enabled {
+		t.Fatalf("video settings after an upgrade: %+v", cfg.Video)
+	}
 }

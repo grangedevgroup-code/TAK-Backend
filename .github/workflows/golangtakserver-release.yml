@@ -15,6 +15,7 @@ defaults:
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     steps:
@@ -30,6 +31,10 @@ jobs:
         run: go test -count=1 ./...
       - name: Build release binaries
         run: sh scripts/build.sh "$GITHUB_REF_NAME"
+      - name: Sign the checksums
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: sh scripts/sign-release.sh "$GITHUB_REF_NAME"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

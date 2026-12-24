@@ -146,7 +146,7 @@ Optional variables: `GOLANGTAKSERVER_NAME` and `GOLANGTAKSERVER_ADMIN_PASSWORD` 
 | Task | Command |
 | --- | --- |
 | Update to the newest release | Run the install command again, or `sudo golangtakserver update`, or **Settings**, **Updates**, **Install now**. Settings, users, certificates and data are kept. |
-| Update automatically | Turn on **Settings**, **Updates**, **Automatic updates**. The server checks every hour, installs at the hour you choose, verifies the download against SHA256SUMS and restarts. |
+| Update automatically | Turn on **Settings**, **Updates**, **Automatic updates**. The server checks every hour, installs at the hour you choose, checks the release signature and checksum and restarts. |
 | Upgrade from GolangTAK (1.5.0 and older) | Run the install command. It replaces the old `golangtak` service and program, moves the data to the new data directory and removes the old firewall rules. Users, certificates, settings, links and plugins carry over, and old link codes still work. |
 | Install a specific release | `curl -fsSL https://raw.githubusercontent.com/grangedevgroup-code/TAK-Backend/main/GolangTAKServer/scripts/install.sh | GOLANGTAKSERVER_VERSION=1.6.0 sh` |
 | Set the address and name while installing | `curl -fsSL https://raw.githubusercontent.com/grangedevgroup-code/TAK-Backend/main/GolangTAKServer/scripts/install.sh | sh -s -- --address tak.example.org --name "Field Server"` |
@@ -374,7 +374,7 @@ Publish a stream with a user name and password from this server:
 ffmpeg -re -i video.mp4 -c copy -f rtsp rtsp://USER:PASSWORD@SERVER:8554/live/uas1
 ```
 
-Drone apps, OBS and other encoders that only send RTMP use `rtmp://SERVER:1935/live/uas1?user=USER&pass=PASSWORD`. The stream appears in every TAK client's video list as `rtsp://SERVER:8554/live/uas1`, on the dashboard under **Video**, and as HLS at `/api/video/live/live/uas1/index.m3u8`. Cameras that already serve RTSP can be added under **Video**, **Add pull source** and are relayed from the server. Ports, RTSPS and anonymous viewing or publishing are under **Settings**, **Video server**.
+Drone apps, OBS and other encoders that only send RTMP use `rtmp://SERVER:1935/live/uas1?user=USER&pass=PASSWORD`. The stream appears in every TAK client's video list as `rtsp://SERVER:8554/live/uas1`. Watching over RTSP needs a user name and password too, as in `rtsp://USER:PASSWORD@SERVER:8554/live/uas1`, unless **Anyone can watch without signing in** is on. The stream is also on the dashboard under **Video**, and as HLS at `/api/video/live/live/uas1/index.m3u8`. Cameras that already serve RTSP can be added under **Video**, **Add pull source** and are relayed from the server. Ports, RTSPS and viewing or publishing without signing in are under **Settings**, **Video server**.
 
 **Drones and encoders that send MPEG-TS.** Add a pull source with `udp://0.0.0.0:5600` (or a multicast address such as `udp://239.1.1.1:5600`) and point the ground station or encoder at the server. The video is republished like any other stream. When the stream carries MISB 0601 KLV telemetry, the drone appears on every TAK map with its heading, camera field of view, the point the camera looks at and the ground footprint, linked to the video. RTSP sources and publishers that include a KLV track work the same way. Turn this off under **Settings**, **Video server**, **Drone telemetry**.
 
@@ -500,7 +500,7 @@ Set any port to 0 to turn that service off.
 | `golangtakserver config show` / `get KEY` / `set KEY VALUE` | Settings |
 | `golangtakserver cert info` / `renew` / `import-ca CERT KEY` | Certificates |
 | `golangtakserver logs [-f]` | Server log |
-| `golangtakserver update [--check]` | Download the newest release, check it against SHA256SUMS, install it and restart the service |
+| `golangtakserver update [--check]` | Download the newest release, check its signature and checksum, install it and restart the service |
 | `golangtakserver version` | Show the version |
 | `golangtakserver selftest` | Test every port of the running server |
 | `golangtakserver backup [FILE]` | Save settings, users, certificates and missions |

@@ -32,7 +32,7 @@ func TestDroneVideoWithTelemetry(t *testing.T) {
 	rtspPort := freePort(t)
 	udpPort := freePort(t)
 	s := newTestServer(t, func(c *Config) {
-		c.Video = VideoServerConfig{Enabled: true, RTSPPort: rtspPort, AnonymousRead: true, Sources: []VideoSource{
+		c.Video = VideoServerConfig{Enabled: true, RTSPPort: rtspPort, Sources: []VideoSource{
 			{Name: "drone", URL: "udp://127.0.0.1:" + strconv.Itoa(udpPort), Path: "uas/raven", Enabled: true},
 		}}
 	})
@@ -102,7 +102,8 @@ func TestDroneVideoWithTelemetry(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	pl, err := media.Dial(context.Background(), "rtsp://127.0.0.1:"+strconv.Itoa(rtspPort)+"/uas/raven", nil)
+	s.dir.AddUser("watcher", "watcher-password", false, nil)
+	pl, err := media.Dial(context.Background(), "rtsp://watcher:watcher-password@127.0.0.1:"+strconv.Itoa(rtspPort)+"/uas/raven", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

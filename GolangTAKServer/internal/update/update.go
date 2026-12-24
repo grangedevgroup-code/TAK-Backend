@@ -2,6 +2,7 @@ package update
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,8 @@ import (
 const (
 	TagPrefix  = "golangtakserver-v"
 	DefaultAPI = "https://api.github.com/repos/grangedevgroup-code/TAK-Backend/releases?per_page=50"
+	// A checksum list is far smaller than this.
+	maxListBytes = 1 << 20
 )
 
 type Release struct {
@@ -163,17 +166,38 @@ func Latest(ctx context.Context, hc *http.Client) (Release, error) {
 	return best, nil
 }
 
-func (r Release) checksum(ctx context.Context, hc *http.Client, asset string) (string, error) {
-	u, ok := r.assets["SHA256SUMS"]
-	if !ok {
-		return "", errors.New("the release has no SHA256SUMS")
+// download reads a small release file into memory.
+func download(ctx context.Context, hc *http.Client, url string) ([]byte, error) {
+	resp, err := get(ctx, hc, url)
+	if err != nil {
+		return nil, err
 	}
-	resp, err := get(ctx, hc, u)
+	defer resp.Body.Close()
+	return io.ReadAll(io.LimitReader(resp.Body, maxListBytes))
+}
+
+// checksum returns the signed checksum of one release file.
+func (r Release) checksum(ctx context.Context, hc *http.Client, asset string) (string, error) {
+	sumsURL, ok := r.assets[sumsAsset]
+	if !ok {
+		return "", errors.New("the release has no " + sumsAsset)
+	}
+	signatureURL, ok := r.assets[signatureAsset]
+	if !ok {
+		return "", errUnsigned
+	}
+	sums, err := download(ctx, hc, sumsURL)
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	sc := bufio.NewScanner(io.LimitReader(resp.Body, 1<<20))
+	signature, err := download(ctx, hc, signatureURL)
+	if err != nil {
+		return "", err
+	}
+	if err := verifySums(r.Version, sums, string(signature)); err != nil {
+		return "", err
+	}
+	sc := bufio.NewScanner(bytes.NewReader(sums))
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
 		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == asset {

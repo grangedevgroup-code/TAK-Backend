@@ -315,7 +315,6 @@ func DefaultConfig() Config {
 			RTSPPort:      8554,
 			RTMPPort:      1935,
 			RTPPort:       8000,
-			AnonymousRead: true,
 			MaxStreams:    100,
 			RecordMinutes: 30,
 			RecordDays:    7,
