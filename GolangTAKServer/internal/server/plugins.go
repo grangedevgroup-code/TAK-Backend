@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"net"
 	"net/http"
@@ -246,9 +247,7 @@ func (pr *pluginProc) set(fn func()) {
 }
 
 func (pr *pluginProc) addLog(line string) {
-	if len(line) > maxLogLineChars {
-		line = line[:maxLogLineChars]
-	}
+	line = textcut.Bytes(line, maxLogLineChars)
 	line = time.Now().Format("2006-01-02 15:04:05") + "  " + line
 	pr.mu.Lock()
 	pr.logs = append(pr.logs, line)

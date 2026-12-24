@@ -60,6 +60,9 @@ type takUserModel struct {
 	GroupListOUT []string `json:"groupListOUT"`
 }
 
+// maxNewUsers is how many accounts one request may create.
+const maxNewUsers = 1000
+
 func readJSON(r *http.Request, v any) error {
 	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
 }
@@ -120,7 +123,7 @@ func (s *Server) martiUserManagement(w http.ResponseWriter, r *http.Request) {
 			s.umError(w, errors.New("username expression must contain [N]"))
 			return
 		}
-		if m.EndN < m.StartN || m.EndN-m.StartN > 1000 {
+		if m.StartN < 0 || m.EndN < m.StartN || m.EndN-m.StartN >= maxNewUsers {
 			s.umError(w, errors.New("startN to endN must cover 1 to 1000 users"))
 			return
 		}

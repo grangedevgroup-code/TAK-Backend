@@ -131,6 +131,7 @@ type Mission struct {
 	Keywords       []string          `json:"keywords"`
 	CreatorUID     string            `json:"creatorUid"`
 	CreatorUser    string            `json:"creatorUser"`
+	Restored       time.Time         `json:"restored,omitzero"`
 	Created        time.Time         `json:"created"`
 	Groups         []string          `json:"groups"`
 	DefaultRole    string            `json:"defaultRole"`
@@ -251,8 +252,8 @@ var errMissionNotFound = errors.New("mission not found")
 
 func cotKey(mission, uid string) string { return mission + "\x00" + uid }
 
-func (ms *Missions) SetCoT(mission, uid string, xml []byte) {
-	ms.cots.Put(cotKey(mission, uid), string(xml))
+func (ms *Missions) SetCoT(mission, uid string, xml []byte) error {
+	return ms.cots.Put(cotKey(mission, uid), string(xml))
 }
 
 func (ms *Missions) CoT(mission, uid string) (string, bool) { return ms.cots.Get(cotKey(mission, uid)) }

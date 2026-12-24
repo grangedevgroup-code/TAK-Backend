@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"math"
 	"net/http"
@@ -197,9 +198,7 @@ func (s *Server) feedGet(ctx context.Context, hc *http.Client, u string, hdr map
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.TrimSpace(string(body))
-		if len(msg) > maxErrorBodyChars {
-			msg = msg[:maxErrorBodyChars]
-		}
+		msg = textcut.Bytes(msg, maxErrorBodyChars)
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			return fmt.Errorf(
 				"the feed service refused the request (HTTP %d); check the API key, or switch the source URL to another service such as https://api.adsb.lol/v2/point: %s",

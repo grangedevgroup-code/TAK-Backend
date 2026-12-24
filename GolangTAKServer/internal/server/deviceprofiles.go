@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
@@ -80,6 +81,9 @@ func (d *deviceProfileStore) Close() {
 	d.files.Close()
 }
 
+// numbering is held from choosing a record's number until the record is stored.
+var numbering sync.Mutex
+
 func nextID[T any](c *store.Collection[T]) int64 {
 	var max int64
 	for _, k := range c.Keys() {
@@ -94,13 +98,16 @@ func (d *deviceProfileStore) deleteFile(f DeviceProfileFile) error {
 	if err := d.files.Delete(strconv.FormatInt(f.ID, 10)); err != nil {
 		return err
 	}
-	for _, other := range d.files.All() {
-		if other.Hash == f.Hash {
-			return nil
-		}
-	}
-	d.blobs.Delete(f.Hash)
+	d.deleteUnusedContent(f.Hash)
 	return nil
+}
+
+// deleteUnusedContent removes stored content that no profile file refers to any more.
+func (d *deviceProfileStore) deleteUnusedContent(hash string) {
+	if hash == "" || slices.ContainsFunc(d.files.All(), func(f DeviceProfileFile) bool { return f.Hash == hash }) {
+		return
+	}
+	d.blobs.Delete(hash)
 }
 
 func (d *deviceProfileStore) byName(name string) (DeviceProfile, bool) {
@@ -304,6 +311,8 @@ func (s *Server) devProfileCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", "invalid profile name"))
 		return
 	}
+	numbering.Lock()
+	defer numbering.Unlock()
 	if _, exists := s.devProfiles.byName(name); exists {
 		writeJSON(w, http.StatusConflict, s.envelope("error", "a profile with that name already exists"))
 		return
@@ -434,6 +443,14 @@ func (s *Server) devProfileAddFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", err.Error()))
 		return
 	}
+	numbering.Lock()
+	defer numbering.Unlock()
+	// The profile may have been changed or deleted while its file was uploading.
+	if p, ok = s.devProfiles.profiles.Get(strconv.FormatInt(p.ID, 10)); !ok {
+		writeJSON(w, http.StatusNotFound, s.envelope("error", "the profile was deleted"))
+		return
+	}
+	replaced := ""
 	f := DeviceProfileFile{
 		ID:        nextID(s.devProfiles.files),
 		ProfileID: p.ID,
@@ -444,13 +461,14 @@ func (s *Server) devProfileAddFile(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, old := range s.devProfiles.filesOf(p.ID) {
 		if old.Name == name {
-			f.ID = old.ID
+			f.ID, replaced = old.ID, old.Hash
 		}
 	}
 	if err := s.devProfiles.files.Put(strconv.FormatInt(f.ID, 10), f); err != nil {
 		writeJSON(w, http.StatusInternalServerError, s.envelope("error", err.Error()))
 		return
 	}
+	s.devProfiles.deleteUnusedContent(replaced)
 	if s.saveFailed(w, "device profile", s.saveDeviceProfile(p)) {
 		return
 	}

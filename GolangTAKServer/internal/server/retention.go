@@ -167,6 +167,9 @@ func openMissionArchive(dataDir string) (*missionArchive, error) {
 
 func (s *Server) missionLastActivity(m Mission, cfg MissionArchiveConfig) time.Time {
 	last := m.Created
+	if m.Restored.After(last) {
+		last = m.Restored
+	}
 	contentOnly := cfg.ByNoContentActivity && !cfg.ByNoSubscriptionActivity
 	subsOnly := cfg.ByNoSubscriptionActivity && !cfg.ByNoContentActivity
 	if !subsOnly {
@@ -234,12 +237,15 @@ func (s *Server) restoreMission(id int64) (Mission, error) {
 	if _, exists := s.missions.Get(m.Name); exists {
 		return m, fmt.Errorf("a mission named %s already exists", m.Name)
 	}
+	for uid, xml := range a.CoT {
+		if err := s.missions.SetCoT(m.Name, uid, []byte(xml)); err != nil {
+			return m, err
+		}
+	}
+	m.Restored = time.Now().UTC()
 	m.addChange(MissionChange{Type: "CHANGE", CreatorUID: s.UID()})
 	if err := s.missions.db.Put(m.Name, m); err != nil {
 		return m, err
-	}
-	for uid, xml := range a.CoT {
-		s.missions.SetCoT(m.Name, uid, []byte(xml))
 	}
 	if err := s.archive.db.Delete(strconv.FormatInt(id, 10)); err != nil {
 		return m, fmt.Errorf("the mission was restored but its archive copy could not be removed: %w", err)
@@ -270,7 +276,9 @@ func (s *Server) runMissionArchive() error {
 		cut := time.Now().Add(-time.Duration(cfg.RemoveAfterDays * float64(24*time.Hour)))
 		for _, a := range s.archive.db.All() {
 			if a.ArchivedAt.Before(cut) {
-				s.archive.db.Delete(strconv.FormatInt(a.ID, 10))
+				if err := s.archive.db.Delete(strconv.FormatInt(a.ID, 10)); err != nil {
+					return fmt.Errorf("archived mission %s could not be removed: %w", a.Name, err)
+				}
 				s.log.Info("archived mission removed", "name", a.Name, "id", a.ID)
 			}
 		}
@@ -388,10 +396,13 @@ func daysFromHours(v any) (int, bool) {
 	case nil:
 		return 0, true
 	case float64:
+		if math.IsNaN(x) {
+			return 0, false
+		}
 		if x <= 0 {
 			return 0, true
 		}
-		return int(math.Ceil(x / 24)), true
+		return int(math.Ceil(min(x/24, maxSettingDays))), true
 	case string:
 		if x == "" || x == "null" {
 			return 0, true

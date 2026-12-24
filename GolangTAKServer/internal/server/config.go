@@ -55,6 +55,9 @@ type CertConfig struct {
 	Revocation     RevocationConfig `json:"revocation"`
 }
 
+// maxSettingDays is a hundred years, which keeps every length of time in the range of time.Duration.
+const maxSettingDays = 36500
+
 type RetentionConfig struct {
 	HistoryDays    int                  `json:"historyDays"`
 	ChatDays       int                  `json:"chatDays"`
@@ -373,6 +376,14 @@ func (c *Config) fill() {
 	if c.Certificates.ServerDays <= 0 {
 		c.Certificates.ServerDays = defaults.Certificates.ServerDays
 	}
+	for _, days := range []*int{
+		&c.Certificates.ClientDays, &c.Certificates.ServerDays, &c.Video.RecordDays,
+		&c.Retention.HistoryDays, &c.Retention.ChatDays, &c.Retention.FileDays, &c.Retention.MissionDays, &c.Retention.GeoChatDays, &c.Retention.PackageDays,
+	} {
+		*days = min(*days, maxSettingDays)
+	}
+	c.Retention.Archive.AfterNoActivityDays = min(c.Retention.Archive.AfterNoActivityDays, maxSettingDays)
+	c.Retention.Archive.RemoveAfterDays = min(c.Retention.Archive.RemoveAfterDays, maxSettingDays)
 	if c.Limits.MaxClients <= 0 {
 		c.Limits.MaxClients = defaults.Limits.MaxClients
 	}

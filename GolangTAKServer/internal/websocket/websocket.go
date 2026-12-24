@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"net"
 	"net/http"
@@ -334,9 +335,7 @@ func (c *Conn) Ping(data []byte) error { return c.writeFrame(OpPing, data) }
 func (c *Conn) Close(code int, reason string) error {
 	var err error
 	c.closeOnce.Do(func() {
-		if len(reason) > maxCloseReason {
-			reason = reason[:maxCloseReason]
-		}
+		reason = textcut.Bytes(reason, maxCloseReason)
 		payload := binary.BigEndian.AppendUint16(nil, uint16(code))
 		payload = append(payload, reason...)
 		c.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))

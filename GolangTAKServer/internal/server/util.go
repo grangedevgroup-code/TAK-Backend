@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"math"
 	"net"
 	"net/http"
@@ -148,10 +149,7 @@ func safeFileName(s string) string {
 	if s == "" {
 		return "file"
 	}
-	if len(s) > maxFileNameChars {
-		s = s[:maxFileNameChars]
-	}
-	return s
+	return textcut.Bytes(s, maxFileNameChars)
 }
 
 var nonASCIIFileChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)

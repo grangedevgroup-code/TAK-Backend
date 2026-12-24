@@ -1115,7 +1115,7 @@ func validateConfig(c *Config) error {
 		if m.DownlinkChannel != "" {
 			found := false
 			for _, ch := range m.Channels {
-				if ch.Name == m.DownlinkChannel {
+				if strings.TrimSpace(ch.Name) == strings.TrimSpace(m.DownlinkChannel) {
 					found = true
 				}
 			}

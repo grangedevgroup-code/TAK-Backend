@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/base64"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"net/http"
 	"path"
@@ -17,7 +18,10 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
 
-const maxClientLogs = 5000
+const (
+	maxClientLogs     = 5000
+	maxMailedLogBytes = 64 << 10
+)
 
 type ClientLog struct {
 	ID           int64     `json:"id"`
@@ -49,6 +53,14 @@ func openClientLogs(dataDir string) (*clientLogStore, error) {
 		return nil, err
 	}
 	return &clientLogStore{Collection: c, blobs: b}, nil
+}
+
+// add stores a log under the next free number.
+func (c *clientLogStore) add(l *ClientLog) error {
+	numbering.Lock()
+	defer numbering.Unlock()
+	l.ID = nextID(c.Collection)
+	return c.Put(strconv.FormatInt(l.ID, 10), *l)
 }
 
 func (c *clientLogStore) remove(l ClientLog) error {
@@ -136,7 +148,6 @@ func (s *Server) clientLogPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		l := ClientLog{
-			ID:       nextID(s.clientLogs.Collection),
 			UID:      q.Get("uid"),
 			Callsign: q.Get("callsign"),
 			Platform: q.Get("platform"),
@@ -150,7 +161,7 @@ func (s *Server) clientLogPost(w http.ResponseWriter, r *http.Request) {
 			User:         user,
 			Time:         time.Now().UTC(),
 		}
-		if err := s.clientLogs.Put(strconv.FormatInt(l.ID, 10), l); err != nil {
+		if err := s.clientLogs.add(&l); err != nil {
 			writeText(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -173,8 +184,8 @@ func (s *Server) alertClientLog(l ClientLog, data []byte) {
 	}
 	subject := firstNonEmpty(ec.LogAlertsSubject, s.Config().Name+": log from "+firstNonEmpty(l.Callsign, l.UID))
 	text := string(data)
-	if len(text) > 64<<10 {
-		text = text[:64<<10] + "\n..."
+	if len(text) > maxMailedLogBytes {
+		text = textcut.Bytes(text, maxMailedLogBytes) + "\n..."
 	}
 	body := "Device: " + l.Callsign + " (" + l.UID + ")\n" +
 		"Platform: " + l.Platform + " " + l.MajorVersion + " " + l.MinorVersion + "\n" +

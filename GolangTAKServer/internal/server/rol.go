@@ -748,7 +748,7 @@ func (s *Server) rolCreateMission(md rolMissionMeta, groups []string, origin str
 	_, guidTaken := s.missions.ByGUID(md.GUID)
 	m, err := s.missions.db.Update(s.missions.key(md.Name), func(m Mission, exists bool) (Mission, bool, error) {
 		if exists {
-			return m, false, nil
+			return m, true, nil
 		}
 		created = true
 		guid := md.GUID
@@ -934,8 +934,9 @@ func (s *Server) rolLog(lu rolLogUpdate, groups []string) bool {
 	if lu.Type == "DELETE_LOG_ENTRY" && !s.Config().Federation.AllowDelete {
 		return false
 	}
-	changed := false
+	anyChanged := false
 	for _, name := range lu.LogEntry.MissionNames {
+		changed := false
 		m, ok := s.missions.Get(name)
 		if !ok || !s.acceptsFederated(m, groups) {
 			continue
@@ -978,10 +979,11 @@ func (s *Server) rolLog(lu rolLogUpdate, groups []string) bool {
 			return nil
 		})
 		if changed {
+			anyChanged = true
 			s.sendToSubscribers(m, s.missionEvent(m, "t-x-m-c-l", "CHANGE", lu.LogEntry.CreatorUID), "")
 		}
 	}
-	return changed
+	return anyChanged
 }
 
 func (s *Server) rolResource(src *Client, op string, params []byte, payload []takproto.Blob, groups []string) bool {

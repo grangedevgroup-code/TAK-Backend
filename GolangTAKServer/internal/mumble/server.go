@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"log/slog"
 	"net"
@@ -960,10 +961,7 @@ func (s *Server) userState(u *user, payload []byte) error {
 		changed = true
 	}
 	if self && m.has(userStateComment) {
-		c := m.str(userStateComment)
-		if len(c) > maxCommentChars {
-			c = c[:maxCommentChars]
-		}
+		c := textcut.Bytes(m.str(userStateComment), maxCommentChars)
 		t.comment = c
 		out = out.Str(userStateComment, c)
 		changed = true

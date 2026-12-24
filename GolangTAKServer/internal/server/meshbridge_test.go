@@ -183,3 +183,72 @@ func TestMeshtasticBrokerRequiresAccount(t *testing.T) {
 	}
 	c.Close()
 }
+
+func TestMeshDownlinkIsEncryptedWhenTheChannelNameHasSpaces(t *testing.T) {
+	port := freePort(t)
+	s := newTestServer(t, func(c *Config) {
+		c.Meshtastic = MeshtasticConfig{
+			Enabled: true, BrokerPort: port, BrokerAnonymous: true, Root: "msh/US", Downlink: true, IntervalSec: 10,
+			Channels: []MeshtasticChannel{{Name: " LongFast ", Key: "AQ=="}},
+		}
+	})
+	gateway, err := mqtt.Dial(context.Background(), "mqtt://127.0.0.1:"+strconv.Itoa(port), mqtt.ClientOptions{ClientID: "!0a0b0c0d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gateway.Close()
+	if err := gateway.Subscribe("msh/US/2/e/#"); err != nil {
+		t.Fatal(err)
+	}
+	s.mesh.announce()
+	select {
+	case m := <-gateway.Messages():
+		env, err := meshtastic.ParseEnvelope(m.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env.Packet.Decoded != nil || len(env.Packet.Encrypted) == 0 || env.ChannelID != "LongFast" {
+			t.Errorf("the packet for channel %q went out unencrypted", env.ChannelID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing was sent to the mesh")
+	}
+}
+
+func TestMeshBridgeNeedsAKnownDownlinkChannel(t *testing.T) {
+	s := newTestServer(t, func(c *Config) {
+		c.Meshtastic = MeshtasticConfig{Enabled: true, Root: "msh/US", DownlinkChannel: "Other", Channels: []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}}}
+	})
+	if s.mesh != nil {
+		t.Error("the bridge started with a channel it has no key for")
+	}
+	if st := s.meshStatus(); !st.Enabled || len(st.Nodes) != 0 {
+		t.Errorf("the status is %+v", st)
+	}
+}
+
+func TestMeshJSONMessages(t *testing.T) {
+	s := newTestServer(t, func(c *Config) {
+		c.Meshtastic = MeshtasticConfig{Enabled: true, Root: "msh/US", Group: "Mesh", Channels: []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}}}
+	})
+	say := func(text string) {
+		s.mesh.inbound(mqtt.Message{Topic: "msh/US/2/json/LongFast/!1", Payload: []byte(text)})
+	}
+	for _, bad := range []string{`[`, `{"from":0}`, `{"from":7,"type":"text","payload":[]}`, `{"from":7,"type":"position","payload":[]}`, `{"from":7,"type":"nodeinfo","payload":[]}`, `{"from":7,"type":"other"}`} {
+		say(bad)
+	}
+	if st := s.meshStatus(); st.PacketsIn != 0 {
+		t.Errorf("%d unusable messages were counted", st.PacketsIn)
+	}
+	say(`{"from":7,"id":1,"type":"nodeinfo","payload":{"id":"!7","longname":"Ridge","shortname":"RG"}}`)
+	say(`{"from":7,"to":4294967295,"id":2,"type":"position","payload":{"latitude_i":475000000,"longitude_i":-1225000000,"altitude":50}}`)
+	say(`{"from":7,"to":4294967295,"id":3,"type":"text","payload":{"text":"all clear"}}`)
+	waitFor(t, "the node", 5*time.Second, func() bool { return s.hub.CachedEvent("MESHTASTIC-!00000007") != nil })
+	if got := s.hub.CachedEvent("MESHTASTIC-!00000007").Event; got.Callsign() != "Ridge" || got.Point.Lat != 47.5 {
+		t.Errorf("the node is %s", got)
+	}
+	s.mesh.inbound(mqtt.Message{Topic: "msh/US/2/e/LongFast/!1", Payload: []byte{0xff}})
+	if st := s.meshStatus(); st.Undecryptable != 1 || st.PacketsIn != 3 {
+		t.Errorf("the status is %+v", st)
+	}
+}

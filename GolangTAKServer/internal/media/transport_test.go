@@ -368,12 +368,12 @@ func TestRTSPPublishOverUDP(t *testing.T) {
 	if resp, err := ReadResponse(c.br); err != nil || resp.Status != 200 {
 		t.Fatalf("announce: %v %v", resp, err)
 	}
-	rtp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	mine := freeUDPPair(t)
+	rtp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: mine})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rtp.Close()
-	mine := rtp.LocalAddr().(*net.UDPAddr).Port
 	c.expect(461, "SETUP "+url+"/streamid=0", "Transport: RTP/AVP;unicast;client_port=0-1")
 	probe := c.expect(200, "SETUP "+url+"/streamid=0", fmt.Sprintf("Transport: RTP/AVP;unicast;client_port=%d;mode=record", mine))
 	id, _, _ := strings.Cut(probe.Get("session"), ";")

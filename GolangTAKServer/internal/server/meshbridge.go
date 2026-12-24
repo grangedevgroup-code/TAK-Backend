@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"net"
 	"sort"
 	"strconv"
@@ -135,8 +136,13 @@ func (s *Server) startMeshtastic() {
 		seen:     map[uint64]time.Time{},
 		lastSent: map[string]time.Time{},
 	}
-	downName := firstNonEmpty(cfg.DownlinkChannel, cfg.Channels[0].Name)
-	b.down = meshKey{name: downName, key: keys[downName]}
+	downName := strings.TrimSpace(firstNonEmpty(cfg.DownlinkChannel, cfg.Channels[0].Name))
+	downKey, known := keys[downName]
+	if !known {
+		s.log.Error("Meshtastic bridge not started; choose a downlink channel from the channel list", "channel", downName)
+		return
+	}
+	b.down = meshKey{name: downName, key: downKey}
 	var groups []string
 	if cfg.Group != "" {
 		if _, err := s.dir.EnsureGroup(cfg.Group, "Meshtastic", false); err == nil {
@@ -733,10 +739,7 @@ func (b *meshBridge) send(d *meshtastic.Data) {
 }
 
 func (b *meshBridge) announce() {
-	name := b.s.Config().Name
-	if len(name) > meshMaxLongName {
-		name = name[:meshMaxLongName]
-	}
+	name := textcut.Bytes(b.s.Config().Name, meshMaxLongName)
 	u := meshtastic.User{ID: meshtastic.NodeID(b.cfg.NodeNum), LongName: name, ShortName: "TAK"}
 	b.send(&meshtastic.Data{Portnum: meshtastic.PortNodeInfo, Payload: u.Marshal()})
 }
@@ -777,10 +780,7 @@ func (b *meshBridge) downlinkLoop() {
 				if ch := e.D("__chat"); ch != nil {
 					from = firstNonEmpty(ch.Attr("senderCallsign"), from)
 				}
-				msg := firstNonEmpty(from, "TAK") + ": " + text
-				if len(msg) > meshMaxTextBytes {
-					msg = msg[:meshMaxTextBytes]
-				}
+				msg := textcut.Bytes(firstNonEmpty(from, "TAK")+": "+text, meshMaxTextBytes)
 				b.send(&meshtastic.Data{Portnum: meshtastic.PortText, Payload: []byte(msg)})
 				continue
 			}

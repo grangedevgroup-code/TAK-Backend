@@ -2,6 +2,7 @@ package server
 
 import (
 	_ "embed"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -55,10 +56,7 @@ func (s *Server) locatePost(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	remarks := r.Form.Get("remarks")
-	if len(remarks) > maxChatChars {
-		remarks = remarks[:maxChatChars]
-	}
+	remarks := textcut.Bytes(r.Form.Get("remarks"), maxChatChars)
 	// A signed-in reporter gets a marker of their own, so nobody else can move it.
 	reporter := ""
 	if id != nil && !id.Anon {

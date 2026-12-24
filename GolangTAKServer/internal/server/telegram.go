@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"net/http"
 	"net/url"
@@ -275,9 +276,7 @@ func (b *telegramBridge) handle(msg *tgMessage) {
 	if text == "" || strings.HasPrefix(text, "/") || !b.cfg.Chat {
 		return
 	}
-	if len(text) > maxChatChars {
-		text = text[:maxChatChars]
-	}
+	text = textcut.Bytes(text, maxChatChars)
 	e := cot.Chat(uid, name, "All Chat Rooms", "All Chat Rooms", text, nil)
 	b.publish(e, true)
 }
