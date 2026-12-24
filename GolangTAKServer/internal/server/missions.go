@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -1817,17 +1818,20 @@ func (s *Server) missionExternalData(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected JSON"})
 			return
 		}
+		if body == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected a JSON object"})
+			return
+		}
 		if _, ok := body["id"]; !ok {
 			body["id"] = cot.NewUID()
 		}
+		idParam = fmt.Sprint(body["id"])
 	}
+	sameID := func(d map[string]any) bool { return fmt.Sprint(d["id"]) == idParam }
 	saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 		if r.Method == http.MethodDelete {
-			x.ExternalData = slices.DeleteFunc(
-				x.ExternalData,
-				func(d map[string]any) bool { return d["id"] == idParam },
-			)
-		} else if i := slices.IndexFunc(x.ExternalData, func(d map[string]any) bool { return d["id"] == body["id"] }); i >= 0 {
+			x.ExternalData = slices.DeleteFunc(x.ExternalData, sameID)
+		} else if i := slices.IndexFunc(x.ExternalData, sameID); i >= 0 {
 			x.ExternalData[i] = body
 		} else {
 			x.ExternalData = append(x.ExternalData, body)

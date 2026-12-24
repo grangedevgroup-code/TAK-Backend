@@ -228,15 +228,23 @@ func (s *Server) ownGroups(id *Identity, wanted []string) []string {
 	return kept
 }
 
+// identityGroups returns the caller's active groups, or the assigned ones when all of them are turned off.
 func (s *Server) identityGroups(id *Identity) []string {
 	if id == nil {
 		return []string{s.dir.AnonGroup()}
 	}
-	g := s.dir.Names(id.In)
-	if len(g) == 0 {
-		g = []string{s.dir.AnonGroup()}
+	if active := s.dir.Names(id.In); len(active) > 0 {
+		return active
 	}
-	return g
+	if u, ok := s.dir.User(id.Name); ok && !id.Anon {
+		if len(u.In) > 0 {
+			return slices.Clone(u.In)
+		}
+		if len(u.Out) > 0 {
+			return slices.Clone(u.Out)
+		}
+	}
+	return []string{s.dir.AnonGroup()}
 }
 
 func (s *Server) uploadLimit() int64 {
@@ -671,7 +679,7 @@ func (s *Server) martiFileDelete(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusForbidden, "only the submitter or an administrator can delete this file")
 		return
 	}
-	if err := s.res.Delete(res.UID); err != nil {
+	if err := s.res.Delete(res.UID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeText(w, http.StatusInternalServerError, err.Error())
 		return
 	}

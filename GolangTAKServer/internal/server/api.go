@@ -460,7 +460,11 @@ func (s *Server) apiDevices(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := []Device{}
+	id := identityOf(r)
 	for _, d := range s.devices.All() {
+		if !s.deviceVisible(id, d) {
+			continue
+		}
 		if live[d.UID] {
 			d.LastStatus = "Connected"
 		} else if d.LastStatus == "Connected" {
@@ -573,7 +577,7 @@ func (s *Server) apiLatest(w http.ResponseWriter, r *http.Request) {
 	withXML := boolParam(r, "xml")
 	out := []eventView{}
 	for _, m := range s.hub.Cached() {
-		if !m.Everyone && !id.Admin && !s.visibleTo(id, m.Groups) {
+		if !s.messageVisible(id, m) {
 			continue
 		}
 		if prefix != "" && !strings.HasPrefix(m.Event.Type, prefix) {
@@ -780,6 +784,7 @@ func (s *Server) apiChat(w http.ResponseWriter, r *http.Request) {
 	}
 	e := cot.Chat(s.UID(), sender, room, roomID, body.Message, dests)
 	m := NewMessage(e, nil, id.In)
+	m.Author = id
 	m.Everyone = id.Admin
 	m.NoReplay = true
 	s.hub.Publish(m)
@@ -810,7 +815,7 @@ func (s *Server) apiStream(w http.ResponseWriter, r *http.Request) {
 	defer conn.CloseNow()
 	format := r.URL.Query().Get("format")
 	sub := s.hub.Subscribe(1024, func(m *Message) bool {
-		return m.Everyone || id.Admin || s.visibleTo(id, m.Groups)
+		return s.messageVisible(id, m)
 	})
 	defer s.hub.Unsubscribe(sub)
 	done := make(chan struct{})

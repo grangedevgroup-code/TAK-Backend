@@ -260,3 +260,90 @@ func TestAProfilePackageStaysInItsGroups(t *testing.T) {
 		t.Error("the profile's own group was refused")
 	}
 }
+
+func TestDevicesOfOtherGroupsAreHidden(t *testing.T) {
+	s := newTestServer(t, nil)
+	red, blue := redAndBlue(t, s)
+	signedInDevice(t, s, "ruth", "ruth-phone", "Ruth")
+	day := time.Now().UTC().Format("2006-01-02")
+	for _, path := range []string{"/api/devices", "/Marti/api/uidsearch?startDate=" + day + "&endDate=" + day} {
+		if _, b := doReq(t, http.DefaultClient, "GET", plainURL(s, path), nil, red); !strings.Contains(string(b), "ruth-phone") {
+			t.Errorf("%s hides a device from its own group: %s", path, b)
+		}
+		if _, b := doReq(t, http.DefaultClient, "GET", plainURL(s, path), nil, blue); strings.Contains(string(b), "ruth-phone") {
+			t.Errorf("%s shows another group's device: %s", path, b)
+		}
+	}
+}
+
+func TestFilesStayPrivateWhenEveryGroupIsOff(t *testing.T) {
+	s := newTestServer(t, nil)
+	red, blue := redAndBlue(t, s)
+	off := `[{"name":"Red","direction":"IN","active":false},{"name":"Red","direction":"OUT","active":false}]`
+	if st, b := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/Marti/api/groups/active"), strings.NewReader(off), red); st != http.StatusOK {
+		t.Fatalf("groups: %d %s", st, b)
+	}
+	upload := plainURL(s, "/Marti/sync/upload?name=quiet.txt&uid=quiet-file")
+	if st, b := doReq(t, http.DefaultClient, "POST", upload, strings.NewReader("quiet"), red); st != http.StatusOK {
+		t.Fatalf("upload: %d %s", st, b)
+	}
+	for who, headers := range map[string]map[string]string{"a guest": nil, "another group": blue} {
+		if st, _ := doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/sync/content?uid=quiet-file"), nil, headers); st == http.StatusOK {
+			t.Errorf("%s read the file", who)
+		}
+	}
+}
+
+func TestMissionExternalDataAcceptsAnyJSON(t *testing.T) {
+	s := newTestServer(t, nil)
+	redAndBlue(t, s)
+	testMission(t, s, "outside", "public", "Red")
+	admin := adminHeaders(t, s)
+	path := plainURL(s, "/Marti/api/missions/outside/externaldata")
+	for body, want := range map[string]int{"null": http.StatusBadRequest, `{"id":{"a":1}}`: http.StatusOK, `{"id":["b"]}`: http.StatusOK} {
+		for range 2 {
+			if st, b := doReq(t, http.DefaultClient, "POST", path, strings.NewReader(body), admin); st != want {
+				t.Errorf("%s: %d %s", body, st, b)
+			}
+		}
+	}
+}
+
+func TestDirectMessagesStayBetweenTheirPeople(t *testing.T) {
+	s := newTestServer(t, nil)
+	red, _ := redAndBlue(t, s)
+	if _, err := s.dir.AddUser("rose", "password-rose", false, []string{"Red"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.dir.AddUser("ross", "password-ross", false, []string{"Red"}); err != nil {
+		t.Fatal(err)
+	}
+	signedInDevice(t, s, "ruth", "ruth-phone", "Ruth")
+	signedInDevice(t, s, "ross", "ross-phone", "Ross")
+	rose, ross := basicAuth("rose", "password-rose"), basicAuth("ross", "password-ross")
+	event := `<event version="2.0" uid="secret-point" type="b-m-p-s-m" how="m-g" time="` + cot.FormatTime(time.Now()) + `" start="` + cot.FormatTime(time.Now()) +
+		`" stale="` + cot.FormatTime(time.Now().Add(time.Hour)) + `"><point lat="1" lon="1" hae="0" ce="9" le="9"/><detail><marti><dest uid="ross-phone"/></marti></detail></event>`
+	watcher, err := s.dir.Identity("rose", viaOAuth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := s.hub.Subscribe(4, func(m *Message) bool { return s.messageVisible(watcher, m) })
+	defer s.hub.Unsubscribe(live)
+	if st, b := doReq(t, http.DefaultClient, "POST", plainURL(s, "/api/cot"), strings.NewReader(event), red); st != http.StatusOK {
+		t.Fatalf("send: %d %s", st, b)
+	}
+	page := plainURL(s, "/Marti/api/cot/xml/secret-point")
+	waitFor(t, "the message to reach history", 5*time.Second, func() bool {
+		st, _ := doReq(t, http.DefaultClient, "GET", page, nil, ross)
+		return st == http.StatusOK
+	})
+	if st, _ := doReq(t, http.DefaultClient, "GET", page, nil, red); st != http.StatusOK {
+		t.Errorf("the sender cannot read it: %d", st)
+	}
+	if st, _ := doReq(t, http.DefaultClient, "GET", page, nil, rose); st == http.StatusOK {
+		t.Error("another member of the group read it")
+	}
+	if len(live.C) > 0 {
+		t.Error("another member of the group saw it live")
+	}
+}

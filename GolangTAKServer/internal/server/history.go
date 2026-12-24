@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -44,17 +45,30 @@ type historyLine struct {
 	Y string   `json:"y"`
 	G []string `json:"g,omitempty"`
 	A bool     `json:"a,omitempty"`
+	D bool     `json:"d,omitempty"`
+	R []string `json:"r,omitempty"`
 	X string   `json:"x"`
 }
 
-type historyFilter func(groups []string, everyone bool) bool
+// historyAudience is who a stored event was sent to.
+type historyAudience struct {
+	groups   []string
+	everyone bool
+	direct   bool
+	readers  []string
+}
+
+type historyFilter func(historyAudience) bool
 
 func (s *Server) historyFilter(id *Identity) historyFilter {
 	if id != nil && id.Admin {
 		return nil
 	}
-	return func(groups []string, everyone bool) bool {
-		return everyone || s.visibleTo(id, s.dir.Mask(groups))
+	return func(a historyAudience) bool {
+		if a.direct {
+			return mayReadDirect(id, a.readers)
+		}
+		return a.everyone || s.visibleTo(id, s.dir.Mask(a.groups))
 	}
 }
 
@@ -134,7 +148,7 @@ func (h *History) write(m *Message) {
 		groups = h.names(m.Groups)
 	}
 	if e.Point.Lat != 0 || e.Point.Lon != 0 {
-		if strings.HasPrefix(e.Type, "a-") {
+		if strings.HasPrefix(e.Type, "a-") && !m.direct {
 			h.addPoint(e, groups, m.Everyone)
 		}
 	}
@@ -150,7 +164,7 @@ func (h *History) write(m *Message) {
 		h.f, h.w, h.day = f, bufio.NewWriterSize(f, 128<<10), day
 	}
 	line, err := json.Marshal(
-		historyLine{T: cot.FormatTime(m.Received), U: e.UID, Y: e.Type, G: groups, A: m.Everyone, X: string(m.XML())},
+		historyLine{T: cot.FormatTime(m.Received), U: e.UID, Y: e.Type, G: groups, A: m.Everyone, D: m.direct, R: m.readers, X: string(m.XML())},
 	)
 	if err != nil {
 		return
@@ -200,7 +214,7 @@ func (h *History) Track(uid string, since time.Time, can historyFilter) (string,
 	h.tmu.RLock()
 	defer h.tmu.RUnlock()
 	t := h.tracks[uid]
-	if t == nil || (can != nil && !can(t.groups, t.all)) {
+	if t == nil || (can != nil && !can(historyAudience{groups: t.groups, everyone: t.all})) {
 		return "", nil
 	}
 	var out []TrackPoint
@@ -309,15 +323,16 @@ func (h *History) Query(q historyQuery) []*cot.Event {
 			if q.Type != "" && !strings.HasPrefix(hl.Y, q.Type) {
 				continue
 			}
-			if can != nil && !can(hl.G, hl.A) {
-				continue
-			}
 			t, _ := cot.ParseTime(hl.T)
 			if (!start.IsZero() && t.Before(start)) || (!end.IsZero() && t.After(end)) {
 				continue
 			}
 			e, err := cot.Parse([]byte(hl.X))
 			if err != nil {
+				continue
+			}
+			direct := hl.D || slices.ContainsFunc(e.Dests(), toPerson)
+			if can != nil && !can(historyAudience{groups: hl.G, everyone: hl.A, direct: direct, readers: hl.R}) {
 				continue
 			}
 			dayEvents = append(dayEvents, e)

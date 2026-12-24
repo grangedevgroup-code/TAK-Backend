@@ -404,6 +404,35 @@ func parseF(s string) float64 {
 	return v
 }
 
+// address limits who may look up a message sent to named people to them and the sender.
+func (h *Hub) address(m *Message) {
+	add := func(id *Identity) {
+		if id != nil && !id.Anon && id.Name != "" {
+			m.readers = append(m.readers, id.Name)
+		}
+	}
+	m.direct, m.readers = false, nil
+	for _, d := range m.Event.Dests() {
+		if !toPerson(d) {
+			continue
+		}
+		m.direct = true
+		if c := h.ByUID(d.UID); c != nil {
+			add(c.Identity())
+		} else if c := h.ByCallsign(d.Callsign); c != nil {
+			add(c.Identity())
+		}
+	}
+	if m.direct {
+		add(m.Author)
+		if m.Source != nil {
+			add(m.Source.Identity())
+		}
+	}
+}
+
+func toPerson(d cot.Dest) bool { return d.UID != "" || d.Callsign != "" }
+
 func (h *Hub) Publish(m *Message) {
 	if h.Filter != nil && !h.Filter(m) {
 		return
@@ -412,6 +441,7 @@ func (h *Hub) Publish(m *Message) {
 		h.Inject(m)
 	}
 	e := m.Event
+	h.address(m)
 	h.Events.Add(1)
 	if h.OnCoT != nil {
 		h.OnCoT(m)
@@ -440,7 +470,7 @@ func (h *Hub) Publish(m *Message) {
 		if d.Mission != "" {
 			missions = append(missions, d.Mission)
 		}
-		if d.UID != "" || d.Callsign != "" {
+		if toPerson(d) {
 			explicit = append(explicit, d)
 		}
 	}

@@ -290,7 +290,7 @@ func (s *Server) martiRepeaterList(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
 	out := []repeatable{}
 	for _, m := range s.hub.Emergencies() {
-		if !m.Everyone && !id.Admin && !s.visibleTo(id, m.Groups) {
+		if !s.messageVisible(id, m) {
 			continue
 		}
 		e := m.Event

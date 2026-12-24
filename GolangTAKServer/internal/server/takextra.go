@@ -169,9 +169,10 @@ func (s *Server) uidSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	end = end.Add(24 * time.Hour)
+	id := identityOf(r)
 	out := []map[string]string{}
 	for _, d := range s.devices.All() {
-		if d.LastSeen.Before(start) || d.FirstSeen.After(end) {
+		if d.LastSeen.Before(start) || d.FirstSeen.After(end) || !s.deviceVisible(id, d) {
 			continue
 		}
 		out = append(out, map[string]string{"uid": d.UID, "callsign": d.Callsign})
@@ -187,7 +188,7 @@ func (s *Server) cotMatchUID(w http.ResponseWriter, r *http.Request) {
 	out := []string{}
 	for _, m := range s.hub.Cached() {
 		uid := m.Event.UID
-		if seen[uid] || (!m.Everyone && !s.visibleTo(id, m.Groups)) {
+		if seen[uid] || !s.messageVisible(id, m) {
 			continue
 		}
 		if needle == "" || strings.Contains(strings.ToLower(uid), needle) {

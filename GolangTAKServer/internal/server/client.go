@@ -27,6 +27,8 @@ type Message struct {
 	Event       *cot.Event
 	Source      *Client
 	Author      *Identity
+	readers     []string
+	direct      bool
 	Groups      GroupMask
 	Everyone    bool
 	Received    time.Time

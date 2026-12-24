@@ -68,7 +68,23 @@ func (s *Server) visibleTo(id *Identity, groups GroupMask) bool {
 }
 
 func (s *Server) messageVisible(id *Identity, m *Message) bool {
+	if m.direct {
+		return mayReadDirect(id, m.readers)
+	}
 	return m.Everyone || s.visibleTo(id, m.Groups)
+}
+
+// mayReadDirect reports whether the caller took part in a message sent to named people.
+func mayReadDirect(id *Identity, readers []string) bool {
+	return id != nil && (id.Admin || slices.ContainsFunc(readers, func(name string) bool { return signedInAs(id, name) }))
+}
+
+// deviceVisible reports whether the caller shares a group with a device, connected or not.
+func (s *Server) deviceVisible(id *Identity, dev Device) bool {
+	if c := s.hub.ByUID(dev.UID); c != nil {
+		return s.visibleTo(id, c.InMask())
+	}
+	return s.visibleTo(id, s.deviceMask(dev))
 }
 
 func (s *Server) deviceMask(dev Device) GroupMask {
@@ -102,10 +118,7 @@ func (s *Server) martiClientEndpoints(w http.ResponseWriter, r *http.Request) {
 		if secAgo > 0 && !live && time.Since(dev.LastSeen) > time.Duration(secAgo)*time.Second {
 			continue
 		}
-		if live && !s.visibleTo(id, c.InMask()) {
-			continue
-		}
-		if !live && !s.visibleTo(id, s.deviceMask(dev)) {
+		if !s.deviceVisible(id, dev) {
 			continue
 		}
 		status := "Disconnected"
@@ -435,7 +448,7 @@ func (s *Server) martiCotSA(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><events>`)
 	for _, m := range s.hub.Cached() {
-		if !m.Everyone && !s.visibleTo(id, m.Groups) {
+		if !s.messageVisible(id, m) {
 			continue
 		}
 		p := m.Event.Point

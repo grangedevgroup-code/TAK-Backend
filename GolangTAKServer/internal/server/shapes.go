@@ -374,7 +374,7 @@ func imageOf(e *cot.Event) ([]byte, string) {
 func (s *Server) apiEventImage(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
 	m := s.hub.CachedEvent(r.PathValue("uid"))
-	if m == nil || (!m.Everyone && !id.Admin && !s.visibleTo(id, m.Groups)) {
+	if m == nil || !s.messageVisible(id, m) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no image for that object"})
 		return
 	}
