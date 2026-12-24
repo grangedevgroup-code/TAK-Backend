@@ -147,6 +147,7 @@ type Mission struct {
 	ExternalData   []map[string]any  `json:"externalData"`
 	Parent         string            `json:"parent,omitempty"`
 	Origin         string            `json:"federatedFrom,omitempty"`
+	ReceivedFrom   *federatePeer     `json:"receivedFrom,omitempty"`
 	Feeds          []MissionFeed     `json:"feeds,omitempty"`
 	MapLayers      []MapLayer        `json:"mapLayers,omitempty"`
 	Layers         []MissionLayerRec `json:"layers,omitempty"`
@@ -1759,6 +1760,23 @@ func (s *Server) missionContacts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, data)
 }
 
+// isUnder reports whether a mission is the named one or has it as a parent at any level.
+func (ms *Missions) isUnder(m Mission, name string) bool {
+	seen := map[string]bool{}
+	for !seen[m.Name] {
+		if strings.EqualFold(m.Name, name) {
+			return true
+		}
+		seen[m.Name] = true
+		parent, ok := ms.Get(m.Parent)
+		if m.Parent == "" || !ok {
+			return false
+		}
+		m = parent
+	}
+	return false
+}
+
 func (s *Server) missionSetParent(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.loadMission(w, r)
 	if !ok {
@@ -1774,7 +1792,7 @@ func (s *Server) missionSetParent(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "parent mission not found"})
 			return
 		}
-		if strings.EqualFold(p.Name, m.Name) {
+		if s.missions.isUnder(p, m.Name) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a mission cannot be its own parent"})
 			return
 		}

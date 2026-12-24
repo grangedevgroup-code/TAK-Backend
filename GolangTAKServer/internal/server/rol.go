@@ -179,7 +179,8 @@ func (s *Server) missionFederates(m Mission) bool {
 	return cfg.Federation.Enabled && !cfg.Federation.NoMissions && (m.Tool == "" || m.Tool == "public")
 }
 
-func (s *Server) rolFor(t rolTarget, rol takproto.ROL, groups []string) (takproto.ROL, bool) {
+func (s *Server) rolFor(t rolTarget, rol takproto.ROL, a rolAudience) (takproto.ROL, bool) {
+	groups := a.groups
 	if len(groups) > 0 && !s.dir.Mask(groups).Intersects(t.c.OutMask()) {
 		return rol, false
 	}
@@ -188,7 +189,11 @@ func (s *Server) rolFor(t rolTarget, rol takproto.ROL, groups []string) (takprot
 		return rol, false
 	}
 	cfg := s.Config()
-	if !s.rolPermitted(t.c, rol) {
+	if !cfg.FederationHub.allowsMission(a, t.c) {
+		return rol, false
+	}
+	rol, permitted := s.rolPermitted(t.c, rol)
+	if !permitted {
 		return rol, false
 	}
 	rol.Groups = intersectNames(groups, t.allowed)
@@ -206,12 +211,12 @@ func (s *Server) rolFor(t rolTarget, rol takproto.ROL, groups []string) (takprot
 	return rol, rol.CurrentHops <= rol.MaxHops
 }
 
-func (s *Server) broadcastROL(rol takproto.ROL, groups []string, except *Client) {
+func (s *Server) broadcastROL(rol takproto.ROL, a rolAudience, except *Client) {
 	for _, t := range s.rolTargets() {
 		if t.c == except {
 			continue
 		}
-		r, ok := s.rolFor(t, rol, groups)
+		r, ok := s.rolFor(t, rol, a)
 		if !ok {
 			continue
 		}
@@ -335,7 +340,7 @@ func logEntryROL(m Mission, l MissionLog, kind string) takproto.ROL {
 
 func (s *Server) rolMissionCreated(m Mission) {
 	if s.missionFederates(m) {
-		s.broadcastROL(takproto.ROL{Program: rolProgram("create", "mission", missionMetaOf(m))}, m.Groups, nil)
+		s.broadcastROL(takproto.ROL{Program: rolProgram("create", "mission", missionMetaOf(m))}, missionAudience(m), nil)
 	}
 }
 
@@ -347,7 +352,7 @@ func (s *Server) rolMissionDeleted(m Mission, creator string) {
 			CreatorUID: creator,
 			Tool:       firstNonEmpty(m.Tool, "public"),
 		}
-		s.broadcastROL(takproto.ROL{Program: rolProgram("delete", "mission", md)}, m.Groups, nil)
+		s.broadcastROL(takproto.ROL{Program: rolProgram("delete", "mission", md)}, missionAudience(m), nil)
 	}
 }
 
@@ -358,14 +363,14 @@ func (s *Server) rolMissionChanged(m Mission, typ, creator string, res *Resource
 	var hashes, uids []string
 	if res != nil {
 		if typ == "ADD_CONTENT" {
-			s.broadcastROL(s.resourceROL(*res, true), m.Groups, nil)
+			s.broadcastROL(s.resourceROL(*res, true), missionAudience(m), nil)
 		}
 		hashes = []string{res.Hash}
 	}
 	if it != nil {
 		uids = []string{it.UID}
 	}
-	s.broadcastROL(s.missionUpdateROL(m, typ, creator, hashes, uids), m.Groups, nil)
+	s.broadcastROL(s.missionUpdateROL(m, typ, creator, hashes, uids), missionAudience(m), nil)
 }
 
 func (s *Server) rolMissionLog(m Mission, l MissionLog, deleted bool) {
@@ -376,7 +381,7 @@ func (s *Server) rolMissionLog(m Mission, l MissionLog, deleted bool) {
 	if deleted {
 		kind = "DELETE_LOG_ENTRY"
 	}
-	s.broadcastROL(logEntryROL(m, l, kind), m.Groups, nil)
+	s.broadcastROL(logEntryROL(m, l, kind), missionAudience(m), nil)
 }
 
 func (s *Server) rolMissionParent(m Mission) {
@@ -389,7 +394,7 @@ func (s *Server) rolMissionParent(m Mission) {
 					rolHierarchy{MissionName: m.Name, ParentMissionName: m.Parent},
 				),
 			},
-			m.Groups,
+			missionAudience(m),
 			nil,
 		)
 	}
@@ -405,22 +410,22 @@ func (s *Server) rolMissionExpiration(m Mission) {
 					rolExpiration{MissionName: m.Name, MissionExpiration: m.Expiration},
 				),
 			},
-			m.Groups,
+			missionAudience(m),
 			nil,
 		)
 	}
 }
 
-func (s *Server) rolPermitted(c *Client, rol takproto.ROL) bool {
+// rolPermitted returns the part of a change that may cross the link to this federate.
+func (s *Server) rolPermitted(c *Client, rol takproto.ROL) (takproto.ROL, bool) {
 	cfg := s.Config()
 	_, resource, params := parseROL(rol.Program)
 	if resource == "data_feed" && cfg.Federation.NoDataFeeds {
-		return false
+		return rol, false
 	}
-	if c != nil && c.fedPol() != nil {
-		if name := rolMissionOf(rol); name != "" && !c.fedPol().missionAllowed(name) {
-			return false
-		}
+	rol, ok := c.fedPol().permittedMissions(rol)
+	if !ok {
+		return rol, false
 	}
 	if (resource == "resource" || resource == "package") && cfg.Federation.FileFilter.Enabled {
 		var rr rolResource
@@ -431,10 +436,10 @@ func (s *Server) rolPermitted(c *Client, rol takproto.ROL) bool {
 		}
 		if s.fileBlocked(firstNonEmpty(rr.Name, rr.Filename), data) {
 			s.log.Info("federated file blocked by the file filter", "name", firstNonEmpty(rr.Name, rr.Filename))
-			return false
+			return rol, false
 		}
 	}
-	return true
+	return rol, true
 }
 
 func (s *Server) snapshotSince(t rolTarget, m Mission) time.Time {
@@ -476,8 +481,8 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 	if !cfg.Federation.Enabled || cfg.Federation.NoMissions {
 		return
 	}
-	push := func(rol takproto.ROL, groups []string) bool {
-		r, ok := s.rolFor(t, rol, groups)
+	push := func(rol takproto.ROL, m Mission) bool {
+		r, ok := s.rolFor(t, rol, missionAudience(m))
 		if !ok {
 			return true
 		}
@@ -496,13 +501,13 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 		if since := s.snapshotSince(t, mission); !since.IsZero() && missionLastChange(mission).Before(since) {
 			continue
 		}
-		if !push(takproto.ROL{Program: rolProgram("create", "mission", missionMetaOf(mission))}, mission.Groups) {
+		if !push(takproto.ROL{Program: rolProgram("create", "mission", missionMetaOf(mission))}, mission) {
 			return
 		}
 		var hashes, uids []string
 		for _, c := range mission.Contents {
 			if res, ok := s.missionFile(c); ok {
-				if !push(s.resourceROL(res, true), mission.Groups) {
+				if !push(s.resourceROL(res, true), mission) {
 					return
 				}
 				hashes = append(hashes, res.Hash)
@@ -512,11 +517,11 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 			uids = append(uids, it.UID)
 		}
 		if len(hashes)+len(uids) > 0 &&
-			!push(s.missionUpdateROL(mission, "ADD_CONTENT", mission.CreatorUID, hashes, uids), mission.Groups) {
+			!push(s.missionUpdateROL(mission, "ADD_CONTENT", mission.CreatorUID, hashes, uids), mission) {
 			return
 		}
 		for _, l := range mission.Logs {
-			if !push(logEntryROL(mission, l, "ADD_UPDATE_LOG_ENTRY"), mission.Groups) {
+			if !push(logEntryROL(mission, l, "ADD_UPDATE_LOG_ENTRY"), mission) {
 				return
 			}
 		}
@@ -528,7 +533,7 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 				MapLayer:    l,
 				Type:        "ADD_MAPLAYER_TO_MISSION",
 			}
-			if !push(takproto.ROL{Program: rolProgram("update", "mission", mu)}, mission.Groups) {
+			if !push(takproto.ROL{Program: rolProgram("update", "mission", mu)}, mission) {
 				return
 			}
 		}
@@ -559,7 +564,7 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 			if md.Tags == nil {
 				md.Tags = []string{}
 			}
-			if !push(takproto.ROL{Program: rolProgram("create", "data_feed", md)}, mission.Groups) {
+			if !push(takproto.ROL{Program: rolProgram("create", "data_feed", md)}, mission) {
 				return
 			}
 		}
@@ -572,7 +577,7 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 						rolHierarchy{MissionName: mission.Name, ParentMissionName: mission.Parent},
 					),
 				},
-				mission.Groups,
+				mission,
 			) {
 			return
 		}
@@ -589,7 +594,8 @@ func (s *Server) handleROL(src *Client, rol takproto.ROL, node string) {
 	if cfg.Federation.NoMissions {
 		return
 	}
-	if !s.rolPermitted(src, rol) {
+	rol, permitted := s.rolPermitted(src, rol)
+	if !permitted {
 		return
 	}
 	op, resource, params := parseROL(rol.Program)
@@ -598,6 +604,11 @@ func (s *Server) handleROL(src *Client, rol takproto.ROL, node string) {
 		return
 	}
 	groups := s.dir.Names(mask)
+	from := rolAudience{groups: groups, from: peerOf(src)}
+	if cfg.FederationHub.relayOnly() {
+		s.broadcastROL(rol, from, src)
+		return
+	}
 	applied := false
 	switch resource {
 	case "mission":
@@ -616,7 +627,7 @@ func (s *Server) handleROL(src *Client, rol takproto.ROL, node string) {
 		s.log.Debug("federated ROL not handled", "from", src.Name, "op", op, "resource", resource)
 	}
 	if applied {
-		s.broadcastROL(rol, groups, src)
+		s.broadcastROL(rol, from, src)
 	}
 }
 
@@ -632,7 +643,7 @@ func (s *Server) rolMission(src *Client, op string, params []byte, groups []stri
 		if json.Unmarshal(params, &md) != nil || md.Name == "" {
 			return false
 		}
-		return s.rolCreateMission(md, groups, origin)
+		return s.rolCreateMission(md, groups, origin, peerOf(src))
 	case "delete":
 		var md rolMissionMeta
 		if json.Unmarshal(params, &md) != nil || md.Name == "" || !s.Config().Federation.AllowDelete {
@@ -697,7 +708,7 @@ func (s *Server) rolMission(src *Client, op string, params []byte, groups []stri
 		parent := ""
 		if mh.ParentMissionName != "" {
 			p, ok := s.missions.Get(mh.ParentMissionName)
-			if !ok || !s.acceptsFederated(p, groups) {
+			if !ok || !s.acceptsFederated(p, groups) || s.missions.isUnder(p, m.Name) {
 				return false
 			}
 			parent = p.Name
@@ -741,7 +752,7 @@ func roleFromID(id int64) string {
 	return RoleSubscriber
 }
 
-func (s *Server) rolCreateMission(md rolMissionMeta, groups []string, origin string) bool {
+func (s *Server) rolCreateMission(md rolMissionMeta, groups []string, origin string, from *federatePeer) bool {
 	if md.Tool != "" && md.Tool != "public" {
 		return false
 	}
@@ -779,6 +790,7 @@ func (s *Server) rolCreateMission(md rolMissionMeta, groups []string, origin str
 			Expiration:     exp,
 			PasswordHash:   md.PasswordHash,
 			Origin:         origin,
+			ReceivedFrom:   from,
 		}
 		m.addChange(MissionChange{Type: "CREATE_MISSION", CreatorUID: md.CreatorUID})
 		return m, true, nil
@@ -808,6 +820,7 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 				},
 				groups,
 				origin,
+				peerOf(src),
 			)
 		}
 		m, ok := s.missions.Get(mud.MissionName)
@@ -1140,7 +1153,7 @@ func (s *Server) rolMissionFeed(m Mission, mf MissionFeed, df dataFeedView, op s
 	if md.Tags == nil {
 		md.Tags = []string{}
 	}
-	s.broadcastROL(takproto.ROL{Program: rolProgram(op, "data_feed", md)}, m.Groups, nil)
+	s.broadcastROL(takproto.ROL{Program: rolProgram(op, "data_feed", md)}, missionAudience(m), nil)
 }
 
 func (s *Server) rolMissionMapLayer(m Mission, l MapLayer, creator, kind string) {
@@ -1154,7 +1167,7 @@ func (s *Server) rolMissionMapLayer(m Mission, l MapLayer, creator, kind string)
 		MapLayer:    l,
 		Type:        kind,
 	}
-	s.broadcastROL(takproto.ROL{Program: rolProgram("update", "mission", mu)}, m.Groups, nil)
+	s.broadcastROL(takproto.ROL{Program: rolProgram("update", "mission", mu)}, missionAudience(m), nil)
 }
 
 func (s *Server) federatedFeeds() []dataFeedView {

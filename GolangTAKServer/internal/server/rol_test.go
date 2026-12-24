@@ -211,10 +211,10 @@ func TestMissionChangesGoToFederates(t *testing.T) {
 	cancel()
 	s.rolSnapshot(ended, full)
 	looped := takproto.ROL{Program: "create mission", Provenance: []takproto.Provenance{{ServerID: "partner-node"}}}
-	if _, ok := s.rolFor(target, looped, nil); ok {
+	if _, ok := s.rolFor(target, looped, rolAudience{}); ok {
 		t.Error("a change went back to the server it came from")
 	}
-	if _, ok := s.rolFor(target, takproto.ROL{MaxHops: 1, CurrentHops: 1}, nil); ok {
+	if _, ok := s.rolFor(target, takproto.ROL{MaxHops: 1, CurrentHops: 1}, rolAudience{}); ok {
 		t.Error("a change went further than its hop limit")
 	}
 }

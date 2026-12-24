@@ -142,12 +142,35 @@ func (h *Hub) messageGroupNames(m *Message) []string {
 	return m.hubGroups
 }
 
-func (h *Hub) hubGraphAllows(cfg *FederationHubConfig, m *Message, target *Client) bool {
-	src := cfg.nodesFor(m.Source.fedPol(), m.Source.Name)
+// hubSide is one end of a connection as hub rules and nodes see it.
+type hubSide struct {
+	policy *fedPolicy
+	name   string
+}
+
+// passes reports whether an edge or rule lets traffic of these groups and this event type go from one side to the other.
+func (cfg FederationHubConfig) passes(from, to hubSide, groups []string, eventType string) bool {
+	if cfg.graph() && cfg.graphAllows(from, to, groups, eventType) {
+		return true
+	}
+	for _, r := range cfg.Rules {
+		if !linkNameMatches(r.From, from.name) || !linkNameMatches(r.To, to.name) {
+			continue
+		}
+		if len(r.Types) > 0 && !typeMatches(eventType, r.Types) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (cfg FederationHubConfig) graphAllows(from, to hubSide, groups []string, eventType string) bool {
+	src := cfg.nodesFor(from.policy, from.name)
 	if len(src) == 0 {
 		return false
 	}
-	dst := cfg.nodesFor(target.fedPol(), target.Name)
+	dst := cfg.nodesFor(to.policy, to.name)
 	if len(dst) == 0 {
 		return false
 	}
@@ -160,10 +183,10 @@ func (h *Hub) hubGraphAllows(cfg *FederationHubConfig, m *Message, target *Clien
 		if !slices.Contains(src, e.From) || !slices.Contains(dst, e.To) {
 			continue
 		}
-		if len(e.Types) > 0 && !typeMatches(m.Event.Type, e.Types) {
+		if len(e.Types) > 0 && !typeMatches(eventType, e.Types) {
 			continue
 		}
-		if e.passes(h.messageGroupNames(m), cfg.GroupSets) {
+		if e.passes(groups, cfg.GroupSets) {
 			return true
 		}
 	}

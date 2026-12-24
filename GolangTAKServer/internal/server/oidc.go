@@ -811,9 +811,12 @@ func (s *Server) oidcTokenRequest(c OAuthConfig, form url.Values) (map[string]an
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	out := map[string]any{}
-	json.Unmarshal(body, &out)
+	parseErr := json.Unmarshal(body, &out)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("token endpoint returned %s: %v", resp.Status, out["error_description"])
+	}
+	if parseErr != nil {
+		return nil, fmt.Errorf("the identity provider did not answer with JSON: %w", parseErr)
 	}
 	return out, nil
 }

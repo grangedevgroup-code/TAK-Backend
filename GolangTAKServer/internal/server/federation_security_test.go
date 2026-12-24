@@ -135,7 +135,7 @@ func TestProtectedMissionsStayProtectedOnFederates(t *testing.T) {
 	m, _ := s.missions.Update("locked", func(m *Mission) error { m.PasswordHash = HashPassword("secret-1"); return nil })
 	meta := missionMetaOf(m)
 	meta.Name, meta.GUID = "copy", cot.NewUID()
-	if !s.rolCreateMission(meta, []string{s.dir.AnonGroup()}, "partner-node") {
+	if !s.rolCreateMission(meta, []string{s.dir.AnonGroup()}, "partner-node", nil) {
 		t.Fatal("the mission was not created")
 	}
 	path := "/Marti/api/missions/copy"
@@ -150,8 +150,8 @@ func TestProtectedMissionsStayProtectedOnFederates(t *testing.T) {
 func TestAFederatedMissionCannotReuseALocalID(t *testing.T) {
 	s := newTestServer(t, nil)
 	groups := []string{s.dir.AnonGroup()}
-	s.rolCreateMission(rolMissionMeta{Name: "local", GUID: "same-id"}, groups, "")
-	s.rolCreateMission(rolMissionMeta{Name: "remote", GUID: "same-id"}, groups, "partner-node")
+	s.rolCreateMission(rolMissionMeta{Name: "local", GUID: "same-id"}, groups, "", nil)
+	s.rolCreateMission(rolMissionMeta{Name: "remote", GUID: "same-id"}, groups, "partner-node", nil)
 	remote, ok := s.missions.Get("remote")
 	if !ok || remote.GUID == "" || remote.GUID == "same-id" {
 		t.Errorf("remote mission has ID %q", remote.GUID)

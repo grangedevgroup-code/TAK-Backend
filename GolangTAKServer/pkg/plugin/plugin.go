@@ -30,9 +30,23 @@ import (
 
 const (
 	maxErrorBodyBytes = 4096
+	minRetryDelay     = time.Second
 	maxRetryDelay     = 30 * time.Second
 	dialTimeout       = 15 * time.Second
 )
+
+// retryDelay is the wait before the next connection attempt.
+type retryDelay struct{ last time.Duration }
+
+// next doubles the wait up to the longest one, and starts over after a connection that outlasted it.
+func (d *retryDelay) next(connected time.Duration) time.Duration {
+	if d.last == 0 || connected > maxRetryDelay {
+		d.last = minRetryDelay
+	} else {
+		d.last = min(d.last*2, maxRetryDelay)
+	}
+	return d.last
+}
 
 // Event is one CoT event from the live stream.
 type Event struct {
@@ -236,19 +250,20 @@ func (p *Plugin) Events(ctx context.Context, full bool, fn func(Event)) error {
 	if full {
 		u += "?format=full"
 	}
-	delay := time.Second
+	var retry retryDelay
 	for {
+		started := time.Now()
 		err := p.listen(ctx, u, fn)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		delay := retry.next(time.Since(started))
 		p.Log.Printf("event stream closed (%v); reconnecting in %s", err, delay)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(delay):
 		}
-		delay = min(delay*2, maxRetryDelay)
 	}
 }
 
@@ -310,19 +325,20 @@ func (p *Plugin) Intercept(
 	) + "&timeoutMs=" + strconv.Itoa(
 		int(timeout/time.Millisecond),
 	)
-	delay := time.Second
+	var retry retryDelay
 	for {
+		started := time.Now()
 		err := p.intercept(ctx, u, fn)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		delay := retry.next(time.Since(started))
 		p.Log.Printf("interceptor closed (%v); reconnecting in %s", err, delay)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(delay):
 		}
-		delay = min(delay*2, maxRetryDelay)
 	}
 }
 

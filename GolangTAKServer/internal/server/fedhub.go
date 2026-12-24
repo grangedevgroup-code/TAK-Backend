@@ -45,19 +45,8 @@ func (h *Hub) fedHubAllows(m *Message, target *Client) bool {
 		return true
 	}
 	if !isLinkKind(target.Kind) {
-		return !cfg.BrokerOnly
+		return !cfg.relayOnly()
 	}
-	if cfg.graph() && h.hubGraphAllows(cfg, m, target) {
-		return true
-	}
-	for _, r := range cfg.Rules {
-		if !linkNameMatches(r.From, m.Source.Name) || !linkNameMatches(r.To, target.Name) {
-			continue
-		}
-		if len(r.Types) > 0 && !typeMatches(m.Event.Type, r.Types) {
-			continue
-		}
-		return true
-	}
-	return false
+	from, to := hubSide{m.Source.fedPol(), m.Source.Name}, hubSide{target.fedPol(), target.Name}
+	return cfg.passes(from, to, h.messageGroupNames(m), m.Event.Type)
 }

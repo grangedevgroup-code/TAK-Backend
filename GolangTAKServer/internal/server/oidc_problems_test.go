@@ -56,6 +56,9 @@ func TestABrokenProviderSignsNobodyIn(t *testing.T) {
 			t.Errorf("%s: the sign-in went on", name)
 		}
 	}
+	if _, err := s.oidcTokenRequest(OAuthConfig{Enabled: true, TokenEndpoint: provider.URL + "/text"}, url.Values{}); err == nil || !strings.Contains(err.Error(), "did not answer with JSON") {
+		t.Errorf("a token answer that is not JSON gave %v", err)
+	}
 	if _, err := s.oidcIdentity(token); err == nil || !strings.Contains(err.Error(), "off") {
 		t.Errorf("with external sign-in off: %v", err)
 	}

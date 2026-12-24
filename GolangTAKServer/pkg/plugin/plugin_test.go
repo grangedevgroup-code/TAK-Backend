@@ -135,6 +135,19 @@ func socketServer(t *testing.T, serve func(r *http.Request, conn *websocket.Conn
 	return srv
 }
 
+func TestTheRetryDelayStartsOverAfterALongConnection(t *testing.T) {
+	var retry retryDelay
+	const failed = 0
+	for _, step := range []struct{ connected, want time.Duration }{
+		{failed, time.Second}, {failed, 2 * time.Second}, {failed, 4 * time.Second}, {failed, 8 * time.Second}, {failed, 16 * time.Second},
+		{failed, maxRetryDelay}, {failed, maxRetryDelay}, {time.Hour, time.Second}, {failed, 2 * time.Second},
+	} {
+		if got := retry.next(step.connected); got != step.want {
+			t.Errorf("after a connection of %s the wait is %s, want %s", step.connected, got, step.want)
+		}
+	}
+}
+
 func TestEventsReconnect(t *testing.T) {
 	srv := socketServer(t, func(r *http.Request, conn *websocket.Conn) {
 		if r.URL.Query().Get("format") != "full" || r.Header.Get("Authorization") != "Bearer "+testToken {

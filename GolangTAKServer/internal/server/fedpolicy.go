@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
-	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
 type FederateConfig struct {
@@ -241,8 +239,10 @@ func (p *fedPolicy) missionAllowed(name string) bool {
 	if p == nil {
 		return true
 	}
-	if v, ok := p.missions[name]; ok {
-		return v
+	for mission, allowed := range p.missions {
+		if strings.EqualFold(mission, name) {
+			return allowed
+		}
 	}
 	return p.missionOn
 }
@@ -395,21 +395,6 @@ func (s *Server) fileBlocked(name string, data []byte) bool {
 		}
 	}
 	return false
-}
-
-func rolMissionOf(rol takproto.ROL) string {
-	_, resource, params := parseROL(rol.Program)
-	if resource != "mission" && resource != "data_feed" {
-		return ""
-	}
-	var v struct {
-		MissionName string `json:"missionName"`
-		Name        string `json:"name"`
-	}
-	if json.Unmarshal(params, &v) != nil {
-		return ""
-	}
-	return firstNonEmpty(v.MissionName, v.Name)
 }
 
 func zipEntryNames(data []byte) []string {
