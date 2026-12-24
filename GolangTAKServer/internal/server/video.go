@@ -63,7 +63,11 @@ func (v VideoFeed) URL() string {
 	if strings.Contains(host, "://") {
 		return host
 	}
-	u := proto + "://" + HostForURL(host)
+	signIn := ""
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		signIn, host = host[:at+1], host[at+1:]
+	}
+	u := proto + "://" + signIn + HostForURL(host)
 	if v.Port > 0 && v.Port != defaultPort(proto) {
 		u += ":" + strconv.Itoa(v.Port)
 	}
@@ -287,6 +291,20 @@ func (s *Server) videoGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.videoJSON(f))
 }
 
+// connectionFeedUID keeps the connection's id for its first feed and gives every other feed a lasting id of its own.
+func connectionFeedUID(connection, feed string, index int) string {
+	if index == 0 {
+		return firstNonEmpty(connection, feed, cot.NewUID())
+	}
+	if feed != "" && feed != connection {
+		return feed
+	}
+	if connection == "" {
+		return cot.NewUID()
+	}
+	return connection + "-" + strconv.Itoa(index+1)
+}
+
 func (s *Server) videoPost(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		VideoConnections []struct {
@@ -318,9 +336,9 @@ func (s *Server) videoPost(w http.ResponseWriter, r *http.Request) {
 	}
 	id := identityOf(r)
 	for _, vc := range body.VideoConnections {
-		for _, fd := range vc.Feeds {
+		for i, fd := range vc.Feeds {
 			f := feedFromURL(fd.URL)
-			f.UID = firstNonEmpty(vc.UUID, fd.UUID, cot.NewUID())
+			f.UID = connectionFeedUID(vc.UUID, fd.UUID, i)
 			f.Alias = firstNonEmpty(fd.Alias, vc.Alias)
 			f.Classification, f.Thumbnail = vc.Classification, vc.Thumbnail
 			f.PreferredMAC, f.RoverPort = fd.MacAddress, fd.RoverPort

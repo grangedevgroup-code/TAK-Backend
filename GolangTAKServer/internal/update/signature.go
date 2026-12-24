@@ -12,9 +12,10 @@ import (
 const (
 	sumsAsset      = "SHA256SUMS"
 	signatureAsset = sumsAsset + ".sig"
-	// The public half of the release key, as a base64 X.509 key.
-	releaseKey = "MCowBQYDK2VwAyEAsuzCJiSDAwjmVh/1HWsuuTzgbCCybA+2Atavh0dN9JQ="
 )
+
+// releaseKey is the public half of the release key as base64 X.509 text, which a test build can replace while linking.
+var releaseKey = "MCowBQYDK2VwAyEAsuzCJiSDAwjmVh/1HWsuuTzgbCCybA+2Atavh0dN9JQ="
 
 var errUnsigned = errors.New("the release is not signed, so it was not installed")
 

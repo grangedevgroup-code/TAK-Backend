@@ -419,7 +419,7 @@ func (s *Server) subscriptionInfo(c *Client) map[string]any {
 
 func (s *Server) martiCotXML(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
-	if m := s.hub.CachedEvent(uid); m != nil && s.visibleTo(identityOf(r), m.Groups) {
+	if m := s.visibleEvent(identityOf(r), uid); m != nil {
 		writeXML(w, http.StatusOK, string(m.XML()))
 		return
 	}

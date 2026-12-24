@@ -53,15 +53,18 @@ func freePort(t *testing.T) int {
 	if portBlock == nil {
 		t.Fatal(outOfTestPorts)
 	}
-	end := portBlock.Addr().(*net.TCPAddr).Port + portsPerRun
-	for ; portNext < end; portNext++ {
-		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(portNext))
-		if err != nil {
-			continue
+	first := portBlock.Addr().(*net.TCPAddr).Port + 1
+	end := first + portsPerRun - 1
+	for range portsPerRun {
+		if portNext >= end {
+			portNext = first
 		}
-		l.Close()
+		port := portNext
 		portNext++
-		return portNext - 1
+		if l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
+			l.Close()
+			return port
+		}
 	}
 	t.Fatal(outOfTestPorts)
 	return 0
