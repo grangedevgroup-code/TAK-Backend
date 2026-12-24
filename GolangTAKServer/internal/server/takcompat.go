@@ -234,8 +234,12 @@ func (s *Server) martiUserManagement(w http.ResponseWriter, r *http.Request) {
 			s.umError(w, errors.New("you cannot delete your own account"))
 			return
 		}
-		if _, err := s.dir.DeleteUser(arg); err != nil {
+		_, err := s.dir.DeleteUser(arg)
+		if errors.Is(err, ErrNoUser) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.saveFailed(w, "account", err) {
 			return
 		}
 		s.log.Info("user deleted through the TAK user API", "user", arg, "by", identityOf(r).Name)

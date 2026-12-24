@@ -466,7 +466,7 @@ func (s *Server) clusterDownload(base, hash string) error {
 	}
 	hc := &http.Client{
 		Timeout:   10 * time.Minute,
-		Transport: &http.Transport{TLSClientConfig: s.clusterTLS(u.Hostname())},
+		Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: s.clusterTLS(u.Hostname())},
 	}
 	req, _ := http.NewRequestWithContext(
 		s.ctx,

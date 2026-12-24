@@ -77,7 +77,7 @@ func (s *Server) missionSetSubscriptionRoles(w http.ResponseWriter, r *http.Requ
 		for i, sub := range subs {
 			for j := range x.Subs {
 				if (sub.ClientUID != "" && x.Subs[j].ClientUID == sub.ClientUID) ||
-					(sub.ClientUID == "" && sub.Username != "" && strings.EqualFold(x.Subs[j].Username, sub.Username)) {
+					(sub.ClientUID == "" && sub.Username != "" && x.Subs[j].Username == sub.Username) {
 					x.Subs[j].Role = changes[i].role
 					changes[i].uid = x.Subs[j].ClientUID
 				}

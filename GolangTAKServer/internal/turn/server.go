@@ -115,10 +115,8 @@ func Listen(addr string, cfg Config) (*Server, error) {
 func (s *Server) Addr() *net.UDPAddr { return s.conn.LocalAddr().(*net.UDPAddr) }
 
 func (s *Server) Close() {
-	select {
-	case <-s.done:
+	if s.isClosed() {
 		return
-	default:
 	}
 	close(s.done)
 	s.conn.Close()
@@ -129,6 +127,15 @@ func (s *Server) Close() {
 	s.allocs = map[string]*allocation{}
 	s.mu.Unlock()
 	s.wg.Wait()
+}
+
+func (s *Server) isClosed() bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) Allocations() int {
@@ -146,14 +153,18 @@ func (s *Server) janitor() {
 		case <-s.done:
 			return
 		case now := <-t.C:
-			s.mu.Lock()
-			for k, a := range s.allocs {
-				if a.expired(now) {
-					a.relay.Close()
-					delete(s.allocs, k)
-				}
-			}
-			s.mu.Unlock()
+			s.dropExpired(now)
+		}
+	}
+}
+
+func (s *Server) dropExpired(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, a := range s.allocs {
+		if a.expired(now) {
+			a.relay.Close()
+			delete(s.allocs, k)
 		}
 	}
 }
@@ -170,14 +181,6 @@ func (s *Server) serve() {
 	for {
 		n, from, err := s.conn.ReadFromUDP(buf)
 		if err != nil {
-			select {
-			case <-s.done:
-				return
-			default:
-			}
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				continue
-			}
 			return
 		}
 		s.packet(from, buf[:n])
@@ -394,6 +397,11 @@ func (s *Server) allocate(from *net.UDPAddr, m *message, key []byte, user string
 		authKey:  key,
 	}
 	s.mu.Lock()
+	if s.isClosed() {
+		s.mu.Unlock()
+		relay.Close()
+		return
+	}
 	s.allocs[a.key] = a
 	s.mu.Unlock()
 	s.wg.Add(1)

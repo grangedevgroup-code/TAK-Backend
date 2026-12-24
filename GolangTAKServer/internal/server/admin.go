@@ -170,7 +170,7 @@ func (s *Server) apiUserUpdate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, ErrNoUser)
 		return
 	}
-	if body.Admin != nil && !*body.Admin && strings.EqualFold(name, id.Name) {
+	if body.Admin != nil && !*body.Admin && name == id.Name {
 		apiError(w, http.StatusBadRequest, errors.New("you cannot remove your own administrator access"))
 		return
 	}
@@ -238,7 +238,7 @@ func (s *Server) apiUserUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiUserDelete(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if strings.EqualFold(name, identityOf(r).Name) {
+	if name == identityOf(r).Name {
 		apiError(w, http.StatusBadRequest, errors.New("you cannot delete your own account"))
 		return
 	}

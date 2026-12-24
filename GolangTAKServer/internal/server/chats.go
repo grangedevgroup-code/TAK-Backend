@@ -111,7 +111,7 @@ func (s *Server) deliverStored(c *Client) {
 }
 
 func signedInAs(id *Identity, user string) bool {
-	return id != nil && !id.Anon && strings.EqualFold(id.Name, user)
+	return id != nil && !id.Anon && id.Name == user
 }
 
 func (s *Server) expireChats() {

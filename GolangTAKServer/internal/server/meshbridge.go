@@ -1,15 +1,15 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"net"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +22,7 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/meshtastic"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/mqtt"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 )
 
 type meshNode struct {
@@ -244,7 +245,9 @@ func (b *meshBridge) status() MeshStatus {
 		)
 	}
 	b.mu.Unlock()
-	sort.Slice(st.Nodes, func(i, j int) bool { return st.Nodes[i].LastSeen.After(st.Nodes[j].LastSeen) })
+	slices.SortFunc(st.Nodes, func(a, b MeshNodeView) int {
+		return cmp.Or(b.LastSeen.Compare(a.LastSeen), strings.Compare(a.ID, b.ID))
+	})
 	return st
 }
 

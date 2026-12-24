@@ -345,6 +345,18 @@ func (s *Server) enforceHubAdmission() {
 	}
 }
 
+var (
+	errNoTokenGroup = errors.New("no token group with that id")
+	errNoHubToken   = errors.New("no token with that id")
+)
+
+func hubTokenStatus(err error) int {
+	if errors.Is(err, errNoTokenGroup) || errors.Is(err, errNoHubToken) {
+		return http.StatusNotFound
+	}
+	return http.StatusInternalServerError
+}
+
 type hubTokenRequest struct {
 	Name    string `json:"name"`
 	Expires int64  `json:"expiration"`
@@ -367,7 +379,7 @@ func (s *Server) apiFedHubTokenCreate(w http.ResponseWriter, r *http.Request) {
 	_, err := s.UpdateConfig(func(c *Config) error {
 		n, i := c.FederationHub.node(id)
 		if i < 0 || n.Type != hubNodeToken {
-			return errors.New("no token group with that id")
+			return errNoTokenGroup
 		}
 		hub := cloneHubConfig(c.FederationHub)
 		hub.Nodes[i].Tokens = append(hub.Nodes[i].Tokens, tok)
@@ -376,7 +388,7 @@ func (s *Server) apiFedHubTokenCreate(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		apiError(w, http.StatusNotFound, err)
+		apiError(w, hubTokenStatus(err), err)
 		return
 	}
 	claims := fedTokenClaims{
@@ -406,19 +418,19 @@ func (s *Server) apiFedHubTokenDelete(w http.ResponseWriter, r *http.Request) {
 	_, err := s.UpdateConfig(func(c *Config) error {
 		n, i := c.FederationHub.node(id)
 		if i < 0 || n.Type != hubNodeToken {
-			return errors.New("no token group with that id")
+			return errNoTokenGroup
 		}
 		hub := cloneHubConfig(c.FederationHub)
 		before := len(hub.Nodes[i].Tokens)
 		hub.Nodes[i].Tokens = slices.DeleteFunc(hub.Nodes[i].Tokens, func(t HubToken) bool { return t.ID == tid })
 		if len(hub.Nodes[i].Tokens) == before {
-			return errors.New("no token with that id")
+			return errNoHubToken
 		}
 		c.FederationHub = hub
 		return nil
 	})
 	if err != nil {
-		apiError(w, http.StatusNotFound, err)
+		apiError(w, hubTokenStatus(err), err)
 		return
 	}
 	for _, c := range s.hub.Clients() {

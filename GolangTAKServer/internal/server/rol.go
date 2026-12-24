@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -1209,16 +1210,18 @@ func (s *Server) rolDataFeed(op string, params []byte, groups []string) bool {
 			FilterCallsign: md.FilterCallsign,
 		}
 		if op == "update" {
-			s.removeMissionFeed(m.Name, mf.UID, "")
+			if _, _, err := s.removeMissionFeed(m.Name, mf.UID, ""); err != nil && !errors.Is(err, errMissionFeedNotFound) {
+				return false
+			}
 		}
-		_, created := s.addMissionFeed(m.Name, mf, "")
-		return created
+		_, created, err := s.addMissionFeed(m.Name, mf, "")
+		return created && err == nil
 	case "delete":
 		if !s.Config().Federation.AllowDelete {
 			return false
 		}
-		_, _, found := s.removeMissionFeed(m.Name, md.MissionFeedUID, "")
-		return found
+		_, _, err := s.removeMissionFeed(m.Name, md.MissionFeedUID, "")
+		return err == nil
 	}
 	return false
 }

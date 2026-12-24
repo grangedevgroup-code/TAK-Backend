@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -159,14 +160,18 @@ loop:
 			break loop
 		case frag := <-v.C:
 			if err := w.WriteFragment(frag); err != nil {
-				s.log.Warn("recording fragment skipped", "path", st.Name, "err", err)
+				s.log.Error("recording stopped because it could not be written; free some disk space and start it again", "path", st.Name, "err", err)
+				stopped = true
+				break loop
 			}
 		}
 	}
 	l.Unwatch(v)
 	dur := w.Duration()
 	if err := w.Close(); err != nil {
-		os.Remove(file)
+		if !errors.Is(err, media.ErrNothingRecorded) {
+			s.log.Error("a recording could not be saved", "path", st.Name, "err", err)
+		}
 		return stopped
 	}
 	fi, _ := os.Stat(file)
@@ -185,7 +190,9 @@ loop:
 		meta.Size = fi.Size()
 	}
 	b, _ := json.MarshalIndent(meta, "", "  ")
-	writeFileAtomic(file+".json", b, 0o600)
+	if err := writeFileAtomic(file+".json", b, 0o600); err != nil {
+		s.log.Error("the details of a recording could not be saved, so it is not listed", "file", file, "err", err)
+	}
 	return stopped
 }
 
@@ -260,12 +267,10 @@ func (s *Server) apiRecordingFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		if !identityOf(r).Admin {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "administrators only"})
+		if err := deleteRecording(full); err != nil {
+			apiError(w, http.StatusInternalServerError, err)
 			return
 		}
-		os.Remove(full)
-		os.Remove(full + ".json")
 		s.log.Info("recording deleted", "path", m.Path, "file", m.File, "by", identityOf(r).Name)
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -311,6 +316,14 @@ func (s *Server) apiRecordControl(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// deleteRecording deletes the video before its details, so a failed delete stays listed.
+func deleteRecording(full string) error {
+	if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Remove(full + ".json")
+}
+
 func (s *Server) expireRecordings() {
 	days := s.Config().Video.RecordDays
 	if days <= 0 {
@@ -320,9 +333,10 @@ func (s *Server) expireRecordings() {
 	n := 0
 	for _, m := range s.recordings() {
 		if m.End.Before(cut) {
-			full := filepath.Join(s.recordingsDir(), filepath.FromSlash(m.Path), m.File)
-			os.Remove(full)
-			os.Remove(full + ".json")
+			if err := deleteRecording(filepath.Join(s.recordingsDir(), filepath.FromSlash(m.Path), m.File)); err != nil {
+				s.log.Error("an old recording could not be deleted", "path", m.Path, "file", m.File, "err", err)
+				continue
+			}
 			n++
 		}
 	}

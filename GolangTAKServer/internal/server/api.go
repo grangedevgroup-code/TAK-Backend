@@ -89,7 +89,7 @@ func (s *Server) apiMe(w http.ResponseWriter, r *http.Request) {
 	if sess := sessionOf(r); sess != nil {
 		out["csrf"] = sess.CSRF
 	}
-	if u, _, err := ReadInitialPassword(s.DataDir); err == nil && strings.EqualFold(u, id.Name) {
+	if u, _, err := ReadInitialPassword(s.DataDir); err == nil && u == id.Name {
 		out["initialPassword"] = true
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -216,7 +216,7 @@ func (s *Server) apiConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) canActFor(id *Identity, user string) bool {
-	return id != nil && !id.Anon && (id.Admin || strings.EqualFold(id.Name, user))
+	return id != nil && !id.Anon && (id.Admin || id.Name == user)
 }
 
 func (s *Server) apiEnrollToken(w http.ResponseWriter, r *http.Request) {

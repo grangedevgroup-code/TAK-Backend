@@ -1000,6 +1000,22 @@ func TestRecordingProblems(t *testing.T) {
 	}
 	w = open()
 	w.WriteFragment(good)
+	w.data.WriteString("half a frame")
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := os.ReadFile(path); err != nil || !bytes.HasSuffix(saved, []byte("frame")) || bytes.Contains(saved, []byte("half")) {
+		t.Errorf("the file ends with %q, %v", saved[len(saved)-min(len(saved), 20):], err)
+	}
+	const day = 24 * 60 * 60 * liveTimescale
+	w = open()
+	w.total = day
+	if long := append([]byte("\x01\x00\x00\x00"), cat(u64(0), u64(0), u32(liveTimescale), u64(day))...); !bytes.Contains(w.moov(0), long) {
+		t.Error("a recording of a day does not carry its length")
+	}
+	w.Close()
+	w = open()
+	w.WriteFragment(good)
 	w.path = filepath.Join(dir, "gone", "clip.mp4")
 	if err := w.Close(); err == nil {
 		t.Error("a missing folder was not reported")

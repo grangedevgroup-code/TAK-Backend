@@ -10,10 +10,14 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
 type ctxKey int
@@ -68,6 +72,8 @@ func (s *Server) serveHTTP(port int, name string, h http.Handler, tlsCfg *tls.Co
 		return err
 	}
 	tagged := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Go drops every parameter that holds an unescaped semicolon, although web addresses may contain them.
+		r.URL.RawQuery = strings.ReplaceAll(r.URL.RawQuery, ";", "%3B")
 		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyListener, name)))
 	})
 	hs := s.newHTTPServer(s.recoverer(tagged), tlsCfg)
@@ -232,6 +238,40 @@ func challenge(w http.ResponseWriter, msg string) {
 	writeText(w, http.StatusUnauthorized, msg)
 }
 
+const crossSiteMessage = "this request came from another website; add that site to the allowed origins in the web settings if you trust it"
+
+func changesData(r *http.Request) bool {
+	return r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+}
+
+// usesToken reports whether a request signs in with a token, which a browser never adds by itself.
+func usesToken(r *http.Request) bool {
+	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
+		return false
+	}
+	scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	return strings.EqualFold(scheme, "bearer") || (scheme == "" && r.URL.Query().Get("token") != "")
+}
+
+// fromAnotherSite reports whether a browser says a website other than this server or an allowed one made the request.
+func (s *Server) fromAnotherSite(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return false
+	case "":
+		if origin == "" {
+			return false
+		}
+		if u, err := url.Parse(origin); err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
+	}
+	web := s.Config().Web
+	named := slices.DeleteFunc(slices.Clone(web.CORSOrigins), func(allowed string) bool { return allowed == "*" && !web.CORSCredentials })
+	return !originAllowed(named, origin)
+}
+
 const secondStepMessage = "this account uses two-step sign-in; sign in on the dashboard with the second step"
 
 type access int
@@ -289,7 +329,11 @@ func (s *Server) guard(level access, h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		if sess != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		if id != nil && !id.Anon && !usesToken(r) && (changesData(r) || websocket.IsUpgrade(r)) && s.fromAnotherSite(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": crossSiteMessage})
+			return
+		}
+		if sess != nil && changesData(r) {
 			tok := r.Header.Get("X-CSRF-Token")
 			if subtle.ConstantTimeCompare([]byte(tok), []byte(sess.CSRF)) != 1 {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "missing or invalid CSRF token"})

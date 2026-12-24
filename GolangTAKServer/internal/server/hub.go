@@ -782,7 +782,7 @@ func mayTakeUID(owner, claimant *Client) bool {
 	if n == nil || n.Anon || n.Name == "" {
 		return false
 	}
-	return strings.EqualFold(o.Name, n.Name)
+	return o.Name == n.Name
 }
 
 func isMapItem(e *cot.Event) bool {

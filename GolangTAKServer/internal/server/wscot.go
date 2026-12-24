@@ -81,6 +81,10 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request, proto bo
 		challenge(w, "invalid credentials")
 		return
 	}
+	if id != nil && !usesToken(r) && r.URL.Query().Get("token") == "" && s.fromAnotherSite(r) {
+		writeText(w, http.StatusForbidden, crossSiteMessage)
+		return
+	}
 	if id == nil {
 		if !s.Config().AllowAnonymous {
 			challenge(w, "sign in with a user name and password or ?token=")

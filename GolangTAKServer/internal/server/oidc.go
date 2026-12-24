@@ -684,6 +684,7 @@ func (s *Server) oidcIdentity(token string) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
+	name = s.dir.savedName(name)
 	if _, err := s.dir.externalLogin(name, res); err != nil {
 		return nil, err
 	}

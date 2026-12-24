@@ -43,11 +43,11 @@ func (s *Server) hasTokenFor(r *http.Request, m Mission) bool {
 // subBelongsTo reports whether the caller made this subscription.
 func (s *Server) subBelongsTo(r *http.Request, m Mission, sub *MissionSub) bool {
 	if c, ok := s.missionToken(r); ok && c.opens(m) && c.Sub == sub.ClientUID &&
-		strings.EqualFold(c.User, subscriberName(sub.Username)) {
+		c.User == subscriberName(sub.Username) {
 		return true
 	}
 	id := identityOf(r)
-	return id != nil && !id.Anon && sub.Username != "" && strings.EqualFold(id.Name, sub.Username)
+	return id != nil && !id.Anon && sub.Username != "" && id.Name == sub.Username
 }
 
 // ownSub returns the caller's own subscription for this device, or nil.
@@ -74,7 +74,7 @@ func (m *Mission) userSub(uid string, id *Identity) *MissionSub {
 		return nil
 	}
 	for i := range m.Subs {
-		if m.Subs[i].ClientUID == uid && strings.EqualFold(m.Subs[i].Username, id.Name) {
+		if m.Subs[i].ClientUID == uid && m.Subs[i].Username == id.Name {
 			return &m.Subs[i]
 		}
 	}

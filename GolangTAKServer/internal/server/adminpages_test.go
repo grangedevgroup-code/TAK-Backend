@@ -48,7 +48,11 @@ func TestAdminManagesUsers(t *testing.T) {
 	if gus, _ := s.dir.User("gus"); status != 200 || created.Password == "" || !checkHash(gus.Hash, created.Password) {
 		t.Errorf("a new user without a password needs a generated one: %d", status)
 	}
-	runCalls(t, s, admin, []apiCall{{"DELETE", "/api/users/BOSS", "", 400, "your own account"}, {"DELETE", "/api/users/nobody", "", 404, ""}})
+	runCalls(t, s, admin, []apiCall{
+		{"DELETE", "/api/users/boss", "", 400, "your own account"},
+		{"DELETE", "/api/users/BOSS", "", 404, ""},
+		{"DELETE", "/api/users/nobody", "", 404, ""},
+	})
 }
 
 func TestClosedAccountsAreDisconnected(t *testing.T) {

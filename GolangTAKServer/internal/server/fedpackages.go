@@ -258,7 +258,7 @@ func (s *Server) fedHTTPClient() *http.Client {
 	}
 	return &http.Client{
 		Timeout:   5 * time.Minute,
-		Transport: &http.Transport{TLSClientConfig: tcfg, ForceAttemptHTTP2: false},
+		Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: tcfg, ForceAttemptHTTP2: false},
 	}
 }
 

@@ -14,6 +14,8 @@ type recSample struct {
 	key  bool
 }
 
+var ErrNothingRecorded = errors.New("nothing was recorded")
+
 type MP4Writer struct {
 	path    string
 	data    *os.File
@@ -210,7 +212,7 @@ func (w *MP4Writer) moov(dataOffset uint64) []byte {
 		u32(uint32(w.info.Width)<<16),
 		u32(uint32(w.info.Height)<<16),
 	)
-	mdhd := fullBox("mdhd", 0, 0, u32(0), u32(0), u32(ts), u32(uint32(dur)), u16(0x55c4), u16(0))
+	mdhd := fullBox("mdhd", 1, 0, u64(0), u64(0), u32(ts), u64(dur), u16(0x55c4), u16(0))
 	hdlr := fullBox("hdlr", 0, 0, u32(0), []byte("vide"), make([]byte, hdlrReservedBytes), []byte("VideoHandler\x00"))
 	vmhd := fullBox("vmhd", 0, 1, make([]byte, 8))
 	dinf := box("dinf", fullBox("dref", 0, 0, u32(1), fullBox("url ", 0, 1)))
@@ -266,7 +268,7 @@ func (w *MP4Writer) Close() error {
 	defer os.Remove(w.data.Name())
 	if len(w.samples) == 0 {
 		w.data.Close()
-		return errors.New("nothing was recorded")
+		return ErrNothingRecorded
 	}
 	ftyp := box("ftyp", []byte("isom"), u32(mp4MinorVersion), []byte("isomiso2avc1mp41"))
 	mdatHdr := make([]byte, 16)
@@ -283,6 +285,12 @@ func (w *MP4Writer) Close() error {
 	}
 	defer os.Remove(out.Name())
 	if _, err := out.Write(cat(ftyp, moov, mdatHdr)); err != nil {
+		out.Close()
+		w.data.Close()
+		return err
+	}
+	// A failed write may have left part of a frame at the end.
+	if err := w.data.Truncate(int64(w.bytes)); err != nil {
 		out.Close()
 		w.data.Close()
 		return err

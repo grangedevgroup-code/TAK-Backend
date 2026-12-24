@@ -617,7 +617,7 @@ func (r missionFeedRef) matches(e *cot.Event) bool {
 	if r.feed.FilterCallsign != "" && !strings.EqualFold(e.Callsign(), r.feed.FilterCallsign) {
 		return false
 	}
-	if r.poly != nil && !pointInPolygon(e.Point.Lat, e.Point.Lon, r.poly) {
+	if r.feed.FilterPolygon != "" && !pointInPolygon(e.Point.Lat, e.Point.Lon, r.poly) {
 		return false
 	}
 	return true
@@ -753,17 +753,23 @@ func (s *Server) missionFeedAdd(w http.ResponseWriter, r *http.Request) {
 		sort.Strings(mf.FilterCotTypes)
 	}
 	if pts := q["filterPolygon"]; len(pts) > 0 {
-		mf.FilterPolygon = polygonParam(pts)
+		if mf.FilterPolygon = polygonParam(pts); mf.FilterPolygon == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "filterPolygon needs at least three points written as longitude,latitude"})
+			return
+		}
 	}
 	creator := firstNonEmpty(q.Get("creatorUid"), s.callerUID(r))
-	m, created := s.addMissionFeed(m.Name, mf, creator)
+	m, created, err := s.addMissionFeed(m.Name, mf, creator)
+	if s.saveFailed(w, "mission", err) {
+		return
+	}
 	if created {
 		s.rolMissionFeed(m, mf, df, "create")
 	}
 	writeJSON(w, http.StatusOK, s.envelope("MissionFeed", s.missionFeedJSON(mf)))
 }
 
-func (s *Server) addMissionFeed(name string, mf MissionFeed, creator string) (Mission, bool) {
+func (s *Server) addMissionFeed(name string, mf MissionFeed, creator string) (Mission, bool, error) {
 	created := false
 	m, err := s.missions.Update(name, func(x *Mission) error {
 		if slices.ContainsFunc(x.Feeds, func(f MissionFeed) bool { return f.UID == mf.UID }) {
@@ -775,33 +781,33 @@ func (s *Server) addMissionFeed(name string, mf MissionFeed, creator string) (Mi
 		return nil
 	})
 	if err != nil || !created {
-		return m, false
+		return m, false, err
 	}
 	s.rebuildFeedIndex()
 	s.notifyFeedChange(m, "CREATE_DATA_FEED", creator, mf)
-	return m, true
+	return m, true, nil
 }
 
-func (s *Server) removeMissionFeed(name, uid, creator string) (Mission, MissionFeed, bool) {
+var errMissionFeedNotFound = errors.New("that feed is not in the mission")
+
+func (s *Server) removeMissionFeed(name, uid, creator string) (Mission, MissionFeed, error) {
 	var removed MissionFeed
-	found := false
 	m, err := s.missions.Update(name, func(x *Mission) error {
 		idx := slices.IndexFunc(x.Feeds, func(f MissionFeed) bool { return f.UID == uid })
 		if idx < 0 {
-			return nil
+			return errMissionFeedNotFound
 		}
 		removed = x.Feeds[idx]
 		x.Feeds = slices.Delete(x.Feeds, idx, idx+1)
 		x.addChange(MissionChange{Type: "DELETE_DATA_FEED", CreatorUID: creator, ContentUID: uid, Feed: &removed})
-		found = true
 		return nil
 	})
-	if err != nil || !found {
-		return m, removed, false
+	if err != nil {
+		return m, removed, err
 	}
 	s.rebuildFeedIndex()
 	s.notifyFeedChange(m, "DELETE_DATA_FEED", creator, removed)
-	return m, removed, true
+	return m, removed, nil
 }
 
 func (s *Server) missionFeedDelete(w http.ResponseWriter, r *http.Request) {
@@ -810,9 +816,12 @@ func (s *Server) missionFeedDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	creator := firstNonEmpty(r.URL.Query().Get("creatorUid"), s.callerUID(r))
-	m, removed, found := s.removeMissionFeed(m.Name, r.PathValue("uid"), creator)
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "that feed is not in the mission"})
+	m, removed, err := s.removeMissionFeed(m.Name, r.PathValue("uid"), creator)
+	if errors.Is(err, errMissionFeedNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": errMissionFeedNotFound.Error()})
+		return
+	}
+	if s.saveFailed(w, "mission", err) {
 		return
 	}
 	if df, ok := s.dataFeedConfig(removed.DataFeedUID); ok {

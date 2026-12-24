@@ -322,11 +322,8 @@ func (st *sbsState) line(line string, now time.Time) *adsbAircraft {
 	if v := get(sbsFieldCallsign); v != "" {
 		t.a.Flight = v
 	}
-	if v := get(sbsFieldAltitude); v != "" {
-		t.a.AltBaro = json.RawMessage(v)
-		if _, err := strconv.ParseFloat(v, 64); err != nil {
-			t.a.AltBaro = nil
-		}
+	if v := sbsFloat(get(sbsFieldAltitude)); v != nil {
+		t.a.AltBaro = json.RawMessage(strconv.FormatFloat(*v, 'f', -1, 64))
 	}
 	if v := sbsFloat(get(sbsFieldGroundSpeed)); v != nil {
 		t.a.Speed = v

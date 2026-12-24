@@ -141,7 +141,7 @@ func (s *Server) martiMakeKeyStore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cn := firstNonEmpty(r.URL.Query().Get("cn"), id.Name)
-	if !strings.EqualFold(cn, id.Name) && !id.Admin {
+	if cn != id.Name && !id.Admin {
 		writeText(w, http.StatusForbidden, "you may only create certificates for yourself")
 		return
 	}

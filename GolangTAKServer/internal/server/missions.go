@@ -830,10 +830,10 @@ func (s *Server) missionUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := sub.Username
-	byOther := !strings.EqualFold(user, identityOf(r).Name)
+	byOther := user != identityOf(r).Name
 	_, err := s.missions.Update(m.Name, func(x *Mission) error {
 		x.Subs = slices.DeleteFunc(x.Subs, func(sub MissionSub) bool {
-			return sub.ClientUID == uid && strings.EqualFold(sub.Username, user)
+			return sub.ClientUID == uid && sub.Username == user
 		})
 		if byOther {
 			x.endTokens()
@@ -1514,18 +1514,18 @@ func (s *Server) missionExpiration(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) inviteMatches(inv MissionInvite, uid string, id *Identity) bool {
-	if owner := s.deviceUser(uid); owner != "" && id != nil && !strings.EqualFold(id.Name, owner) {
+	if owner := s.deviceUser(uid); owner != "" && id != nil && id.Name != owner {
 		return false
 	}
 	switch strings.ToLower(inv.Type) {
 	case "clientuid":
-		return inv.Invitee == uid && (inv.Username == "" || id != nil && strings.EqualFold(id.Name, inv.Username))
+		return inv.Invitee == uid && (inv.Username == "" || id != nil && id.Name == inv.Username)
 	case "callsign":
 		if dev, ok := s.devices.Get(uid); ok {
 			return strings.EqualFold(dev.Callsign, inv.Invitee)
 		}
 	case "username":
-		return id != nil && !id.Anon && strings.EqualFold(id.Name, inv.Invitee)
+		return id != nil && !id.Anon && id.Name == s.dir.savedName(inv.Invitee)
 	case "group":
 		return id != nil && slices.Contains(s.identityGroups(id), inv.Invitee)
 	case "team":
@@ -1644,7 +1644,7 @@ func (s *Server) deliverInvite(m Mission, inv MissionInvite) {
 		case "callsign":
 			match = strings.EqualFold(info.Callsign, inv.Invitee)
 		case "username":
-			match = strings.EqualFold(c.User(), inv.Invitee)
+			match = c.User() == s.dir.savedName(inv.Invitee)
 		case "group":
 			match = slices.Contains(s.dir.Names(c.OutMask()), inv.Invitee)
 		case "team":

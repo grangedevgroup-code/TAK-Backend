@@ -276,7 +276,7 @@ func (s *Server) pollADSB(ctx context.Context, hc *http.Client) (int, error) {
 }
 
 func adsbEvent(a adsbAircraft, stale time.Duration) *cot.Event {
-	if a.Lat == nil || a.Lon == nil || a.Hex == "" {
+	if a.Lat == nil || a.Lon == nil || a.Hex == "" || !onGlobe(*a.Lat, *a.Lon) {
 		return nil
 	}
 	if a.SeenPos != nil && *a.SeenPos > 60 {

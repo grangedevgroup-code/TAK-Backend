@@ -107,8 +107,9 @@ func (s *Server) missionSend(w http.ResponseWriter, r *http.Request) {
 		dests = append(dests, cot.Dest{UID: c})
 	}
 	e.SetDests(dests)
-	msg := NewMessage(e, nil, nil)
-	msg.Everyone = true
+	msg := NewMessage(e, nil, id.In)
+	msg.Author = id
+	msg.Everyone = id.Admin
 	msg.NoReplay = true
 	s.hub.Publish(msg)
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{s.missionJSON(m, missionOpts{})}))

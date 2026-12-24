@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"runtime/debug"
@@ -77,7 +78,9 @@ func (s *Server) identityFromCert(cert *x509.Certificate) (*Identity, error) {
 		return id, nil
 	}
 	if _, ok := s.dir.User(cn); !ok {
-		s.dir.EnsureExternalUser(cn)
+		if err := s.dir.EnsureExternalUser(cn); err != nil {
+			return nil, fmt.Errorf("no account for the certificate's name %q: %w", cn, err)
+		}
 	}
 	id, err := s.dir.Identity(cn, viaCert)
 	if err != nil {

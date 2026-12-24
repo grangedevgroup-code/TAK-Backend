@@ -254,6 +254,7 @@ type Directory struct {
 	smu      sync.Mutex
 	sessions map[string]*Session
 	limiter  *limiter
+	creating sync.Mutex
 	OnChange func(user string)
 	External func(name, password string) (*ExternalAuth, error)
 }
@@ -446,6 +447,35 @@ func (d *Directory) Identity(name, via string) (*Identity, error) {
 
 func (d *Directory) User(name string) (User, bool) { return d.users.Get(name) }
 
+// savedName finds how an account's name is written when the given name has other upper and lower case letters.
+func (d *Directory) savedName(name string) string {
+	if _, ok := d.users.Get(name); ok {
+		return name
+	}
+	for _, saved := range d.users.Keys() {
+		if strings.EqualFold(saved, name) {
+			return saved
+		}
+	}
+	return name
+}
+
+// create saves a new account unless one has its name in any mix of upper and lower case letters.
+func (d *Directory) create(u User) error {
+	d.creating.Lock()
+	defer d.creating.Unlock()
+	if d.savedName(u.Name) != u.Name {
+		return ErrUserExists
+	}
+	_, err := d.users.Update(u.Name, func(cur User, exists bool) (User, bool, error) {
+		if exists {
+			return cur, true, ErrUserExists
+		}
+		return u, true, nil
+	})
+	return err
+}
+
 func (d *Directory) Users() []User { return d.users.All() }
 
 func (d *Directory) UserCount() int { return d.users.Len() }
@@ -512,31 +542,22 @@ func (d *Directory) AddUser(name, password string, admin bool, groups []string) 
 		Out:     uniqueSorted(groups),
 		Created: time.Now().UTC(),
 	}
-	_, err := d.users.Update(name, func(cur User, exists bool) (User, bool, error) {
-		if exists {
-			return cur, true, ErrUserExists
-		}
-		return u, true, nil
-	})
-	if err != nil {
+	if err := d.create(u); err != nil {
 		return User{}, err
 	}
 	return u, nil
 }
 
-func (d *Directory) EnsureExternalUser(name string) User {
-	if u, ok := d.users.Get(name); ok {
-		return u
+// EnsureExternalUser makes an account for a name another authority vouches for, when there is none.
+func (d *Directory) EnsureExternalUser(name string) error {
+	if _, ok := d.users.Get(name); ok {
+		return nil
 	}
-	u := User{Name: name, In: []string{d.anon}, Out: []string{d.anon}, Created: time.Now().UTC(), External: true}
-	d.users.Update(name, func(cur User, exists bool) (User, bool, error) {
-		if exists {
-			u = cur
-			return cur, true, nil
-		}
-		return u, true, nil
-	})
-	return u
+	err := d.create(User{Name: name, In: []string{d.anon}, Out: []string{d.anon}, Created: time.Now().UTC(), External: true})
+	if _, ok := d.users.Get(name); ok {
+		return nil
+	}
+	return err
 }
 
 func (d *Directory) UpdateUser(name string, fn func(u *User) error) (User, error) {
@@ -749,6 +770,7 @@ func (d *Directory) CheckPassword(ip, name, pw string) (*Identity, error) {
 	if d.limiter.blocked(ip) {
 		return nil, ErrThrottled
 	}
+	name = d.savedName(name)
 	u, ok := d.users.Get(name)
 	if ok && !u.Disabled {
 		dg := digest(name, pw)
@@ -798,16 +820,19 @@ func (d *Directory) externalLogin(name string, res *ExternalAuth) (*Identity, er
 	if err := d.ensureGroups(append(append(slices.Clone(groups), res.ReadOnly...), res.WriteOnly...)); err != nil {
 		return nil, err
 	}
+	if err := d.EnsureExternalUser(name); err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	u, err := d.users.Update(name, func(cur User, exists bool) (User, bool, error) {
-		if exists && !cur.External && cur.Hash != "" {
+		if !exists {
+			return cur, false, ErrNoUser
+		}
+		if !cur.External && cur.Hash != "" {
 			return cur, true, errors.New("a local account with this name exists")
 		}
-		if exists && cur.Disabled {
+		if cur.Disabled {
 			return cur, true, errors.New("this account is turned off")
-		}
-		if !exists {
-			cur = User{Name: name, Created: now}
 		}
 		cur.External = true
 		cur.In = uniqueSorted(append(slices.Clone(groups), res.WriteOnly...))
