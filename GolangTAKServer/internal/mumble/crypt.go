@@ -330,6 +330,8 @@ func (s *Server) ListenUDP(pc *net.UDPConn) {
 					continue
 				}
 				byAddr[key] = u
+			}
+			if u.udpAddr.Load() == nil {
 				u.udpAddr.Store(addr)
 			}
 			if len(plain) > 0 {

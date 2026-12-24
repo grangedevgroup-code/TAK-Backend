@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -165,6 +166,14 @@ func (s *Server) apiUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := identityOf(r)
+	if _, ok := s.dir.User(name); !ok {
+		apiError(w, http.StatusNotFound, ErrNoUser)
+		return
+	}
+	if body.Admin != nil && !*body.Admin && strings.EqualFold(name, id.Name) {
+		apiError(w, http.StatusBadRequest, errors.New("you cannot remove your own administrator access"))
+		return
+	}
 	if body.Password != "" {
 		if err := s.dir.SetPassword(name, body.Password); err != nil {
 			apiError(w, http.StatusBadRequest, err)
@@ -189,10 +198,6 @@ func (s *Server) apiUserUpdate(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusBadRequest, err)
 			return
 		}
-	}
-	if body.Admin != nil && !*body.Admin && strings.EqualFold(name, id.Name) {
-		apiError(w, http.StatusBadRequest, errors.New("you cannot remove your own administrator access"))
-		return
 	}
 	_, err := s.dir.UpdateUser(name, func(u *User) error {
 		if body.Admin != nil {
@@ -400,10 +405,7 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiFileUpload(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
 	q := r.URL.Query()
-	groups := splitList(q.Get("groups"))
-	if len(groups) == 0 {
-		groups = s.identityGroups(id)
-	}
+	groups := s.ownGroups(id, splitList(q.Get("groups")))
 	def := Resource{
 		Name: q.Get("name"), Keywords: splitList(q.Get("keywords")), Tool: firstNonEmpty(q.Get("tool"), "public"),
 		Submitter: id.Name, CreatorUID: s.UID(), Groups: groups, UID: cot.NewUID(),
@@ -467,7 +469,7 @@ func (s *Server) apiFileUpdate(w http.ResponseWriter, r *http.Request) {
 			x.Keywords = *body.Keywords
 		}
 		if body.Groups != nil {
-			x.Groups = *body.Groups
+			x.Groups = s.ownGroups(id, *body.Groups)
 		}
 		if body.Enrollment != nil {
 			x.Enrollment = *body.Enrollment
@@ -486,10 +488,18 @@ func (s *Server) apiFileUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// requestHost is the server name or address the caller used, without the port.
+func requestHost(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.Host); err == nil {
+		return host
+	}
+	return r.Host
+}
+
 func (s *Server) apiFileShare(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
-	res, ok := s.res.Get(r.PathValue("uid"))
-	if !ok || !s.resourceVisible(id, res) {
+	res, ok := s.visibleFile(id, r.PathValue("uid"))
+	if !ok {
 		apiError(w, http.StatusNotFound, errors.New("file not found"))
 		return
 	}
@@ -499,7 +509,10 @@ func (s *Server) apiFileShare(w http.ResponseWriter, r *http.Request) {
 	}
 	// The body is optional, so a missing one keeps the server address.
 	_ = decodeBody(r, &body)
-	host := firstNonEmpty(body.Host, s.Config().Address)
+	host := s.Config().Address
+	if body.Host != "" && (id.Admin || strings.EqualFold(body.Host, requestHost(r))) {
+		host = body.Host
+	}
 	url := fmt.Sprintf("https://%s:%d/Marti/sync/content?hash=%s", HostForURL(host), s.Config().Ports.HTTPS, res.UID)
 	e := cot.New(cot.NewUID(), "b-f-t-r", "h-e", 10*time.Minute)
 	e.Detail.AddNew(
@@ -547,7 +560,7 @@ func (s *Server) apiMissions(w http.ResponseWriter, r *http.Request) {
 		if !s.missionVisible(id, m) {
 			continue
 		}
-		j := s.missionJSON(m, missionOpts{})
+		j := s.listedMission(r, m)
 		j["subscribers"] = len(m.Subs)
 		j["items"] = len(m.Items)
 		j["files"] = len(m.Contents)
@@ -576,9 +589,11 @@ func (s *Server) apiMissionCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, errors.New("mission name is required"))
 		return
 	}
-	if len(body.Groups) == 0 {
-		body.Groups = s.identityGroups(id)
+	if !id.Admin && !s.mayCreateMission(id, s.Config().MissionPolicy) {
+		apiError(w, http.StatusForbidden, errors.New("you are not in a group allowed to create missions"))
+		return
 	}
+	body.Groups = s.ownGroups(id, body.Groups)
 	for _, g := range body.Groups {
 		if _, ok := s.dir.Group(g); !ok {
 			apiError(w, http.StatusBadRequest, errors.New("no such group "+g))
@@ -625,6 +640,10 @@ func (s *Server) apiMissionGet(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.missions.Get(r.PathValue("name"))
 	if !ok || !s.missionVisible(identityOf(r), m) {
 		apiError(w, http.StatusNotFound, errMissionNotFound)
+		return
+	}
+	if !s.mayReadMission(r, m) {
+		apiError(w, http.StatusForbidden, errors.New(missionProtectedMessage))
 		return
 	}
 	j := s.missionJSON(m, missionOpts{changes: true, logs: true})
@@ -693,10 +712,7 @@ func (s *Server) apiVideoCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	f := feedFromURL(body.URL)
 	f.Alias = firstNonEmpty(body.Alias, f.Path, f.Address)
-	f.Groups = body.Groups
-	if len(f.Groups) == 0 {
-		f.Groups = s.identityGroups(id)
-	}
+	f.Groups = s.ownGroups(id, body.Groups)
 	f.Lat, f.Lon, f.Creator, f.Active = body.Lat, body.Lon, id.Name, true
 	f.UID = cot.NewUID()
 	if err := s.videos.Put(f); err != nil {
@@ -820,53 +836,12 @@ func (s *Server) apiPluginDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
-	cfg := s.Config()
-	peers := make([]PeerConfig, len(cfg.Peers))
-	for i, p := range cfg.Peers {
-		if p.Password != "" {
-			p.Password = "********"
-		}
-		if p.CertPass != "" {
-			p.CertPass = "********"
-		}
-		if p.Token != "" {
-			p.Token = "********"
-		}
-		peers[i] = p
+	cfg, err := cloneConfig(s.Config())
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, err)
+		return
 	}
-	cfg.Peers = peers
-	if cfg.LDAP.BindPassword != "" {
-		cfg.LDAP.BindPassword = "********"
-	}
-	if cfg.Email.Password != "" {
-		cfg.Email.Password = "********"
-	}
-	if cfg.Feeds.ADSB.APIKey != "" {
-		cfg.Feeds.ADSB.APIKey = "********"
-	}
-	if cfg.Telegram.Token != "" {
-		cfg.Telegram.Token = "********"
-	}
-	if cfg.Metrics.Token != "" {
-		cfg.Metrics.Token = "********"
-	}
-	if cfg.Certificates.External.Password != "" {
-		cfg.Certificates.External.Password = "********"
-	}
-	if cfg.OAuth.ClientSecret != "" {
-		cfg.OAuth.ClientSecret = "********"
-	}
-	if cfg.Metrics.CloudWatch.SecretAccessKey != "" {
-		cfg.Metrics.CloudWatch.SecretAccessKey = "********"
-	}
-	dfs := make([]DataFeedConfig, len(cfg.DataFeeds))
-	for i, f := range cfg.DataFeeds {
-		if f.Password != "" {
-			f.Password = "********"
-		}
-		dfs[i] = f
-	}
-	cfg.DataFeeds = dfs
+	hideSecrets(&cfg)
 	plugins := make([]PluginConfig, len(cfg.Plugins))
 	local := identityOf(r).Via == "control"
 	for i, p := range cfg.Plugins {
@@ -907,16 +882,7 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	before := s.Config()
 	next, err := s.UpdateConfig(func(c *Config) error {
-		old := append([]PeerConfig(nil), c.Peers...)
-		oldFeeds := append([]DataFeedConfig(nil), c.DataFeeds...)
 		oldPlugins := append([]PluginConfig(nil), c.Plugins...)
-		oldBind := c.LDAP.BindPassword
-		oldKey := c.Feeds.ADSB.APIKey
-		oldMail := c.Email.Password
-		oldTG := c.Telegram.Token
-		oldMetrics := c.Metrics.Token
-		oldCA := c.Certificates.External.Password
-		oldOAuth, oldCW := c.OAuth.ClientSecret, c.Metrics.CloudWatch.SecretAccessKey
 		if err := jsonUnmarshalStrict(body, c); err != nil {
 			return err
 		}
@@ -926,55 +892,8 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		c.Plugins = oldPlugins
-		if c.LDAP.BindPassword == "********" {
-			c.LDAP.BindPassword = oldBind
-		}
-		if c.Email.Password == "********" {
-			c.Email.Password = oldMail
-		}
-		if c.Feeds.ADSB.APIKey == "********" {
-			c.Feeds.ADSB.APIKey = oldKey
-		}
-		if c.Metrics.Token == "********" {
-			c.Metrics.Token = oldMetrics
-		}
-		if c.Certificates.External.Password == "********" {
-			c.Certificates.External.Password = oldCA
-		}
-		if c.Telegram.Token == "********" {
-			c.Telegram.Token = oldTG
-		}
-		if c.OAuth.ClientSecret == "********" {
-			c.OAuth.ClientSecret = oldOAuth
-		}
-		if c.Metrics.CloudWatch.SecretAccessKey == "********" {
-			c.Metrics.CloudWatch.SecretAccessKey = oldCW
-		}
-		for i := range c.DataFeeds {
-			if c.DataFeeds[i].Password != "********" {
-				continue
-			}
-			c.DataFeeds[i].Password = ""
-			for _, o := range oldFeeds {
-				if o.UUID == c.DataFeeds[i].UUID {
-					c.DataFeeds[i].Password = o.Password
-				}
-			}
-		}
-		for i := range c.Peers {
-			for _, o := range old {
-				if o.Name == c.Peers[i].Name {
-					if c.Peers[i].Password == "********" {
-						c.Peers[i].Password = o.Password
-					}
-					if c.Peers[i].CertPass == "********" {
-						c.Peers[i].CertPass = o.CertPass
-					}
-					if c.Peers[i].Token == "********" {
-						c.Peers[i].Token = o.Token
-					}
-				}
-			}
+		if err := restoreSecrets(c, &before); err != nil {
+			return err
 		}
 		if err := validateHubPolicy(&c.FederationHub); err != nil {
 			return err

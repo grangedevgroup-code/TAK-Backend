@@ -75,9 +75,11 @@ func missionBody(t *testing.T, s *Server, name string) string {
 func TestFederationV2Missions(t *testing.T) {
 	a, b := fed2Pair(t, func(c *Config) { c.Federation.AllowDelete = true })
 	base := plainURL(a, "/Marti/api/missions/fedops")
-	if st, body := doReq(t, http.DefaultClient, "PUT", base+"?creatorUid=ANDROID-a&tool=public&description=Shared", nil, nil); st >= 300 {
-		t.Fatalf("create: %d %s", st, body)
+	st, created := doReq(t, http.DefaultClient, "PUT", base+"?creatorUid=ANDROID-a&tool=public&description=Shared", nil, nil)
+	if st >= 300 {
+		t.Fatalf("create: %d %s", st, created)
 	}
+	owner := map[string]string{"Authorization": "Bearer " + tokenIn(t, string(created))}
 	waitFor(t, "the mission to reach the other server", 10*time.Second, func() bool {
 		return strings.Contains(missionBody(t, b, "fedops"), "Shared")
 	})
@@ -109,7 +111,7 @@ func TestFederationV2Missions(t *testing.T) {
 		t.Fatal("log entry was duplicated by a federation loop")
 	}
 
-	if st, body := doReq(t, http.DefaultClient, "DELETE", base+"?creatorUid=ANDROID-a", nil, nil); st >= 300 {
+	if st, body := doReq(t, http.DefaultClient, "DELETE", base+"?creatorUid=ANDROID-a", nil, owner); st >= 300 {
 		t.Fatalf("delete: %d %s", st, body)
 	}
 	waitFor(t, "the mission delete to reach the other server", 10*time.Second, func() bool {

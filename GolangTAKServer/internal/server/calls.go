@@ -21,6 +21,7 @@ import (
 
 const (
 	turnCredentialLifetime = 12 * time.Hour
+	unansweredCallLifetime = 2 * time.Minute
 	maxSignalBytes         = 60000
 	callWriteTimeout       = 15 * time.Second
 )
@@ -218,6 +219,15 @@ func (s *Server) presenceLocked() {
 	}
 }
 
+// dropEmptyRoomsLocked removes calls that nobody joined.
+func (h *callHub) dropEmptyRoomsLocked() {
+	for id, room := range h.rooms {
+		if len(room.members) == 0 && time.Since(room.created) > unansweredCallLifetime {
+			delete(h.rooms, id)
+		}
+	}
+}
+
 func (s *Server) leaveRoomLocked(c *callConn) {
 	h := s.calls
 	room := h.rooms[c.room]
@@ -256,6 +266,7 @@ func (s *Server) callMessage(c *callConn, raw []byte) {
 		}
 		var to []string
 		json.Unmarshal(msg.To, &to)
+		h.dropEmptyRoomsLocked()
 		room := h.rooms[msg.Room]
 		if room == nil {
 			room = &callRoom{

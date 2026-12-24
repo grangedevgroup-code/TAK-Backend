@@ -212,25 +212,11 @@ func (s *Server) Config() Config {
 
 func (s *Server) UpdateConfig(fn func(c *Config) error) (Config, error) {
 	s.cfgMu.Lock()
-	next := s.cfg
-	next.Ports = s.cfg.Ports
-	next.ExtraNames = append([]string(nil), s.cfg.ExtraNames...)
-	next.Peers = append([]PeerConfig(nil), s.cfg.Peers...)
-	next.Mesh.Groups = append([]string(nil), s.cfg.Mesh.Groups...)
-	next.Federation.Groups = append([]string(nil), s.cfg.Federation.Groups...)
-	next.Federation.TrustPEM = append([]string(nil), s.cfg.Federation.TrustPEM...)
-	next.DataFeeds = append([]DataFeedConfig(nil), s.cfg.DataFeeds...)
-	next.Inputs = append([]InputConfig(nil), s.cfg.Inputs...)
-	next.Federation.Federates = cloneFederates(s.cfg.Federation.Federates)
-	next.Federation.CAs = append([]FederateCAConfig(nil), s.cfg.Federation.CAs...)
-	next.Federation.FileFilter.Extensions = append([]string(nil), s.cfg.Federation.FileFilter.Extensions...)
-	next.Retention.ExemptKeywords = append([]string(nil), s.cfg.Retention.ExemptKeywords...)
-	next.QoS.DeliveryRules = append([]QoSRule(nil), s.cfg.QoS.DeliveryRules...)
-	next.QoS.ReadRules = append([]QoSRule(nil), s.cfg.QoS.ReadRules...)
-	next.QoS.DOSRules = append([]DOSRule(nil), s.cfg.QoS.DOSRules...)
-	next.Certificates.Revocation.CRLFiles = append([]string(nil), s.cfg.Certificates.Revocation.CRLFiles...)
-	next.FederationHub = cloneHubConfig(s.cfg.FederationHub)
-	next.Web.ContentAccess = append([]ContentAccessRule(nil), s.cfg.Web.ContentAccess...)
+	next, err := cloneConfig(s.cfg)
+	if err != nil {
+		s.cfgMu.Unlock()
+		return s.cfg, err
+	}
 	if err := fn(&next); err != nil {
 		s.cfgMu.Unlock()
 		return s.cfg, err
@@ -270,19 +256,32 @@ func (s *Server) Hub() *Hub { return s.hub }
 func (s *Server) UID() string { return "GolangTAKServer-" + s.Config().NodeID }
 
 func (s *Server) refreshUser(name string) {
+	s.refreshVoiceUser(name)
 	for _, c := range s.hub.Clients() {
 		id := c.Identity()
 		if id == nil || id.Name != name || id.Anon {
 			continue
 		}
-		next, err := s.dir.Identity(name, id.Via)
+		next, err := s.refreshed(id)
 		if err != nil {
 			c.Close()
 			continue
 		}
-		next.Cert = id.Cert
 		c.SetIdentity(next)
 	}
+}
+
+// refreshed is a signed-in user's identity after a change to the account, or an error when the account is gone.
+func (s *Server) refreshed(id *Identity) (*Identity, error) {
+	next, err := s.dir.Identity(id.Name, id.Via)
+	if err != nil {
+		return nil, err
+	}
+	next.Cert, next.TokenID = id.Cert, id.TokenID
+	if id.Cert != nil && s.certSkippedSecondStep(id.Name, id.Cert) {
+		next.requireSecondStep()
+	}
+	return next, nil
 }
 
 func portError(network, addr string, err error) error {
@@ -443,6 +442,7 @@ func (s *Server) maintenance() {
 			if s.Config().Retention.Schedule == "" {
 				s.runJob("cleanup")
 			}
+			s.runJob("cluster-files")
 			s.runJob("updates")
 		}
 	}

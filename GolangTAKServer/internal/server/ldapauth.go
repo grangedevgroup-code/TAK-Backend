@@ -158,10 +158,14 @@ func (s *Server) apiLDAPTest(w http.ResponseWriter, r *http.Request) {
 	}
 	c := s.Config().LDAP
 	if body.Config != nil {
-		saved := c.BindPassword
+		saved := c
 		c = *body.Config
-		if c.BindPassword == "********" {
-			c.BindPassword = saved
+		if c.BindPassword == secretMask {
+			if c.URL != saved.URL {
+				apiError(w, http.StatusBadRequest, errors.New("the LDAP address changed, so enter the bind password again"))
+				return
+			}
+			c.BindPassword = saved.BindPassword
 		}
 	}
 	res, err := s.ldapLookup(c, body.Username, body.Password)

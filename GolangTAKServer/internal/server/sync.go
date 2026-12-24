@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,6 +46,12 @@ type Resources struct {
 	db    *store.Collection[Resource]
 	blobs *store.Blobs
 	next  atomic.Int64
+
+	// mu keeps a check of the current record and the write that follows it together.
+	mu sync.Mutex
+
+	// listed reports whether a mission still lists this version, so replacing the file keeps it.
+	listed func(old Resource) bool
 }
 
 func OpenResources(dir string) (*Resources, error) {
@@ -56,7 +63,7 @@ func OpenResources(dir string) (*Resources, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Resources{db: db, blobs: blobs}
+	r := &Resources{db: db, blobs: blobs, listed: func(Resource) bool { return false }}
 	var max int64
 	for _, res := range db.All() {
 		if res.Key > max {
@@ -72,21 +79,26 @@ func (rs *Resources) Close() { rs.db.Close() }
 func (rs *Resources) Blobs() *store.Blobs { return rs.blobs }
 
 func (rs *Resources) Get(key string) (Resource, bool) {
-	if r, ok := rs.db.Get(key); ok {
+	return rs.Find(key, func(Resource) bool { return true })
+}
+
+// Find returns the wanted file with this uid or else the newest wanted file whose content has this hash.
+func (rs *Resources) Find(key string, wanted func(Resource) bool) (Resource, bool) {
+	if r, ok := rs.db.Get(key); ok && wanted(r) {
 		return r, true
 	}
-	low := strings.ToLower(key)
-	if store.ValidHash(low) {
-		var best Resource
-		found := false
-		for _, r := range rs.db.All() {
-			if r.Hash == low && (!found || r.Submitted.After(best.Submitted)) {
-				best, found = r, true
-			}
-		}
-		return best, found
+	hash := strings.ToLower(key)
+	if !store.ValidHash(hash) {
+		return Resource{}, false
 	}
-	return Resource{}, false
+	var best Resource
+	found := false
+	for _, r := range rs.db.All() {
+		if r.Hash == hash && (!found || r.Submitted.After(best.Submitted)) && wanted(r) {
+			best, found = r, true
+		}
+	}
+	return best, found
 }
 
 func (rs *Resources) All() []Resource {
@@ -95,14 +107,71 @@ func (rs *Resources) All() []Resource {
 	return all
 }
 
-func (rs *Resources) Put(r Resource) error {
-	if r.Key == 0 {
+// Add saves content and its record, under a new uid when the file that has the uid may not be replaced.
+func (rs *Resources) Add(
+	src io.Reader,
+	limit int64,
+	mayReplace func(old Resource) bool,
+	describe func(hash string, size int64) (Resource, error),
+) (Resource, error) {
+	hash, size, err := rs.blobs.PutHeld(src, limit)
+	if err != nil {
+		return Resource{}, err
+	}
+	res, err := describe(hash, size)
+	if err == nil {
+		res.Hash, res.Size = hash, size
+		res, err = rs.addRecord(res, mayReplace)
+	}
+	rs.blobs.Release(hash)
+	if err != nil {
+		return Resource{}, errors.Join(err, rs.dropUnused(hash))
+	}
+	return res, nil
+}
+
+func (rs *Resources) addRecord(r Resource, mayReplace func(old Resource) bool) (Resource, error) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	old, taken := rs.db.Get(r.UID)
+	if taken && !mayReplace(old) {
+		r.UID, taken = cot.NewUID(), false
+	}
+	r.Key = old.Key
+	if !taken {
 		r.Key = rs.next.Add(1)
 	}
-	return rs.db.Put(r.UID, r)
+	if err := rs.db.Put(r.UID, r); err != nil {
+		return r, err
+	}
+	if taken && old.Hash != r.Hash {
+		return r, rs.retire(old)
+	}
+	return r, nil
+}
+
+// retire deletes replaced content, or keeps it under its hash while a mission lists it.
+func (rs *Resources) retire(old Resource) error {
+	if !rs.listed(old) {
+		return rs.dropUnused(old.Hash)
+	}
+	if _, ok := rs.Get(old.Hash); ok {
+		return nil
+	}
+	old.UID, old.Key = old.Hash, rs.next.Add(1)
+	return rs.db.Put(old.UID, old)
+}
+
+func (rs *Resources) dropUnused(hash string) error {
+	if _, used := rs.Get(hash); used {
+		return nil
+	}
+	return rs.blobs.Delete(hash)
 }
 
 func (rs *Resources) Delete(uid string) error {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
 	r, ok := rs.db.Get(uid)
 	if !ok {
 		return store.ErrNotFound
@@ -110,12 +179,7 @@ func (rs *Resources) Delete(uid string) error {
 	if err := rs.db.Delete(uid); err != nil {
 		return err
 	}
-	for _, other := range rs.db.All() {
-		if other.Hash == r.Hash {
-			return nil
-		}
-	}
-	return rs.blobs.Delete(r.Hash)
+	return rs.dropUnused(r.Hash)
 }
 
 func (rs *Resources) Update(uid string, fn func(r *Resource)) (Resource, error) {
@@ -139,6 +203,29 @@ func (s *Server) resourceVisible(id *Identity, r Resource) bool {
 		return true
 	}
 	return s.visibleTo(id, s.dir.Mask(r.Groups))
+}
+
+// visibleFile finds a file by uid or hash among those the user may see.
+func (s *Server) visibleFile(id *Identity, key string) (Resource, bool) {
+	return s.res.Find(key, func(r Resource) bool { return s.resourceVisible(id, r) })
+}
+
+// editableFile finds a file by uid or hash among those the user may change.
+func (s *Server) editableFile(id *Identity, key string) (Resource, bool) {
+	return s.res.Find(key, func(r Resource) bool { return s.canEdit(id, r) })
+}
+
+// ownGroups keeps the groups the user may share with, or gives the user's own when none are left.
+func (s *Server) ownGroups(id *Identity, wanted []string) []string {
+	mine := s.identityGroups(id)
+	if id != nil && id.Admin && len(wanted) > 0 {
+		return wanted
+	}
+	kept := slices.DeleteFunc(slices.Clone(wanted), func(g string) bool { return !slices.Contains(mine, g) })
+	if len(kept) == 0 {
+		return mine
+	}
+	return kept
 }
 
 func (s *Server) identityGroups(id *Identity) []string {
@@ -189,35 +276,54 @@ func (s *Server) readUpload(w http.ResponseWriter, r *http.Request) (io.Reader, 
 	return r.Body, "", mt, func() {}, nil
 }
 
-func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, defaults Resource) (Resource, int, error) {
+// storeUpload saves the uploaded file under the given details once every check accepts its hash.
+func (s *Server) storeUpload(
+	w http.ResponseWriter,
+	r *http.Request,
+	defaults Resource,
+	checks ...func(hash string) error,
+) (Resource, int, error) {
 	src, fname, ctype, done, err := s.readUpload(w, r)
 	if err != nil {
 		return Resource{}, http.StatusBadRequest, err
 	}
 	defer done()
-	hash, size, err := s.res.blobs.Put(src, s.uploadLimit())
+	id := identityOf(r)
+	mayReplace := func(old Resource) bool {
+		return s.canEdit(id, old) || (old.Submitter != "" && old.Submitter == defaults.Submitter)
+	}
+	status := http.StatusBadRequest
+	res, err := s.res.Add(src, s.uploadLimit(), mayReplace, func(hash string, _ int64) (Resource, error) {
+		for _, check := range checks {
+			if err := check(hash); err != nil {
+				return Resource{}, err
+			}
+		}
+		status = http.StatusInternalServerError
+		return uploadedFile(defaults, hash, fname, ctype), nil
+	})
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) || strings.Contains(err.Error(), "larger than") {
-			return Resource{}, http.StatusRequestEntityTooLarge, err
+			status = http.StatusRequestEntityTooLarge
 		}
-		return Resource{}, http.StatusBadRequest, err
+		return Resource{}, status, err
 	}
-	res := defaults
-	if res.Name == "" {
-		res.Name = fname
-	}
-	res.Name = safeFileName(firstNonEmpty(res.Name, hash[:shortHashChars]))
-	res.Hash = hash
-	res.Size = size
+	return res, http.StatusOK, nil
+}
+
+// uploadedFile fills in what the uploader left out of a file's details.
+func uploadedFile(res Resource, hash, fileName, contentType string) Resource {
+	res.Name = safeFileName(firstNonEmpty(res.Name, fileName, hash[:shortHashChars]))
 	if res.MIMEType == "" {
 		res.MIMEType = firstNonEmpty(
-			ctype,
+			contentType,
 			mime.TypeByExtension(strings.ToLower(path.Ext(res.Name))),
 			"application/octet-stream",
 		)
 	}
-	if res.UID == "" {
+	// A uid that looks like a hash has to be the hash of this content, or it would hide the real file.
+	if res.UID == "" || store.ValidHash(strings.ToLower(res.UID)) {
 		res.UID = hash
 	}
 	if res.Submitted.IsZero() {
@@ -226,14 +332,7 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, defaults Re
 	if res.Expiration == 0 {
 		res.Expiration = -1
 	}
-	if old, ok := s.res.db.Get(res.UID); ok {
-		res.Key = old.Key
-	}
-	if err := s.res.Put(res); err != nil {
-		return Resource{}, http.StatusInternalServerError, err
-	}
-	stored, _ := s.res.db.Get(res.UID)
-	return stored, http.StatusOK, nil
+	return res
 }
 
 func (s *Server) contentURL(r *http.Request, uid string) string {
@@ -265,7 +364,7 @@ func (s *Server) martiMissionUpload(w http.ResponseWriter, r *http.Request) {
 		Package:    true,
 	}
 	if g := q["groups"]; len(g) > 0 {
-		def.Groups = g
+		def.Groups = s.ownGroups(id, g)
 	}
 	if hash != "" {
 		def.UID = hash
@@ -287,8 +386,8 @@ func (s *Server) martiMissionUpload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) martiMissionQuery(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Query().Get("hash")
-	res, ok := s.res.Get(key)
-	if !ok || !s.res.blobs.Exists(res.Hash) || !s.resourceVisible(identityOf(r), res) {
+	res, ok := s.visibleFile(identityOf(r), key)
+	if !ok || !s.res.blobs.Exists(res.Hash) {
 		writeText(w, http.StatusNotFound, "File not found")
 		return
 	}
@@ -444,8 +543,8 @@ func (s *Server) martiAPISyncSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveResource(w http.ResponseWriter, r *http.Request, key string) {
-	res, ok := s.res.Get(key)
-	if !ok || !s.resourceVisible(identityOf(r), res) {
+	res, ok := s.visibleFile(identityOf(r), key)
+	if !ok {
 		writeText(w, http.StatusNotFound, "File not found")
 		return
 	}
@@ -481,14 +580,16 @@ func (s *Server) canEdit(id *Identity, res Resource) bool {
 	return id != nil && (id.Admin || (!id.Anon && id.Name == res.Submitter) || (id.Anon && res.Submitter == ""))
 }
 
+const onlySubmitterMessage = "only the submitter or an administrator can change this file"
+
 func (s *Server) martiMetadataTool(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("hash")
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		s.serveResource(w, r, key)
 		return
 	}
-	res, ok := s.res.Get(key)
-	if !ok || !s.resourceVisible(identityOf(r), res) {
+	res, ok := s.visibleFile(identityOf(r), key)
+	if !ok {
 		writeText(w, http.StatusNotFound, "File not found")
 		return
 	}
@@ -497,8 +598,8 @@ func (s *Server) martiMetadataTool(w http.ResponseWriter, r *http.Request) {
 	if tool == "" {
 		tool = "public"
 	}
-	if !s.canEdit(identityOf(r), res) {
-		writeText(w, http.StatusForbidden, "only the submitter or an administrator can change this file")
+	if res, ok = s.editableFile(identityOf(r), key); !ok {
+		writeText(w, http.StatusForbidden, onlySubmitterMessage)
 		return
 	}
 	_, err := s.res.Update(res.UID, func(x *Resource) { x.Tool = tool })
@@ -509,9 +610,14 @@ func (s *Server) martiMetadataTool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) martiMetadataKeywords(w http.ResponseWriter, r *http.Request) {
-	res, ok := s.res.Get(r.PathValue("hash"))
-	if !ok || !s.resourceVisible(identityOf(r), res) {
+	id, key := identityOf(r), r.PathValue("hash")
+	if _, ok := s.visibleFile(id, key); !ok {
 		writeText(w, http.StatusNotFound, "File not found")
+		return
+	}
+	res, ok := s.editableFile(id, key)
+	if !ok {
+		writeText(w, http.StatusForbidden, onlySubmitterMessage)
 		return
 	}
 	var kws []string
@@ -533,8 +639,8 @@ func (s *Server) martiMetadataKeywords(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) martiMetadataExpiration(w http.ResponseWriter, r *http.Request) {
-	res, ok := s.res.Get(r.PathValue("hash"))
-	if !ok || !s.canEdit(identityOf(r), res) {
+	res, ok := s.editableFile(identityOf(r), r.PathValue("hash"))
+	if !ok {
 		writeText(w, http.StatusNotFound, "File not found")
 		return
 	}
@@ -556,12 +662,12 @@ func (s *Server) martiFileGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) martiFileDelete(w http.ResponseWriter, r *http.Request) {
 	key := firstNonEmpty(r.PathValue("hash"), r.URL.Query().Get("hash"), r.URL.Query().Get("uid"))
-	res, ok := s.res.Get(key)
+	res, ok := s.editableFile(identityOf(r), key)
 	if !ok {
-		writeText(w, http.StatusNotFound, "File not found")
-		return
-	}
-	if !s.canEdit(identityOf(r), res) {
+		if _, exists := s.visibleFile(identityOf(r), key); !exists {
+			writeText(w, http.StatusNotFound, "File not found")
+			return
+		}
 		writeText(w, http.StatusForbidden, "only the submitter or an administrator can delete this file")
 		return
 	}
@@ -629,8 +735,8 @@ func (s *Server) expireResources() {
 }
 
 func (s *Server) syncMetadata(w http.ResponseWriter, r *http.Request) {
-	res, ok := s.res.Get(r.PathValue("hash"))
-	if !ok || !s.resourceVisible(identityOf(r), res) {
+	res, ok := s.visibleFile(identityOf(r), r.PathValue("hash"))
+	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no file with that hash"})
 		return
 	}

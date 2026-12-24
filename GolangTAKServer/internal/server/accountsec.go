@@ -129,7 +129,11 @@ type accountSecurity struct {
 	challenges map[string]*loginChallenge
 	lastStep   map[string]int64
 	pending    map[string]string
+	tries      map[string]int
 }
+
+// maxCodeTries is how many codes one challenge accepts before it ends.
+const maxCodeTries = 5
 
 var (
 	authLimiter    = newLimiter(20, 15*time.Minute)
@@ -148,6 +152,7 @@ func openAccountSecurity(dataDir string) (*accountSecurity, error) {
 		challenges: map[string]*loginChallenge{},
 		lastStep:   map[string]int64{},
 		pending:    map[string]string{},
+		tries:      map[string]int{},
 	}, nil
 }
 
@@ -167,12 +172,26 @@ func (a *accountSecurity) issue(kind, user string, ttl time.Duration) string {
 
 func (a *accountSecurity) redeem(kind, t string) (string, bool) {
 	id := tokenHash(strings.TrimSpace(t))
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	tok, ok := a.tokens.Get(id)
 	if !ok || tok.Kind != kind || time.Now().After(tok.Expires) {
 		return "", false
 	}
 	a.tokens.Delete(id)
 	return tok.User, true
+}
+
+// emailCode returns the code waiting to be confirmed and drops it after too many tries.
+func (a *accountSecurity) emailCode(user string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	code := a.pending["email:"+user]
+	a.tries[user]++
+	if a.tries[user] >= maxCodeTries {
+		delete(a.pending, "email:"+user)
+	}
+	return code
 }
 
 func newTOTPSecret() string {
@@ -338,7 +357,17 @@ func (s *Server) publicBase(r *http.Request) string {
 	if u := strings.TrimRight(s.Config().Email.PublicURL, "/"); u != "" {
 		return u
 	}
-	return s.baseURL(r)
+	base := s.baseURL(r)
+	if cfg := s.Config(); s.isOwnHost(s.hostOf(r)) || cfg.Address == "" {
+		return base
+	}
+	return strings.Replace(base, HostForURL(s.hostOf(r)), HostForURL(s.Config().Address), 1)
+}
+
+// isOwnHost reports whether a request used one of the names this server is set up with.
+func (s *Server) isOwnHost(host string) bool {
+	cfg := s.Config()
+	return containsFold(append([]string{cfg.Address, cfg.ACMEDomain}, cfg.ExtraNames...), host)
 }
 
 func domainAllowed(ec EmailConfig, addr string) bool {
@@ -462,6 +491,13 @@ func (s *Server) apiLoginVerify(w http.ResponseWriter, r *http.Request) {
 		delete(s.acct.challenges, body.Challenge)
 		ok = false
 	}
+	if ok {
+		// The try counts before the check, so codes sent at the same time cannot pass the limit.
+		ch.tries++
+		if ch.tries >= maxCodeTries {
+			delete(s.acct.challenges, body.Challenge)
+		}
+	}
 	s.acct.mu.Unlock()
 	if !ok {
 		apiError(w, http.StatusUnauthorized, errors.New("the sign-in expired; start again"))
@@ -485,12 +521,6 @@ func (s *Server) apiLoginVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	if !good {
 		authLimiter.fail(ip)
-		s.acct.mu.Lock()
-		ch.tries++
-		if ch.tries >= 5 {
-			delete(s.acct.challenges, body.Challenge)
-		}
-		s.acct.mu.Unlock()
 		s.log.Warn("two-factor code rejected", "user", u.Name, "remote", ip)
 		apiError(w, http.StatusUnauthorized, errBadCode)
 		return
@@ -630,9 +660,6 @@ func (s *Server) apiTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusBadRequest, errors.New("add an email address first"))
 			return
 		}
-		s.acct.mu.Lock()
-		want := s.acct.pending["email:"+id.Name]
-		s.acct.mu.Unlock()
 		if body.Code == "" {
 			code := sixDigits()
 			if err := s.sendMail(u.Email, "Confirm two-factor sign-in", "Your confirmation code is "+code+"."); err != nil {
@@ -641,10 +668,12 @@ func (s *Server) apiTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 			}
 			s.acct.mu.Lock()
 			s.acct.pending["email:"+id.Name] = code
+			delete(s.acct.tries, id.Name)
 			s.acct.mu.Unlock()
 			writeJSON(w, http.StatusOK, map[string]bool{"codeSent": true})
 			return
 		}
+		want := s.acct.emailCode(id.Name)
 		if want == "" || subtle.ConstantTimeCompare([]byte(want), []byte(strings.TrimSpace(body.Code))) != 1 {
 			apiError(w, http.StatusBadRequest, errBadCode)
 			return
@@ -672,6 +701,7 @@ func (s *Server) apiTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 	s.acct.mu.Lock()
 	delete(s.acct.pending, id.Name)
 	delete(s.acct.pending, "email:"+id.Name)
+	delete(s.acct.tries, id.Name)
 	s.acct.mu.Unlock()
 	s.log.Info("two-factor sign-in turned on", "user", id.Name, "method", body.Method)
 	writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes})

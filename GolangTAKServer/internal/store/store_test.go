@@ -157,3 +157,58 @@ func TestFailedDiskWriteIsReported(t *testing.T) {
 		t.Fatalf("the failed write was not reported, got key %q", gotKey)
 	}
 }
+
+func TestWritesRecoverAfterAFailedWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.jsonl")
+	c, err := Open[string](path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Put("before", "1"); err != nil {
+		t.Fatal(err)
+	}
+	c.f.Close()
+	if err := c.Put("during", "2"); err == nil {
+		t.Fatal("a write to a closed file reported success")
+	}
+	if err := c.Put("after", "3"); err != nil {
+		t.Fatalf("the write after a failed one: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open[string](path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if keys := again.Keys(); len(keys) != 3 {
+		t.Errorf("the file holds %v", keys)
+	}
+}
+
+func TestAFailedRewriteKeepsTheOldFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.jsonl")
+	c, err := Open[string](path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Put("a", "1")
+	block := path + ".compact"
+	if err := os.Mkdir(block, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Compact(); err == nil {
+		t.Fatal("the rewrite reported success")
+	}
+	if err := c.Put("b", "2"); err != nil {
+		t.Fatalf("a failed rewrite stopped later writes: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Put("c", "3"); err == nil {
+		t.Error("a closed store accepted a write")
+	}
+}

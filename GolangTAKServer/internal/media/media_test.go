@@ -736,3 +736,19 @@ func TestTrackRunShorterThanItsSamplesIsAnError(t *testing.T) {
 		t.Fatalf("samples = %+v, want the one complete sample", samples)
 	}
 }
+
+func TestAnEndlessVideoFrameIsDropped(t *testing.T) {
+	const pid = 100
+	d := NewTSDemuxer()
+	d.kinds[pid] = tsStreamH264
+	pkt := make([]byte, tsPacketSize)
+	pkt[0], pkt[1], pkt[2], pkt[3] = tsSyncByte, 0x40, pid, 0x10
+	d.Write(pkt)
+	pkt[1] = 0
+	for range maxPESBytes/(tsPacketSize-4) + 1 {
+		d.Write(pkt)
+	}
+	if d.pes[pid] != nil {
+		t.Errorf("still holding %d bytes", d.pes[pid].Len())
+	}
+}

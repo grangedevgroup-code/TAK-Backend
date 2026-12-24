@@ -61,6 +61,9 @@ func (c *clientLogStore) remove(l ClientLog) {
 	c.blobs.Delete(l.Hash)
 }
 
+// maxLogBytes is how much one upload may unpack to.
+const maxLogBytes = 64 << 20
+
 func unpackClientLogs(body []byte) map[string][]byte {
 	raw := bytes.TrimSpace(body)
 	data := raw
@@ -70,19 +73,21 @@ func unpackClientLogs(body []byte) map[string][]byte {
 		data = dec
 	}
 	out := map[string][]byte{}
+	room := int64(maxLogBytes)
 	if zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data))); err == nil {
 		for _, f := range zr.File {
-			if f.FileInfo().IsDir() || strings.HasPrefix(f.Name, "MANIFEST/") || f.UncompressedSize64 > 64<<20 {
+			if f.FileInfo().IsDir() || strings.HasPrefix(f.Name, "MANIFEST/") || f.UncompressedSize64 > uint64(room) {
 				continue
 			}
 			rc, err := f.Open()
 			if err != nil {
 				continue
 			}
-			b, err := io.ReadAll(io.LimitReader(rc, 64<<20))
+			b, err := io.ReadAll(io.LimitReader(rc, room))
 			rc.Close()
 			if err == nil {
 				out[path.Base(f.Name)] = b
+				room -= int64(len(b))
 			}
 		}
 		if len(out) > 0 {

@@ -57,20 +57,23 @@ func (s *Server) signFromRequest(w http.ResponseWriter, r *http.Request) (*x509.
 	clientUID := firstNonEmpty(q.Get("clientUid"), q.Get("clientUID"))
 	channels := q.Get("version") != "" || s.Config().Channels
 	validity := time.Duration(s.Config().Certificates.ClientDays) * 24 * time.Hour
+	if id.Via == "token" && id.TokenID != "" && !s.dir.ConsumeToken(id.TokenID) {
+		challenge(w, "this enrollment code was already used; create a new one")
+		return nil, false
+	}
 	cert, err := s.pki.issueClientCSR(id.Name, csr, channels, validity)
 	if err != nil {
 		s.log.Error("certificate signing failed", "user", id.Name, "err", err)
 		writeText(w, http.StatusInternalServerError, "certificate signing failed")
 		return nil, false
 	}
-	if err := s.dir.RecordCert(id.Name, newCertRecord(cert, clientUID, "enroll")); err != nil {
+	record := newCertRecord(cert, clientUID, "enroll")
+	record.PasswordOnly = id.PasswordOnly
+	if err := s.dir.RecordCert(id.Name, record); err != nil {
 		// A certificate the server has no record of could never be revoked, so it is not handed out.
 		s.log.Error("could not record the issued certificate, so it was not sent", "user", id.Name, "err", err)
 		writeText(w, http.StatusInternalServerError, "could not save the certificate record; try again")
 		return nil, false
-	}
-	if id.Via == "token" && id.TokenID != "" {
-		s.dir.ConsumeToken(id.TokenID)
 	}
 	s.log.Info(
 		"certificate enrolled",
@@ -208,12 +211,7 @@ func (s *Server) martiToolProfile(w http.ResponseWriter, r *http.Request) {
 	if n, err := parseInt64(q.Get("syncSecago")); err == nil && n > 0 {
 		cut = time.Now().Add(-time.Duration(n) * time.Second)
 	}
-	var groups []string
-	if c := s.hub.ByUID(clientUID); c != nil {
-		groups = s.dir.Names(c.OutMask())
-	} else if id := identityOf(r); id != nil {
-		groups = s.identityGroups(id)
-	}
+	groups := s.clientGroups(r, clientUID)
 	var prefs []prefEntry
 	var files []zipEntry
 	for _, it := range s.profiles.Items() {

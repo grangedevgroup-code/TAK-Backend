@@ -17,7 +17,7 @@ func (s *Server) missionArchiveBytes(m Mission) ([]byte, error) {
 	var entries []zipEntry
 	var names []string
 	for _, c := range m.Contents {
-		res, ok := s.res.Get(c.UID)
+		res, ok := s.missionFile(c)
 		if !ok {
 			continue
 		}
@@ -58,38 +58,30 @@ func (s *Server) missionSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	hash, size, err := s.res.blobs.Put(bytes.NewReader(data), s.uploadLimit())
+	id := identityOf(r)
+	name := safeFileName(m.Name) + ".zip"
+	mine := func(old Resource) bool { return s.canEdit(id, old) }
+	res, err := s.res.Add(bytes.NewReader(data), s.uploadLimit(), mine, func(hash string, _ int64) (Resource, error) {
+		return Resource{
+			UID:        hash,
+			Name:       name,
+			MIMEType:   "application/zip",
+			Keywords:   []string{"missionpackage"},
+			Tool:       "public",
+			CreatorUID: s.callerUID(r),
+			Submitter:  id.Name,
+			Submitted:  time.Now().UTC(),
+			Groups:     m.Groups,
+			Expiration: -1,
+			Package:    true,
+		}, nil
+	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	id := identityOf(r)
-	name := safeFileName(m.Name) + ".zip"
-	res := Resource{
-		UID:      hash,
-		Hash:     hash,
-		Name:     name,
-		MIMEType: "application/zip",
-		Size:     size,
-		Keywords: []string{"missionpackage"},
-		Tool:     "public",
-		CreatorUID: s.callerUID(
-			r,
-		),
-		Submitter:  id.Name,
-		Submitted:  time.Now().UTC(),
-		Groups:     m.Groups,
-		Expiration: -1,
-		Package:    true,
-	}
-	if old, ok := s.res.db.Get(hash); ok {
-		res.Key = old.Key
-	}
-	if err := s.res.Put(res); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	url := s.contentURL(r, hash)
+	hash := res.Hash
+	url := s.contentURL(r, res.UID)
 	e := cot.New(hash, "b-f-t-r", "h-e", 10*time.Minute)
 	e.Point.Hae = 0
 	e.Detail.AddNew(
@@ -99,7 +91,7 @@ func (s *Server) missionSend(w http.ResponseWriter, r *http.Request) {
 		"senderUrl",
 		url,
 		"sizeInBytes",
-		itoa(int(size)),
+		itoa(int(res.Size)),
 		"sha256",
 		hash,
 		"senderUid",
@@ -134,6 +126,10 @@ func (s *Server) missionCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := identityOf(r)
+	if !id.Admin && !s.mayCreateMission(id, s.Config().MissionPolicy) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "you are not in a group allowed to create missions"})
+		return
+	}
 	creator := s.callerUID(r)
 	m, err := s.missions.db.Update(s.missions.key(copyName), func(old Mission, exists bool) (Mission, bool, error) {
 		if exists {
@@ -155,6 +151,7 @@ func (s *Server) missionCopy(w http.ResponseWriter, r *http.Request) {
 		c.Logs = nil
 		c.Changes = nil
 		c.NextSeq = 0
+		c.AccessVersion = 0
 		c.Keywords = slices.Clone(src.Keywords)
 		c.Contents = slices.Clone(src.Contents)
 		c.Items = slices.Clone(src.Items)
@@ -194,22 +191,22 @@ func (s *Server) missionCopy(w http.ResponseWriter, r *http.Request) {
 	s.notifyMissionAll(m, "t-x-m-n", "CREATE", creator)
 	out := s.missionJSON(m, missionOpts{})
 	if creator != "" {
-		out["token"] = s.signMissionToken(missionClaims{Sub: creator, Mission: m.Name, GUID: m.GUID})
+		out["token"] = s.tokenFor(m, m.Subs[0])
 		out["ownerRole"] = roleJSON(RoleOwner)
 	}
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{out}))
 }
 
 func (s *Server) missionAccessToken(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.loadMission(w, r)
+	m, ok := s.loadListedMission(w, r)
 	if !ok {
 		return
 	}
-	if m.PasswordHash != "" && s.callerRole(r, m) == "" && !checkHash(m.PasswordHash, r.URL.Query().Get("password")) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "wrong mission password"})
+	if !s.mayReadMission(r, m) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": missionProtectedMessage})
 		return
 	}
-	token := s.signMissionToken(missionClaims{Sub: cot.NewUID(), Mission: m.Name, GUID: m.GUID})
+	token := s.entryToken(m, cot.NewUID())
 	writeJSON(w, http.StatusCreated, s.envelope("java.lang.String", token))
 }
 

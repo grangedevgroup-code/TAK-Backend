@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 )
 
 func joinedNode(t *testing.T, code string) *Server {
@@ -172,5 +173,64 @@ func TestClusterRejectsWrongSecret(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("wrong secret: %d", resp.StatusCode)
+	}
+}
+
+func TestJoiningNodeTakesOverTheClustersRecords(t *testing.T) {
+	a, b := newTestServer(t, nil), newTestServer(t, nil)
+	a.dir.AddUser("shared", "cluster-password", false, nil)
+	b.dir.AddUser("shared", "joining-password", false, nil)
+	b.dir.AddUser("extra", "joining-password", false, nil)
+	code, err := a.ClusterInvite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ClusterJoin(code); err != nil {
+		t.Fatal(err)
+	}
+	b.clusterStamp()
+	link := func() *clusterLink {
+		return &clusterLink{out: make(chan []byte, clusterLinkQueue), bulk: make(chan []byte, clusterLinkQueue), done: make(chan struct{})}
+	}
+	copyTo := func(from, to *Server) {
+		l := link()
+		from.clusterSnapshot(l)
+		for len(l.bulk) > 0 {
+			var m clusterMsg
+			json.Unmarshal(<-l.bulk, &m)
+			if m.T == "kv" {
+				to.clusterApply(m)
+			}
+		}
+	}
+	copyTo(b, a)
+	copyTo(a, b)
+	for name, s := range map[string]*Server{"cluster": a, "joining": b} {
+		if _, err := s.dir.CheckPassword("", "shared", "cluster-password"); err != nil {
+			t.Errorf("%s node: the cluster's account was overwritten: %v", name, err)
+		}
+		if _, ok := s.dir.User("extra"); !ok {
+			t.Errorf("%s node: an account only the new node had is missing", name)
+		}
+	}
+}
+
+func TestARevokedCertificateEndsConnectionsOnEveryNode(t *testing.T) {
+	s := newTestServer(t, nil)
+	missionCaller(t, s, "alice")
+	_, _, cert, err := s.pki.NewClientPEM("alice", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := signedInDevice(t, s, "alice", "A", "Medic")
+	id := *c.Identity()
+	id.Cert = cert
+	c.SetIdentity(&id)
+	record, _ := json.Marshal(Revoked{Serial: pki.SerialHex(cert), User: "alice"})
+	s.clusterApply(clusterMsg{T: "kv", C: "revoked", K: pki.SerialHex(cert), V: record, TS: time.Now().UnixNano()})
+	select {
+	case <-c.closed:
+	case <-time.After(5 * time.Second):
+		t.Error("the connection stayed open")
 	}
 }

@@ -17,6 +17,8 @@ type missionClaims struct {
 	Iss     string `json:"iss"`
 	Mission string `json:"MISSION_NAME"`
 	GUID    string `json:"MISSION_GUID"`
+	User    string `json:"SUB_USER,omitempty"`
+	Version int64  `json:"MISSION_ACCESS,omitempty"`
 }
 
 var jwtHeader = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))

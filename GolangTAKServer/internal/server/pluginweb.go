@@ -225,8 +225,18 @@ func (s *Server) apiServerPluginSettings(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// climbsOut reports whether a path steps up a folder, which would skip the check for public pages.
+func climbsOut(path string) bool {
+	isSlash := func(r rune) bool { return r == '/' || r == '\\' }
+	return slices.Contains(strings.FieldsFunc(path, isSlash), "..")
+}
+
 func (s *Server) pluginProxy(w http.ResponseWriter, r *http.Request) {
 	name, rest := r.PathValue("name"), r.PathValue("rest")
+	if climbsOut(rest) {
+		http.NotFound(w, r)
+		return
+	}
 	var cfg *PluginConfig
 	for _, p := range s.Config().Plugins {
 		if strings.EqualFold(p.Name, name) && p.Enabled {

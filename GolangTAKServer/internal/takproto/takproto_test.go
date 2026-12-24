@@ -255,3 +255,28 @@ func FuzzReader(f *testing.F) {
 		t.Fatal("reader did not terminate")
 	})
 }
+
+func TestReaderJoinsInputThatArrivesByteByByte(t *testing.T) {
+	event := `<event a='>' b="'>"><!-- > - -- --><x><![CDATA[ ]] ]> </x> ]]></x><?p ? > ?><y z="/"/></event>`
+	in := `<?xml version="1.0"?><!-- <a> --><!DOCTYPE event></late>` + event + `<event/>`
+	r := NewReader(iotest.OneByteReader(strings.NewReader(in)), 1<<20)
+	for _, want := range []string{event, "<event/>"} {
+		f, err := r.Next()
+		if err != nil || string(f.Data) != want {
+			t.Fatalf("got %q %v, want %q", f.Data, err, want)
+		}
+	}
+}
+
+func TestReaderHandlesALongCommentInSmallPieces(t *testing.T) {
+	const commentBytes = 1 << 20
+	in := `<event><!--` + strings.Repeat("x", commentBytes) + `--></event>`
+	start := time.Now()
+	f, err := NewReader(iotest.OneByteReader(strings.NewReader(in)), 4*commentBytes).Next()
+	if err != nil || len(f.Data) != len(in) {
+		t.Fatalf("%d bytes, %v", len(f.Data), err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s", took)
+	}
+}

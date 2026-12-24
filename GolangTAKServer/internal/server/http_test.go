@@ -439,6 +439,7 @@ func TestMissionLifecycle(t *testing.T) {
 	if st >= 300 || !strings.Contains(string(body), "token") {
 		t.Fatalf("subscribe: %d %s", st, body)
 	}
+	owner := map[string]string{"Authorization": "Bearer " + tokenIn(t, string(body)), "Content-Type": "application/json"}
 	hash := uploadPackage(t, s, "plan", []byte("mission file "+time.Now().String()), "ANDROID-m1")
 	st, body = doReq(
 		t,
@@ -475,7 +476,7 @@ func TestMissionLifecycle(t *testing.T) {
 	if st != 200 || !strings.Contains(string(body), "mission-marker-1") {
 		t.Fatalf("mission cot: %d %s", st, body)
 	}
-	st, body = doReq(t, http.DefaultClient, "DELETE", base+"?creatorUid=ANDROID-m1", nil, nil)
+	st, body = doReq(t, http.DefaultClient, "DELETE", base+"?creatorUid=ANDROID-m1", nil, owner)
 	if st >= 300 {
 		t.Fatalf("delete: %d %s", st, body)
 	}

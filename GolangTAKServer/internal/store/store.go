@@ -19,6 +19,8 @@ import (
 
 var ErrNotFound = errors.New("store: not found")
 
+var errClosed = errors.New("store: closed")
+
 // writeFailed hears about every change that could not be written to disk.
 var writeFailed atomic.Pointer[func(path, key string, err error)]
 
@@ -42,6 +44,10 @@ type Collection[T any] struct {
 	Skipped int
 	hookMu  sync.RWMutex
 	hook    func(key string, raw []byte, deleted bool)
+	closed  bool
+
+	// behind is set while memory holds changes that a failed write kept out of the file.
+	behind bool
 }
 
 func (c *Collection[T]) SetOnChange(fn func(key string, raw []byte, deleted bool)) {
@@ -178,6 +184,25 @@ func (c *Collection[T]) appendLocked(rec record) error {
 }
 
 func (c *Collection[T]) writeRecordLocked(rec record) error {
+	if c.closed {
+		return errClosed
+	}
+	if c.behind {
+		return c.compactLocked()
+	}
+	c.behind = true
+	if err := c.appendRecordLocked(rec); err != nil {
+		return err
+	}
+	c.behind = false
+	c.writes++
+	if c.writes > 1000 && c.writes > 2*len(c.raw)+100 {
+		return c.compactLocked()
+	}
+	return nil
+}
+
+func (c *Collection[T]) appendRecordLocked(rec record) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -190,17 +215,12 @@ func (c *Collection[T]) writeRecordLocked(rec record) error {
 		return err
 	}
 	if c.durable {
-		if err := c.f.Sync(); err != nil {
-			return err
-		}
-	}
-	c.writes++
-	if c.writes > 1000 && c.writes > 2*len(c.raw)+100 {
-		return c.compactLocked()
+		return c.f.Sync()
 	}
 	return nil
 }
 
+// compactLocked rewrites the file from memory, which also saves changes an earlier write failed to.
 func (c *Collection[T]) compactLocked() error {
 	tmp := c.path + ".compact"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -233,25 +253,28 @@ func (c *Collection[T]) compactLocked() error {
 		os.Remove(tmp)
 		return err
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
 	if c.f != nil {
-		c.w.Flush()
 		c.f.Close()
 		c.f = nil
 	}
-	if err := os.Rename(tmp, c.path); err != nil {
-		os.Remove(c.path)
-		if err2 := os.Rename(tmp, c.path); err2 != nil {
-			return err2
-		}
-	}
+	// Until the new file is in place and open, every write starts with another rewrite.
+	c.behind = true
+	renameErr := os.Rename(tmp, c.path)
 	nf, err := os.OpenFile(c.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
+	if err := errors.Join(renameErr, err); err != nil {
+		if nf != nil {
+			nf.Close()
+		}
 		return err
 	}
 	c.f = nf
 	c.w = bufio.NewWriterSize(nf, 64<<10)
 	c.writes = len(c.raw)
+	c.behind = false
 	return nil
 }
 
@@ -413,8 +436,11 @@ func (c *Collection[T]) Each(fn func(key string, v T) bool) {
 func (c *Collection[T]) Sync() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.f == nil {
+	if c.closed {
 		return nil
+	}
+	if c.behind {
+		return c.compactLocked()
 	}
 	if err := c.w.Flush(); err != nil {
 		return err
@@ -425,29 +451,44 @@ func (c *Collection[T]) Sync() error {
 func (c *Collection[T]) Compact() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return errClosed
+	}
 	return c.compactLocked()
 }
 
 func (c *Collection[T]) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.f == nil {
+	if c.closed {
 		return nil
 	}
-	err := errors.Join(c.w.Flush(), c.f.Sync(), c.f.Close())
+	var err error
+	if c.behind {
+		err = c.compactLocked()
+	}
+	c.closed = true
+	if c.f == nil {
+		return err
+	}
+	err = errors.Join(err, c.w.Flush(), c.f.Sync(), c.f.Close())
 	c.f = nil
 	return err
 }
 
 type Blobs struct {
 	dir string
+
+	// mu guards held, which counts the uploads whose record is not saved yet.
+	mu   sync.Mutex
+	held map[string]int
 }
 
 func OpenBlobs(dir string) (*Blobs, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return &Blobs{dir: dir}, nil
+	return &Blobs{dir: dir, held: map[string]int{}}, nil
 }
 
 func ValidHash(h string) bool {
@@ -471,6 +512,25 @@ func (b *Blobs) Path(hash string) string {
 }
 
 func (b *Blobs) Put(r io.Reader, limit int64) (string, int64, error) {
+	hash, size, err := b.PutHeld(r, limit)
+	if err == nil {
+		b.Release(hash)
+	}
+	return hash, size, err
+}
+
+// Release lets content stored with PutHeld be deleted again.
+func (b *Blobs) Release(hash string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.held[hash]--
+	if b.held[hash] <= 0 {
+		delete(b.held, hash)
+	}
+}
+
+// PutHeld stores content that Delete leaves alone until Release is called.
+func (b *Blobs) PutHeld(r io.Reader, limit int64) (string, int64, error) {
 	tmp, err := os.CreateTemp(b.dir, ".upload-*")
 	if err != nil {
 		return "", 0, err
@@ -502,14 +562,15 @@ func (b *Blobs) Put(r io.Reader, limit int64) (string, int64, error) {
 		os.Remove(name)
 		return "", 0, err
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if _, err := os.Stat(dst); err == nil {
 		os.Remove(name)
-		return sum, n, nil
-	}
-	if err := os.Rename(name, dst); err != nil {
+	} else if err := os.Rename(name, dst); err != nil {
 		os.Remove(name)
 		return "", 0, err
 	}
+	b.held[sum]++
 	return sum, n, nil
 }
 
@@ -566,6 +627,11 @@ func (b *Blobs) Size(hash string) int64 {
 func (b *Blobs) Delete(hash string) error {
 	p := b.Path(hash)
 	if p == "" {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.held[strings.ToLower(hash)] > 0 {
 		return nil
 	}
 	err := os.Remove(p)

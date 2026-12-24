@@ -7,7 +7,8 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"maps"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,22 +67,6 @@ type FedDisruption struct {
 	Missions       map[string]int `json:"missions,omitempty"`
 }
 
-func cloneFederates(list []FederateConfig) []FederateConfig {
-	out := make([]FederateConfig, len(list))
-	for i, f := range list {
-		f.InboundGroups = slices.Clone(f.InboundGroups)
-		f.OutboundGroups = slices.Clone(f.OutboundGroups)
-		f.GroupMap = maps.Clone(f.GroupMap)
-		for k, v := range f.GroupMap {
-			f.GroupMap[k] = slices.Clone(v)
-		}
-		f.GroupHopLimits = maps.Clone(f.GroupHopLimits)
-		f.Missions = maps.Clone(f.Missions)
-		out[i] = f
-	}
-	return out
-}
-
 func normFingerprint(fp string) string {
 	return strings.ToLower(strings.NewReplacer(":", "", " ", "", "-", "").Replace(fp))
 }
@@ -134,6 +119,9 @@ type fedPolicy struct {
 	disabled  bool
 	outbound  bool
 
+	// certs is the certificate chain a connecting federate showed, its own first.
+	certs []*x509.Certificate
+
 	tokenGroup string
 	tokenID    string
 }
@@ -164,6 +152,27 @@ func (c FederationConfig) federateCA(fp string) (FederateCAConfig, bool) {
 		}
 	}
 	return FederateCAConfig{}, false
+}
+
+// mayFederate refuses certificates this server signed for its own users unless an administrator set one up as a federate.
+func (s *Server) mayFederate(cert *x509.Certificate) error {
+	if cert == nil {
+		return errors.New("a federate needs a certificate")
+	}
+	if s.dir.IsRevoked(cert.SerialNumber.Text(16)) {
+		return errors.New("the certificate has been revoked")
+	}
+	if cert.CheckSignatureFrom(s.pki.CA.Cert) != nil {
+		return nil
+	}
+	fingerprint := certFingerprint(cert)
+	setUp := slices.ContainsFunc(s.Config().Federation.Federates, func(f FederateConfig) bool {
+		return normFingerprint(f.ID) == fingerprint
+	})
+	if !setUp {
+		return fmt.Errorf("%s is a user certificate of this server, not a federate's", cert.Subject.CommonName)
+	}
+	return nil
 }
 
 func (s *Server) fedPolicyFor(id, name, caFP string, linkGroups []string) *fedPolicy {
@@ -420,6 +429,26 @@ func zipEntryNames(data []byte) []string {
 	return out
 }
 
+// stillTrusted reports whether a connected federate could connect again under the current settings.
+func (s *Server) stillTrusted(p *fedPolicy) bool {
+	if p.outbound || len(p.certs) == 0 {
+		return true
+	}
+	if s.mayFederate(p.certs[0]) != nil {
+		return false
+	}
+	intermediates := x509.NewCertPool()
+	for _, c := range p.certs[1:] {
+		intermediates.AddCert(c)
+	}
+	_, err := p.certs[0].Verify(x509.VerifyOptions{
+		Roots:         s.federationTrust(),
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	})
+	return err == nil
+}
+
 func (s *Server) refreshFedPolicies() {
 	if s.fed == nil {
 		return
@@ -430,13 +459,13 @@ func (s *Server) refreshFedPolicies() {
 			continue
 		}
 		p := s.fedPolicyFor(old.id, old.name, old.caFP, old.link)
-		p.name = old.name
+		p.name, p.outbound, p.certs = old.name, old.outbound, old.certs
 		fc.c.fedp.Store(p)
 		in, out := s.dir.Mask(p.in), s.dir.Mask(p.out)
 		if !in.Empty() || !out.Empty() {
 			fc.c.SetIdentity(&Identity{Via: KindFederation, In: in, Out: out, Anon: true})
 		}
-		if p.disabled {
+		if p.disabled || !s.stillTrusted(p) {
 			fc.c.Close()
 		}
 	}

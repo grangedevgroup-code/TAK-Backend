@@ -13,6 +13,7 @@ type StoredChat struct {
 	ID       string    `json:"id"`
 	UID      string    `json:"uid,omitempty"`
 	Callsign string    `json:"callsign,omitempty"`
+	User     string    `json:"user,omitempty"`
 	XML      string    `json:"xml"`
 	From     string    `json:"from"`
 	Created  time.Time `json:"created"`
@@ -56,6 +57,11 @@ func (s *Server) storeOffline(d cot.Dest, m *Message) {
 	if d.UID == "" && d.Callsign == "" {
 		return
 	}
+	// The account that last used the device is the only one that may collect the message.
+	recipient := ""
+	if dev, ok := s.devices.Get(d.UID); ok {
+		recipient = dev.User
+	}
 	from := ""
 	if m.Source != nil {
 		from = m.Source.UID()
@@ -64,6 +70,7 @@ func (s *Server) storeOffline(d cot.Dest, m *Message) {
 		ID:       cot.NewUID(),
 		UID:      d.UID,
 		Callsign: d.Callsign,
+		User:     recipient,
 		XML:      string(m.XML()),
 		From:     from,
 		Created:  time.Now().UTC(),
@@ -87,7 +94,7 @@ func (s *Server) deliverStored(c *Client) {
 		}
 		match := (sc.UID != "" && sc.UID == info.UID) ||
 			(sc.UID == "" && sc.Callsign != "" && strings.EqualFold(sc.Callsign, info.Callsign))
-		if !match {
+		if !match || (sc.User != "" && !signedInAs(c.Identity(), sc.User)) {
 			continue
 		}
 		e, err := cot.Parse([]byte(sc.XML))
@@ -101,6 +108,10 @@ func (s *Server) deliverStored(c *Client) {
 			s.chats.db.Delete(sc.ID)
 		}
 	}
+}
+
+func signedInAs(id *Identity, user string) bool {
+	return id != nil && !id.Anon && strings.EqualFold(id.Name, user)
 }
 
 func (s *Server) expireChats() {

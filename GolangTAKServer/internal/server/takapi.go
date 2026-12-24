@@ -12,8 +12,8 @@ import (
 )
 
 func (s *Server) martiResource(w http.ResponseWriter, r *http.Request) {
-	res, ok := s.res.Get(r.PathValue("hash"))
-	if !ok || !s.resourceVisible(identityOf(r), res) {
+	res, ok := s.visibleFile(identityOf(r), r.PathValue("hash"))
+	if !ok {
 		writeJSON(w, http.StatusNotFound, s.envelope("error", "resource not found"))
 		return
 	}
@@ -21,13 +21,13 @@ func (s *Server) martiResource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) martiFilePutMetadata(w http.ResponseWriter, r *http.Request) {
-	res, ok := s.res.Get(r.PathValue("hash"))
-	if !ok || !s.resourceVisible(identityOf(r), res) {
+	res, ok := s.visibleFile(identityOf(r), r.PathValue("hash"))
+	if !ok {
 		writeText(w, http.StatusNotFound, "File not found")
 		return
 	}
-	if !s.canEdit(identityOf(r), res) {
-		writeText(w, http.StatusForbidden, "only the submitter or an administrator can change this file")
+	if res, ok = s.editableFile(identityOf(r), r.PathValue("hash")); !ok {
+		writeText(w, http.StatusForbidden, onlySubmitterMessage)
 		return
 	}
 	q := r.URL.Query()
@@ -65,13 +65,13 @@ func (s *Server) martiFilePutMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) martiSetMetadata(w http.ResponseWriter, r *http.Request) {
-	res, ok := s.res.Get(r.PathValue("hash"))
-	if !ok || !s.resourceVisible(identityOf(r), res) {
+	res, ok := s.visibleFile(identityOf(r), r.PathValue("hash"))
+	if !ok {
 		writeText(w, http.StatusNotFound, "File not found")
 		return
 	}
-	if !s.canEdit(identityOf(r), res) {
-		writeText(w, http.StatusForbidden, "only the submitter or an administrator can change this file")
+	if res, ok = s.editableFile(identityOf(r), r.PathValue("hash")); !ok {
+		writeText(w, http.StatusForbidden, onlySubmitterMessage)
 		return
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))

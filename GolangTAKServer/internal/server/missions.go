@@ -89,6 +89,7 @@ type MissionInvite struct {
 	Type       string    `json:"type"`
 	Invitee    string    `json:"invitee"`
 	Role       string    `json:"role"`
+	Username   string    `json:"username,omitempty"`
 	CreatorUID string    `json:"creatorUid"`
 	Created    time.Time `json:"created"`
 }
@@ -149,6 +150,7 @@ type Mission struct {
 	Layers         []MissionLayerRec `json:"layers,omitempty"`
 	Properties     map[string]string `json:"properties,omitempty"`
 	NextSeq        int64             `json:"nextSeq"`
+	AccessVersion  int64             `json:"accessVersion,omitempty"`
 }
 
 const maxMissionChanges = 5000
@@ -309,12 +311,18 @@ func itemJSON(it MissionItem) map[string]any {
 	}
 }
 
-func (s *Server) contentJSON(c MissionContent) map[string]any {
-	res, ok := s.res.Get(c.UID)
-	if !ok {
-		res, _ = s.res.Get(c.Hash)
+// missionFile finds the file a mission lists, in the version that was added to it.
+func (s *Server) missionFile(c MissionContent) (Resource, bool) {
+	added := func(r Resource) bool { return r.Hash == c.Hash }
+	if res, ok := s.res.Find(c.UID, added); ok {
+		return res, true
 	}
-	if res.UID == "" {
+	return s.res.Find(c.Hash, added)
+}
+
+func (s *Server) contentJSON(c MissionContent) map[string]any {
+	res, ok := s.missionFile(c)
+	if !ok {
 		res = Resource{UID: c.UID, Hash: c.Hash}
 	}
 	out := map[string]any{"data": resourceJSON(res), "timestamp": isoTime(c.Added), "creatorUid": c.CreatorUID}
@@ -473,24 +481,12 @@ func (s *Server) callerUID(r *http.Request) string {
 	return firstNonEmpty(q.Get("creatorUid"), q.Get("CreatorUid"), q.Get("clientUid"), q.Get("uid"))
 }
 
-func (s *Server) subBelongsTo(r *http.Request, sub *MissionSub) bool {
-	if c, ok := s.missionToken(r); ok && c.Sub == sub.ClientUID {
-		return true
-	}
-	if sub.Username == "" {
-		return true
-	}
-	id := identityOf(r)
-	return id != nil && !id.Anon && strings.EqualFold(id.Name, sub.Username)
-}
-
 func (s *Server) callerRole(r *http.Request, m Mission) string {
 	id := identityOf(r)
 	if id != nil && id.Admin {
 		return RoleOwner
 	}
-	uid := s.callerUID(r)
-	if sub := m.sub(uid); sub != nil && s.subBelongsTo(r, sub) {
+	if sub := s.ownSub(r, m, s.callerUID(r)); sub != nil {
 		return normalizeRole(sub.Role)
 	}
 	if id != nil && !id.Anon {
@@ -503,36 +499,13 @@ func (s *Server) callerRole(r *http.Request, m Mission) string {
 			return RoleOwner
 		}
 	}
-	if c, ok := s.missionToken(r); ok && c.GUID == m.GUID {
+	if s.hasTokenFor(r, m) {
 		return normalizeRole(m.DefaultRole)
 	}
-	if m.InviteOnly || m.PasswordHash != "" {
+	if m.protected() {
 		return ""
 	}
 	return normalizeRole(m.DefaultRole)
-}
-
-func (s *Server) loadMission(w http.ResponseWriter, r *http.Request) (Mission, bool) {
-	var m Mission
-	var ok bool
-	if guid := r.PathValue("guid"); guid != "" {
-		m, ok = s.missions.ByGUID(guid)
-	} else {
-		m, ok = s.missions.Get(r.PathValue("name"))
-	}
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "mission not found"})
-		return m, false
-	}
-	if !s.missionVisible(identityOf(r), m) {
-		writeJSON(
-			w,
-			http.StatusForbidden,
-			map[string]string{"error": "you are not in a group that can see this mission"},
-		)
-		return m, false
-	}
-	return m, true
 }
 
 func (s *Server) canWriteMission(r *http.Request, m Mission) bool {
@@ -564,7 +537,7 @@ func (s *Server) missionList(w http.ResponseWriter, r *http.Request) {
 		if !missionHasTool(m.Tool, tool) {
 			continue
 		}
-		data = append(data, s.missionJSON(m, missionOpts{}))
+		data = append(data, s.listedMission(r, m))
 	}
 	writeJSON(w, http.StatusOK, s.envelope("Mission", data))
 }
@@ -597,7 +570,6 @@ func (s *Server) missionCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	created := false
-	var token string
 	pol := s.Config().MissionPolicy
 	if _, exists := s.missions.Get(name); !exists && !id.Admin && !s.mayCreateMission(id, pol) {
 		writeJSON(
@@ -613,7 +585,7 @@ func (s *Server) missionCreate(w http.ResponseWriter, r *http.Request) {
 				return m, true, errMissionNotOwner
 			}
 			role := ""
-			if sub := m.sub(creator); sub != nil {
+			if sub := s.ownSub(r, m, creator); sub != nil {
 				role = sub.Role
 			}
 			if !id.Admin && role != RoleOwner && !(m.CreatorUser == id.Name && !id.Anon) {
@@ -692,8 +664,10 @@ func (s *Server) missionCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	out := s.missionJSON(m, missionOpts{})
 	if creator != "" {
-		token = s.signMissionToken(missionClaims{Sub: creator, Mission: m.Name, GUID: m.GUID})
-		out["token"] = token
+		out["token"] = s.entryToken(m, creator)
+		if sub := s.callerSub(r, m, creator); sub != nil {
+			out["token"] = s.tokenFor(m, *sub)
+		}
 	}
 	status := http.StatusOK
 	if created {
@@ -709,12 +683,6 @@ func (s *Server) missionGet(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.loadMission(w, r)
 	if !ok {
 		return
-	}
-	if m.PasswordHash != "" && s.callerRole(r, m) == "" {
-		if !checkHash(m.PasswordHash, r.URL.Query().Get("password")) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "this mission is password protected"})
-			return
-		}
 	}
 	since, until := timeWindow(r)
 	o := missionOpts{changes: boolParam(r, "changes"), logs: boolParam(r, "logs"), since: since, until: until}
@@ -766,7 +734,7 @@ func (s *Server) missionSubscribe(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.missions.Get(name); !ok && strings.EqualFold(name, "citrap") && r.PathValue("guid") == "" {
 		s.ensureSystemMission("citrap", "Reports", id)
 	}
-	m, ok := s.loadMission(w, r)
+	m, ok := s.loadListedMission(w, r)
 	if !ok {
 		return
 	}
@@ -776,46 +744,43 @@ func (s *Server) missionSubscribe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "uid is required"})
 		return
 	}
-	tok, hasToken := s.missionToken(r)
-	if hasToken && tok.GUID != m.GUID {
-		hasToken = false
-	}
-	invited := s.isInvited(m, uid, id)
-	if !hasToken && m.sub(uid) == nil && !(id != nil && id.Admin) {
-		if m.PasswordHash != "" && !checkHash(m.PasswordHash, q.Get("password")) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid mission password"})
-			return
-		}
-		if m.InviteOnly && !invited {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this mission is invite only"})
+	if s.callerSub(r, m, uid) == nil && !id.Admin && !s.hasTokenFor(r, m) {
+		if status, reason := s.missionRefusal(r, m, uid); status != 0 {
+			writeJSON(w, status, map[string]string{"error": reason})
 			return
 		}
 	}
 	m, err := s.missions.Update(m.Name, func(x *Mission) error {
-		if sub := x.sub(uid); sub == nil {
+		if s.callerSub(r, *x, uid) == nil {
 			role := normalizeRole(x.DefaultRole)
 			for _, inv := range x.Invites {
 				if s.inviteMatches(inv, uid, id) && inv.Role != "" {
 					role = normalizeRole(inv.Role)
 				}
 			}
+			role = firstNonEmpty(x.takeUnclaimedSub(uid), role)
 			x.Subs = append(
 				x.Subs,
 				MissionSub{ClientUID: uid, Username: id.Name, Role: role, Created: time.Now().UTC()},
 			)
 		}
-		x.Invites = slices.DeleteFunc(x.Invites, func(inv MissionInvite) bool { return s.inviteMatches(inv, uid, id) })
+		x.Invites = slices.DeleteFunc(x.Invites, func(inv MissionInvite) bool {
+			return !inv.shared() && s.inviteMatches(inv, uid, id)
+		})
 		return nil
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	sub := m.sub(uid)
-	token := s.signMissionToken(missionClaims{Sub: uid, Mission: m.Name, GUID: m.GUID})
+	sub := s.callerSub(r, m, uid)
+	if sub == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "the subscription was removed, subscribe again"})
+		return
+	}
 	since, until := timeWindow(r)
 	data := map[string]any{
-		"token":      token,
+		"token":      s.tokenFor(m, *sub),
 		"clientUid":  uid,
 		"username":   sub.Username,
 		"createTime": isoTime(sub.Created),
@@ -827,34 +792,50 @@ func (s *Server) missionSubscribe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) missionSubscription(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.loadMission(w, r)
+	m, ok := s.loadListedMission(w, r)
 	if !ok {
 		return
 	}
 	uid := firstNonEmpty(r.URL.Query().Get("uid"), s.callerUID(r))
-	sub := m.sub(uid)
+	sub := s.callerSub(r, m, uid)
 	if sub == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not subscribed"})
 		return
 	}
+	token := ""
+	if s.mayReadMission(r, m) {
+		token = s.tokenFor(m, *sub)
+	}
 	writeJSON(w, http.StatusOK, s.envelope("com.bbn.marti.sync.model.MissionSubscription", map[string]any{
-		"token": s.signMissionToken(missionClaims{Sub: uid, Mission: m.Name, GUID: m.GUID}), "clientUid": uid,
+		"token": token, "clientUid": uid,
 		"username": sub.Username, "createTime": isoTime(sub.Created), "role": roleJSON(sub.Role),
 	}))
 }
 
 func (s *Server) missionUnsubscribe(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.loadMission(w, r)
+	m, ok := s.loadListedMission(w, r)
 	if !ok {
 		return
 	}
 	uid := firstNonEmpty(r.URL.Query().Get("uid"), s.callerUID(r))
+	sub := s.callerSub(r, m, uid)
+	if sub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not subscribed"})
+		return
+	}
 	if boolParam(r, "disconnectOnly") {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	user := sub.Username
+	byOther := !strings.EqualFold(user, identityOf(r).Name)
 	_, err := s.missions.Update(m.Name, func(x *Mission) error {
-		x.Subs = slices.DeleteFunc(x.Subs, func(sub MissionSub) bool { return sub.ClientUID == uid })
+		x.Subs = slices.DeleteFunc(x.Subs, func(sub MissionSub) bool {
+			return sub.ClientUID == uid && strings.EqualFold(sub.Username, user)
+		})
+		if byOther {
+			x.endTokens()
+		}
 		return nil
 	})
 	if s.saveFailed(w, "mission", err) {
@@ -870,7 +851,9 @@ func (s *Server) missionSubscriptions(w http.ResponseWriter, r *http.Request) {
 	}
 	uids := []string{}
 	for _, sub := range m.Subs {
-		uids = append(uids, sub.ClientUID)
+		if !slices.Contains(uids, sub.ClientUID) {
+			uids = append(uids, sub.ClientUID)
+		}
 	}
 	writeJSON(w, http.StatusOK, s.envelope("MissionSubscription", uids))
 }
@@ -896,7 +879,7 @@ func (s *Server) missionRoles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) missionMyRole(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.loadMission(w, r)
+	m, ok := s.loadListedMission(w, r)
 	if !ok {
 		return
 	}
@@ -921,24 +904,39 @@ func (s *Server) missionSetRole(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "clientUid is required"})
 		return
 	}
-	role := normalizeRole(q.Get("role"))
+	role := ""
+	if q.Get("role") != "" {
+		role = normalizeRole(q.Get("role"))
+	}
 	if q.Get("role") != "" && role == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid role"})
 		return
 	}
+	deviceUser := s.deviceUser(target)
+	creator := s.callerUID(r)
 	m, err := s.missions.Update(m.Name, func(x *Mission) error {
-		if q.Get("role") == "" {
+		x.Invites = slices.DeleteFunc(x.Invites, func(inv MissionInvite) bool {
+			return strings.EqualFold(inv.Type, "clientuid") && inv.Invitee == target
+		})
+		if role == "" {
+			before := len(x.Subs)
 			x.Subs = slices.DeleteFunc(x.Subs, func(sub MissionSub) bool { return sub.ClientUID == target })
+			if len(x.Subs) != before {
+				x.endTokens()
+			}
 			return nil
 		}
-		if sub := x.sub(target); sub != nil {
-			sub.Role = role
-		} else {
-			user := ""
-			if dev, ok := s.devices.Get(target); ok {
-				user = dev.User
+		found := false
+		for i := range x.Subs {
+			if x.Subs[i].ClientUID == target {
+				x.Subs[i].Role = role
+				found = true
 			}
-			x.Subs = append(x.Subs, MissionSub{ClientUID: target, Username: user, Role: role, Created: time.Now().UTC()})
+		}
+		if !found {
+			x.Invites = append(x.Invites, MissionInvite{
+				Type: "clientUid", Invitee: target, Role: role, Username: deviceUser, CreatorUID: creator, Created: time.Now().UTC(),
+			})
 		}
 		return nil
 	})
@@ -982,14 +980,14 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 	var newRes []Resource
 	var newItems []MissionItem
 	for _, h := range body.Hashes {
-		if _, ok := s.res.Get(h); !ok {
+		if _, ok := s.visibleFile(identityOf(r), h); !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no file with hash " + h})
 			return
 		}
 	}
 	m, err := s.missions.Update(m.Name, func(x *Mission) error {
 		for _, h := range body.Hashes {
-			res, _ := s.res.Get(h)
+			res, _ := s.visibleFile(identityOf(r), h)
 			if slices.ContainsFunc(x.Contents, func(c MissionContent) bool { return c.Hash == res.Hash }) {
 				continue
 			}
@@ -1073,7 +1071,7 @@ func (s *Server) missionContentsRemove(w http.ResponseWriter, r *http.Request) {
 			if idx < 0 {
 				return errMissionNotFound
 			}
-			res, _ := s.res.Get(x.Contents[idx].UID)
+			res, _ := s.missionFile(x.Contents[idx])
 			if res.UID == "" {
 				res = Resource{UID: x.Contents[idx].UID, Hash: x.Contents[idx].Hash}
 			}
@@ -1271,7 +1269,6 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected a log entry with missionNames"})
 		return
 	}
-	id := identityOf(r)
 	entry := MissionLog{
 		ID:            firstNonEmpty(body.ID, cot.NewUID()),
 		Content:       body.Content,
@@ -1288,7 +1285,7 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 	var out []map[string]any
 	for _, name := range body.MissionNames {
 		m, ok := s.missions.Get(name)
-		if !ok || !s.missionVisible(id, m) {
+		if !ok || !s.missionReadable(r, m) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "mission not found: " + name})
 			return
 		}
@@ -1301,6 +1298,10 @@ func (s *Server) missionLogCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodPut && body.ID != "" {
+			if !slices.ContainsFunc(m.Logs, func(l MissionLog) bool { return l.ID == body.ID }) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "log entry not found in " + name})
+				return
+			}
 			saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 				for i := range x.Logs {
 					if x.Logs[i].ID == body.ID {
@@ -1343,7 +1344,7 @@ func (s *Server) missionLogDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	found := false
 	for _, m := range s.missions.All() {
-		if !s.missionVisible(identityOf(r), m) {
+		if !s.missionReadable(r, m) {
 			continue
 		}
 		if slices.ContainsFunc(m.Logs, func(l MissionLog) bool { return l.ID == id }) {
@@ -1376,7 +1377,7 @@ func (s *Server) missionLogDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) missionLogGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	for _, m := range s.missions.All() {
-		if !s.missionVisible(identityOf(r), m) {
+		if !s.missionReadable(r, m) {
 			continue
 		}
 		for _, l := range m.Logs {
@@ -1392,7 +1393,7 @@ func (s *Server) missionLogGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) missionAllLogs(w http.ResponseWriter, r *http.Request) {
 	data := []map[string]any{}
 	for _, m := range s.missions.All() {
-		if !s.missionVisible(identityOf(r), m) {
+		if !s.missionReadable(r, m) {
 			continue
 		}
 		for _, l := range m.Logs {
@@ -1457,6 +1458,7 @@ func (s *Server) missionPassword(w http.ResponseWriter, r *http.Request) {
 		} else {
 			x.PasswordHash = HashPassword(pw)
 		}
+		x.endTokens()
 		return nil
 	})
 	if s.saveFailed(w, "mission password", err) {
@@ -1478,19 +1480,24 @@ func (s *Server) missionExpiration(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expiration must be seconds since 1970 or -1"})
 		return
 	}
-	if m, err := s.missions.Update(m.Name, func(x *Mission) error {
+	saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 		x.Expiration = exp
 		return nil
-	}); err == nil {
-		s.rolMissionExpiration(m)
+	})
+	if s.saveFailed(w, "mission", err) {
+		return
 	}
+	s.rolMissionExpiration(saved)
 	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) inviteMatches(inv MissionInvite, uid string, id *Identity) bool {
+	if owner := s.deviceUser(uid); owner != "" && id != nil && !strings.EqualFold(id.Name, owner) {
+		return false
+	}
 	switch strings.ToLower(inv.Type) {
 	case "clientuid":
-		return inv.Invitee == uid
+		return inv.Invitee == uid && (inv.Username == "" || id != nil && strings.EqualFold(id.Name, inv.Username))
 	case "callsign":
 		if dev, ok := s.devices.Get(uid); ok {
 			return strings.EqualFold(dev.Callsign, inv.Invitee)
@@ -1566,6 +1573,10 @@ func (s *Server) missionInvite(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid invitation type " + inv.Type})
 			return
 		}
+		if !s.mayGrantRole(r, m, inv.Role) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "your mission role does not allow inviting someone as " + inv.Role})
+			return
+		}
 	}
 	saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 		for _, inv := range invites {
@@ -1591,7 +1602,7 @@ func (s *Server) deliverInvite(m Mission, inv MissionInvite) {
 	build := func(uid string) *cot.Event {
 		e := s.missionEvent(m, "t-x-m-i", "INVITE", inv.CreatorUID)
 		mn := e.Detail.Child("mission")
-		mn.SetAttr("token", s.signMissionToken(missionClaims{Sub: uid, Mission: m.Name, GUID: m.GUID}))
+		mn.SetAttr("token", s.entryToken(m, uid))
 		addRoleXML(mn, role)
 		return e
 	}
@@ -1656,19 +1667,23 @@ func (s *Server) missionInvitations(w http.ResponseWriter, r *http.Request) {
 		if guid := r.PathValue("guid"); guid != "" && m.GUID != guid {
 			continue
 		}
-		if !s.missionVisible(id, m) && uid == "" {
+		if uid == "" && !s.missionVisible(id, m) {
 			continue
 		}
+		listsOthers := uid == "" && s.mayReadMission(r, m)
 		for _, inv := range m.Invites {
-			if uid != "" && !s.inviteMatches(inv, uid, id) {
+			invited := s.inviteMatches(inv, uid, id)
+			if !invited && !listsOthers {
 				continue
+			}
+			token := ""
+			if invited {
+				token = s.entryToken(m, uid)
 			}
 			data = append(data, map[string]any{
 				"missionName": m.Name, "missionGuid": m.GUID, "invitee": inv.Invitee, "type": inv.Type,
 				"role": roleJSON(firstNonEmpty(inv.Role, m.DefaultRole)), "creatorUid": inv.CreatorUID,
-				"createTime": isoTime(
-					inv.Created,
-				), "token": s.signMissionToken(missionClaims{Sub: uid, Mission: m.Name, GUID: m.GUID}),
+				"createTime": isoTime(inv.Created), "token": token,
 			})
 		}
 	}
@@ -1678,7 +1693,7 @@ func (s *Server) missionInvitations(w http.ResponseWriter, r *http.Request) {
 func (s *Server) missionAllSubscriptions(w http.ResponseWriter, r *http.Request) {
 	data := []map[string]any{}
 	for _, m := range s.missions.All() {
-		if !s.missionVisible(identityOf(r), m) {
+		if !s.missionReadable(r, m) {
 			continue
 		}
 		for _, sub := range m.Subs {
@@ -1733,7 +1748,7 @@ func (s *Server) missionSetParent(w http.ResponseWriter, r *http.Request) {
 	parent := r.PathValue("parent")
 	if r.Method == http.MethodPut {
 		p, ok := s.missions.Get(parent)
-		if !ok {
+		if !ok || !s.missionReadable(r, p) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "parent mission not found"})
 			return
 		}
@@ -1745,12 +1760,14 @@ func (s *Server) missionSetParent(w http.ResponseWriter, r *http.Request) {
 	} else {
 		parent = ""
 	}
-	if m, err := s.missions.Update(m.Name, func(x *Mission) error {
+	saved, err := s.missions.Update(m.Name, func(x *Mission) error {
 		x.Parent = parent
 		return nil
-	}); err == nil {
-		s.rolMissionParent(m)
+	})
+	if s.saveFailed(w, "mission", err) {
+		return
 	}
+	s.rolMissionParent(saved)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1764,11 +1781,11 @@ func (s *Server) missionParent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, ok := s.missions.Get(m.Parent)
-	if !ok {
+	if !ok || !s.missionVisible(identityOf(r), p) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no parent mission"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.envelope("Mission", s.missionJSON(p, missionOpts{})))
+	writeJSON(w, http.StatusOK, s.envelope("Mission", s.listedMission(r, p)))
 }
 
 func (s *Server) missionChildren(w http.ResponseWriter, r *http.Request) {
@@ -1779,7 +1796,7 @@ func (s *Server) missionChildren(w http.ResponseWriter, r *http.Request) {
 	data := []map[string]any{}
 	for _, c := range s.missions.All() {
 		if strings.EqualFold(c.Parent, m.Name) && s.missionVisible(identityOf(r), c) {
-			data = append(data, s.missionJSON(c, missionOpts{}))
+			data = append(data, s.listedMission(r, c))
 		}
 	}
 	writeJSON(w, http.StatusOK, s.envelope("Mission", data))
@@ -1966,6 +1983,17 @@ func (s *Server) deliverToSubscribers(m Mission, msg *Message, exceptUID string)
 	}
 }
 
+// relayMayWrite reports whether an event that came through a link, input or federate may change the mission.
+func (s *Server) relayMayWrite(m Mission, msg *Message) bool {
+	switch msg.Source.Kind {
+	case KindFederation:
+		return s.acceptsFederated(m, s.dir.Names(msg.Groups))
+	case KindPeer:
+		return s.groupsOverlap(m.Groups, s.dir.Names(msg.Groups))
+	}
+	return !m.protected() && s.groupsOverlap(m.Groups, s.dir.Names(msg.Groups))
+}
+
 func (s *Server) onMissionCoT(msg *Message, names []string) {
 	if fromCluster(msg) {
 		return
@@ -1983,9 +2011,9 @@ func (s *Server) onMissionCoT(msg *Message, names []string) {
 		if msg.Source != nil && !msg.Source.Relay {
 			id := msg.Source.Identity()
 			role := ""
-			if sub := m.sub(sender); sub != nil {
+			if sub := m.userSub(sender, id); sub != nil {
 				role = sub.Role
-			} else if s.missionVisible(id, m) && !m.InviteOnly && m.PasswordHash == "" &&
+			} else if s.missionVisible(id, m) && !m.protected() &&
 				!s.Config().MissionPolicy.StrictUIDMembership {
 				role = normalizeRole(m.DefaultRole)
 			}
@@ -1995,6 +2023,9 @@ func (s *Server) onMissionCoT(msg *Message, names []string) {
 			if !slices.Contains(rolePermissions[role], "MISSION_WRITE") {
 				continue
 			}
+		}
+		if msg.Source != nil && msg.Source.Relay && !s.relayMayWrite(m, msg) {
+			continue
 		}
 		if e.IsChat() || (e.IsControl() && !e.IsDelete()) {
 			s.deliverToSubscribers(m, msg, "")
@@ -2071,7 +2102,7 @@ func (s *Server) expireMissions() {
 	days := s.Config().Retention.MissionDays
 	for _, m := range s.missions.All() {
 		expired := m.Expiration > 0 && m.Expiration < now
-		if !expired && days > 0 {
+		if !expired && days > 0 && !builtInMission(m.Name) {
 			last := m.Created
 			if n := len(m.Changes); n > 0 {
 				last = m.Changes[n-1].Time

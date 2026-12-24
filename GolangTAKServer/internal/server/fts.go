@@ -119,6 +119,7 @@ func destination(lat, lon, meters, bearing float64) (float64, float64) {
 func (s *Server) ftsPublish(r *http.Request, e *cot.Event) *Message {
 	id := identityOf(r)
 	m := NewMessage(e, s.apiClient(id), id.In)
+	m.Author = id
 	m.Everyone = id.Admin
 	s.hub.Identify(m.Source, m)
 	s.hub.Publish(m)
@@ -183,10 +184,11 @@ func (s *Server) ftsGetGeoObjects(w http.ResponseWriter, r *http.Request) {
 		radius = 100
 	}
 	attitude := ftsAttitude[strings.ToLower(q.Get("attitude"))]
+	id := identityOf(r)
 	out := []map[string]any{}
 	for _, m := range s.hub.Cached() {
 		e := m.Event
-		if !strings.HasPrefix(e.Type, "a-") {
+		if !strings.HasPrefix(e.Type, "a-") || !s.messageVisible(id, m) {
 			continue
 		}
 		if attitude != "" && (len(e.Type) < 3 || e.Type[2:3] != attitude) {
@@ -380,6 +382,12 @@ func (s *Server) ftsEmergencyDelete(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "uid is required")
 		return
 	}
+	for _, alert := range s.hub.Emergencies() {
+		if alert.Event.UID == uid && !s.mayCancelAlert(identityOf(r), alert) {
+			writeText(w, http.StatusForbidden, "only the sender or an administrator can cancel this alert")
+			return
+		}
+	}
 	e := cot.New(uid, "b-a-o-can", "m-g", time.Minute)
 	if m := s.hub.CachedEvent(uid); m != nil {
 		e.Point = m.Event.Point
@@ -392,7 +400,11 @@ func (s *Server) ftsEmergencyDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) ftsEmergencyGet(w http.ResponseWriter, r *http.Request) {
 	list := []map[string]any{}
+	id := identityOf(r)
 	for _, m := range s.hub.Emergencies() {
+		if !s.messageVisible(id, m) {
+			continue
+		}
 		e := m.Event
 		em := e.D("emergency")
 		list = append(
@@ -502,8 +514,12 @@ func (s *Server) ftsSPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ftsVideoGet(w http.ResponseWriter, r *http.Request) {
+	id := identityOf(r)
 	out := map[string]any{}
 	for i, f := range s.videos.All() {
+		if !s.videoVisible(id, f) {
+			continue
+		}
 		out[strconv.Itoa(i+1)] = map[string]any{
 			"url":     f.Path,
 			"path":    f.Path,
@@ -545,7 +561,7 @@ func (s *Server) ftsVideoPost(w http.ResponseWriter, r *http.Request) {
 		Active:   true,
 	}
 	for _, old := range s.videos.All() {
-		if old.URL() == f.URL() {
+		if old.URL() == f.URL() && s.videoVisible(identityOf(r), old) {
 			s.ftsPublish(r, s.VideoEvent(old))
 			writeText(w, http.StatusCreated, "entry already exists in db "+old.UID+" resending existing entry")
 			return
@@ -567,8 +583,9 @@ func (s *Server) ftsVideoDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := firstNonEmpty(b.str("uid"), b.str("id"))
 	for _, f := range s.videos.All() {
-		if f.UID == uid ||
-			(b.str("streamAddress") != "" && f.Address == b.str("streamAddress") && f.Path == b.str("streamPath")) {
+		named := f.UID == uid ||
+			(b.str("streamAddress") != "" && f.Address == b.str("streamAddress") && f.Path == b.str("streamPath"))
+		if named && mayEditFeed(identityOf(r), f) {
 			s.videos.Delete(f.UID)
 			s.ftsPublish(r, cot.DeleteFor(f.UID, "b-i-v"))
 		}
@@ -577,9 +594,10 @@ func (s *Server) ftsVideoDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ftsClients(w http.ResponseWriter, r *http.Request) {
+	id := identityOf(r)
 	out := []map[string]any{}
 	for _, c := range s.hub.Clients() {
-		if c.Relay {
+		if c.Relay || !s.visibleTo(id, c.InMask()) {
 			continue
 		}
 		info := c.Info()
@@ -601,9 +619,12 @@ func (s *Server) ftsClients(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ftsRecent(w http.ResponseWriter, r *http.Request) {
+	id := identityOf(r)
 	out := []eventView{}
 	for _, m := range s.hub.Cached() {
-		out = append(out, viewOf(m, true))
+		if s.messageVisible(id, m) {
+			out = append(out, viewOf(m, true))
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -689,7 +710,7 @@ func (s *Server) ftsDataPackages(w http.ResponseWriter, r *http.Request) {
 				if m, ok := item.(map[string]any); ok {
 					h, _ := m["hash"].(string)
 					h = firstNonEmpty(h, ftsBody(m).str("Hash"))
-					if res, ok := s.res.Get(h); ok && s.canEdit(id, res) {
+					if res, ok := s.editableFile(id, h); ok {
 						err := s.res.Delete(res.UID)
 						if s.saveFailed(w, "data package", err) {
 							return
@@ -770,7 +791,8 @@ func (s *Server) ftsBroadcastPackage(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, ok := s.res.Get(
+	res, ok := s.visibleFile(
+		identityOf(r),
 		firstNonEmpty(b.str("DataPackageUID"), b.str("hash"), b.str("uid"), r.URL.Query().Get("DataPackageUID")),
 	)
 	if !ok {
@@ -783,7 +805,7 @@ func (s *Server) ftsBroadcastPackage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) ftsQR(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("datapackage_id")
-	res, ok := s.res.Get(id)
+	res, ok := s.visibleFile(identityOf(r), id)
 	if !ok {
 		writeText(w, http.StatusNotFound, "data package not found")
 		return

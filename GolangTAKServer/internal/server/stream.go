@@ -8,11 +8,13 @@ import (
 	"io"
 	"net"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/quic"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
@@ -77,12 +79,25 @@ func (s *Server) identityFromCert(cert *x509.Certificate) (*Identity, error) {
 	if _, ok := s.dir.User(cn); !ok {
 		s.dir.EnsureExternalUser(cn)
 	}
-	id, err := s.dir.Identity(cn, "cert")
+	id, err := s.dir.Identity(cn, viaCert)
 	if err != nil {
 		return nil, err
 	}
 	id.Cert = cert
+	if s.certSkippedSecondStep(cn, cert) {
+		id.requireSecondStep()
+	}
 	return id, nil
+}
+
+// certSkippedSecondStep reports whether an account with two-step sign-in got this certificate for its password alone.
+func (s *Server) certSkippedSecondStep(user string, cert *x509.Certificate) bool {
+	u, ok := s.dir.User(user)
+	if !ok || u.TwoFactor == "" {
+		return false
+	}
+	serial := pki.SerialHex(cert)
+	return slices.ContainsFunc(u.Certs, func(c CertRecord) bool { return c.PasswordOnly && c.Serial == serial })
 }
 
 func (s *Server) acceptLoop(ln net.Listener, kind string, tlsCfg *tls.Config) {

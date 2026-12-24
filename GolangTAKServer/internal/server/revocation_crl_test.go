@@ -123,12 +123,21 @@ func TestFederationCRLRejectsRevokedFederate(t *testing.T) {
 		!strings.Contains(info.CRLs[0].Issuer, "Partner CA") {
 		t.Fatalf("revocation status %s", b)
 	}
-	certPEM, keyPEM, _, err := s.pki.NewClientPEM("own-user", time.Hour)
+	certPEM, keyPEM, ownCert, err := s.pki.NewClientPEM("own-user", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	own, _ := tls.X509KeyPair(certPEM, keyPEM)
 	if _, err := s.UpdateConfig(func(c *Config) error { c.Certificates.Revocation.Strict = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := federateHandshake(t, s, own); err == nil {
+		t.Fatal("a user certificate of this server was accepted as a federate")
+	}
+	if _, err := s.UpdateConfig(func(c *Config) error {
+		c.Federation.Federates = append(c.Federation.Federates, FederateConfig{ID: certFingerprint(ownCert), Name: "own"})
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := federateHandshake(t, s, own); err != nil {

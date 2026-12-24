@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -57,10 +58,10 @@ func (s *Server) startVoice() {
 func (s *Server) voiceAuth(user, pass, remote string) (*mumble.Identity, error) {
 	if pass == "" {
 		if s.Config().Voice.Anonymous {
-			if _, taken := s.dir.User(user); taken {
+			if s.userNameTaken(user) {
 				return nil, mumble.ErrRejected
 			}
-			return &mumble.Identity{Name: user, Groups: s.dir.Names(s.dir.Anonymous().In)}, nil
+			return &mumble.Identity{Name: user, Groups: s.dir.Names(s.dir.Anonymous().In), Guest: true}, nil
 		}
 		return nil, mumble.ErrRejected
 	}
@@ -69,6 +70,23 @@ func (s *Server) voiceAuth(user, pass, remote string) (*mumble.Identity, error) 
 		return nil, mumble.ErrRejected
 	}
 	return &mumble.Identity{Name: id.Name, Groups: s.identityGroups(id), Admin: id.Admin}, nil
+}
+
+func (s *Server) userNameTaken(name string) bool {
+	return slices.ContainsFunc(s.dir.Users(), func(u User) bool { return strings.EqualFold(u.Name, name) })
+}
+
+// refreshVoiceUser applies an account change to the user's voice connection.
+func (s *Server) refreshVoiceUser(name string) {
+	if s.voice == nil {
+		return
+	}
+	id, err := s.dir.Identity(name, viaPassword)
+	if err != nil {
+		s.voice.Refresh(name, nil)
+		return
+	}
+	s.voice.Refresh(name, &mumble.Identity{Name: id.Name, Groups: s.identityGroups(id), Admin: id.Admin})
 }
 
 func (s *Server) refreshVoiceChannels() {

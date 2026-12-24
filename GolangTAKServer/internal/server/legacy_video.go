@@ -17,7 +17,7 @@ func (s *Server) vcmDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := identityOf(r)
-	if !id.Admin && f.Creator != "" && f.Creator != id.Name {
+	if !mayEditFeed(id, f) {
 		writeText(w, http.StatusForbidden, "only the creator or an administrator can delete this feed")
 		return
 	}
@@ -58,8 +58,8 @@ func (s *Server) vcuPost(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "address is required")
 		return
 	}
-	if err := s.videos.Put(f); err != nil {
-		writeText(w, http.StatusInternalServerError, err.Error())
+	if err := s.saveFeed(id, f); err != nil {
+		writeText(w, feedSaveStatus(err), err.Error())
 		return
 	}
 	s.log.Info("video feed saved", "alias", f.Alias, "by", id.Name)

@@ -71,6 +71,7 @@ func TestExternalIdentityProviderTokens(t *testing.T) {
 		map[string]any{
 			"iss":                idp.URL + "/realms/tak",
 			"sub":                "abc",
+			"aud":                "tak",
 			"preferred_username": "medic7",
 			"groups":             []string{"/Blue", "/tak-admins"},
 			"callsign":           "MEDIC-7",

@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -271,6 +273,7 @@ func missionMetaOf(m Mission) rolMissionMeta {
 		BaseLayer:      m.BaseLayer,
 		Expiration:     m.Expiration,
 		InviteOnly:     m.InviteOnly,
+		PasswordHash:   m.PasswordHash,
 		GUID:           m.GUID,
 	}
 	if i := slices.Index(missionRoleOrder, m.DefaultRole); i >= 0 {
@@ -497,7 +500,7 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 		}
 		var hashes, uids []string
 		for _, c := range mission.Contents {
-			if res, ok := s.res.Get(c.UID); ok {
+			if res, ok := s.missionFile(c); ok {
 				if !push(s.resourceROL(res, true), mission.Groups) {
 					return
 				}
@@ -575,23 +578,7 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 	}
 }
 
-func (s *Server) rolGroups(c *Client, groups, allowed []string) []string {
-	var out []string
-	for _, g := range groups {
-		if len(allowed) > 0 && !slices.Contains(allowed, g) {
-			continue
-		}
-		if _, ok := s.dir.Group(g); ok {
-			out = append(out, g)
-		}
-	}
-	if len(out) == 0 {
-		out = s.dir.Names(c.InMask())
-	}
-	return out
-}
-
-func (s *Server) handleROL(src *Client, rol takproto.ROL, allowed []string, node string) {
+func (s *Server) handleROL(src *Client, rol takproto.ROL, node string) {
 	cfg := s.Config()
 	for _, p := range rol.Provenance {
 		if p.ServerID == cfg.NodeID {
@@ -605,7 +592,11 @@ func (s *Server) handleROL(src *Client, rol takproto.ROL, allowed []string, node
 		return
 	}
 	op, resource, params := parseROL(rol.Program)
-	groups := s.rolGroups(src, rol.Groups, allowed)
+	mask, ok := s.inboundMask(src, rol.Groups)
+	if !ok {
+		return
+	}
+	groups := s.dir.Names(mask)
 	applied := false
 	switch resource {
 	case "mission":
@@ -647,7 +638,7 @@ func (s *Server) rolMission(src *Client, op string, params []byte, groups []stri
 			return false
 		}
 		m, ok := s.missions.Get(md.Name)
-		if !ok || !s.missionFederates(m) || !s.groupsOverlap(m.Groups, groups) {
+		if !ok || !s.acceptsFederated(m, groups) {
 			return false
 		}
 		if err := s.missions.db.Delete(m.Name); err != nil {
@@ -682,7 +673,10 @@ func (s *Server) rolMission(src *Client, op string, params []byte, groups []stri
 				return false
 			}
 			m, ok := s.missions.Get(me.MissionName)
-			if !ok || !s.groupsOverlap(m.Groups, groups) {
+			if !ok || !s.acceptsFederated(m, groups) {
+				return false
+			}
+			if !s.mayShorten(m.Expiration, me.MissionExpiration) {
 				return false
 			}
 			s.missions.Update(m.Name, func(x *Mission) error {
@@ -696,13 +690,13 @@ func (s *Server) rolMission(src *Client, op string, params []byte, groups []stri
 			return false
 		}
 		m, ok := s.missions.Get(mh.MissionName)
-		if !ok || !s.groupsOverlap(m.Groups, groups) {
+		if !ok || !s.acceptsFederated(m, groups) {
 			return false
 		}
 		parent := ""
 		if mh.ParentMissionName != "" {
 			p, ok := s.missions.Get(mh.ParentMissionName)
-			if !ok {
+			if !ok || !s.acceptsFederated(p, groups) {
 				return false
 			}
 			parent = p.Name
@@ -715,6 +709,21 @@ func (s *Server) rolMission(src *Client, op string, params []byte, groups []stri
 	}
 	s.log.Debug("federated mission ROL not handled", "from", src.Name, "op", op)
 	return false
+}
+
+// acceptsFederated reports whether a federate whose traffic lands in these groups may change the mission.
+func (s *Server) acceptsFederated(m Mission, groups []string) bool {
+	return s.missionFederates(m) && s.groupsOverlap(m.Groups, groups)
+}
+
+// mayShorten reports whether a federate may change an expiry to this one, which counts as a delete when it is sooner.
+func (s *Server) mayShorten(current, next int64) bool {
+	sooner := next > 0 && (current <= 0 || next < current)
+	return !sooner || s.Config().Federation.AllowDelete
+}
+
+func (s *Server) sharesGroup(res Resource, groups []string) bool {
+	return len(res.Groups) == 0 || s.dir.Mask(res.Groups).Intersects(s.dir.Mask(groups))
 }
 
 func (s *Server) groupsOverlap(a, b []string) bool {
@@ -800,7 +809,7 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 			)
 		}
 		m, ok := s.missions.Get(mud.MissionName)
-		if !ok || !s.groupsOverlap(m.Groups, groups) {
+		if !ok || !s.acceptsFederated(m, groups) {
 			return false
 		}
 		var newRes []Resource
@@ -812,7 +821,10 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 					slices.ContainsFunc(x.Contents, func(c MissionContent) bool { return c.Hash == h }) {
 					continue
 				}
-				res, ok := s.res.Get(h)
+				res, ok := s.res.Find(h, func(r Resource) bool { return s.sharesGroup(r, groups) })
+				if _, hidden := s.res.Get(h); !ok && hidden {
+					continue
+				}
 				if !ok {
 					res = Resource{UID: h, Hash: h}
 				}
@@ -856,7 +868,7 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 			return false
 		}
 		m, ok := s.missions.Get(mud.MissionName)
-		if !ok || !s.groupsOverlap(m.Groups, groups) {
+		if !ok || !s.acceptsFederated(m, groups) {
 			return false
 		}
 		var removedRes []Resource
@@ -868,7 +880,7 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 				if idx < 0 {
 					continue
 				}
-				res, ok := s.res.Get(x.Contents[idx].UID)
+				res, ok := s.missionFile(x.Contents[idx])
 				if !ok {
 					res = Resource{UID: x.Contents[idx].UID, Hash: h}
 				}
@@ -918,10 +930,13 @@ func (s *Server) rolLog(lu rolLogUpdate, groups []string) bool {
 	if id == "" {
 		return false
 	}
+	if lu.Type == "DELETE_LOG_ENTRY" && !s.Config().Federation.AllowDelete {
+		return false
+	}
 	changed := false
 	for _, name := range lu.LogEntry.MissionNames {
 		m, ok := s.missions.Get(name)
-		if !ok || !s.groupsOverlap(m.Groups, groups) {
+		if !ok || !s.acceptsFederated(m, groups) {
 			continue
 		}
 		m, _ = s.missions.Update(m.Name, func(x *Mission) error {
@@ -979,50 +994,23 @@ func (s *Server) rolResource(src *Client, op string, params []byte, payload []ta
 		if len(payload) == 0 || int64(len(payload[0].Data)) > s.uploadLimit() {
 			return false
 		}
-		got, err := s.res.Blobs().PutBytes(payload[0].Data)
-		if err != nil {
-			return false
-		}
+		data := payload[0].Data
+		sum := sha256.Sum256(data)
+		got := hex.EncodeToString(sum[:])
 		if hash != "" && got != hash {
 			s.log.Warn("federated file does not match its hash, ignoring it", "from", src.Name, "name", rr.Name)
-			if _, ok := s.res.Get(got); !ok {
-				s.res.Blobs().Delete(got)
-			}
 			return false
 		}
-		if existing, ok := s.res.Get(got); ok && existing.Hash == got {
+		shared := func(r Resource) bool { return s.sharesGroup(r, groups) }
+		if _, ok := s.res.Find(got, shared); ok {
 			return false
 		}
-		res := Resource{
-			UID:        firstNonEmpty(rr.UID, got),
-			Hash:       got,
-			Name:       firstNonEmpty(rr.Name, rr.Filename, got),
-			MIMEType:   firstNonEmpty(rr.MIMEType, "application/octet-stream"),
-			Size:       int64(len(payload[0].Data)),
-			Keywords:   rr.Keywords,
-			Tool:       rr.Tool,
-			CreatorUID: rr.CreatorUID,
-			Submitter:  rr.Submitter,
-			Submitted:  parseROLTime(rr.SubmissionTime),
-			Groups:     groups,
-			Expiration: -1,
-		}
-		if res.Keywords == nil {
-			res.Keywords = []string{}
-		}
-		if res.Submitted.IsZero() {
-			res.Submitted = time.Now().UTC()
-		}
-		if rr.Expiration != nil && *rr.Expiration != 0 {
-			res.Expiration = *rr.Expiration
-		}
-		if rr.Latitude != nil && rr.Longitude != nil {
-			res.Lat, res.Lon = *rr.Latitude, *rr.Longitude
-			if rr.Altitude != nil {
-				res.Alt = *rr.Altitude
-			}
-		}
-		if err := s.res.Put(res); err != nil {
+		sameFile := func(old Resource) bool { return old.Hash == got && shared(old) }
+		res, err := s.res.Add(bytes.NewReader(data), 0, sameFile, func(string, int64) (Resource, error) {
+			return federatedFile(rr, got, groups), nil
+		})
+		if err != nil {
+			s.log.Warn("could not save a federated file", "from", src.Name, "name", rr.Name, "err", err)
 			return false
 		}
 		s.log.Info("federated file received", "name", res.Name, "size", res.Size, "from", src.Name)
@@ -1031,12 +1019,12 @@ func (s *Server) rolResource(src *Client, op string, params []byte, payload []ta
 		if !store.ValidHash(hash) {
 			return false
 		}
-		res, ok := s.res.Get(hash)
+		res, ok := s.res.Find(hash, func(r Resource) bool { return s.sharesGroup(r, groups) })
 		if !ok {
 			return false
 		}
 		_, err := s.res.Update(res.UID, func(x *Resource) {
-			if rr.Expiration != nil && *rr.Expiration != 0 {
+			if rr.Expiration != nil && *rr.Expiration != 0 && s.mayShorten(x.Expiration, *rr.Expiration) {
 				x.Expiration = *rr.Expiration
 			}
 			if len(rr.Keywords) > 0 {
@@ -1055,6 +1043,41 @@ func (s *Server) rolResource(src *Client, op string, params []byte, payload []ta
 		return err == nil
 	}
 	return false
+}
+
+// federatedFile is the record of a file a federate sent.
+func federatedFile(rr rolResource, hash string, groups []string) Resource {
+	res := Resource{
+		UID:        firstNonEmpty(rr.UID, hash),
+		Name:       safeFileName(firstNonEmpty(rr.Name, rr.Filename, hash)),
+		MIMEType:   firstNonEmpty(rr.MIMEType, "application/octet-stream"),
+		Keywords:   rr.Keywords,
+		Tool:       rr.Tool,
+		CreatorUID: rr.CreatorUID,
+		Submitter:  rr.Submitter,
+		Submitted:  parseROLTime(rr.SubmissionTime),
+		Groups:     groups,
+		Expiration: -1,
+	}
+	if store.ValidHash(strings.ToLower(res.UID)) {
+		res.UID = hash
+	}
+	if res.Keywords == nil {
+		res.Keywords = []string{}
+	}
+	if res.Submitted.IsZero() {
+		res.Submitted = time.Now().UTC()
+	}
+	if rr.Expiration != nil && *rr.Expiration != 0 {
+		res.Expiration = *rr.Expiration
+	}
+	if rr.Latitude != nil && rr.Longitude != nil {
+		res.Lat, res.Lon = *rr.Latitude, *rr.Longitude
+		if rr.Altitude != nil {
+			res.Alt = *rr.Altitude
+		}
+	}
+	return res
 }
 
 type rolDataFeed struct {
@@ -1166,7 +1189,7 @@ func (s *Server) rolDataFeed(op string, params []byte, groups []string) bool {
 		return op != "delete"
 	}
 	m, ok := s.missions.Get(md.MissionName)
-	if !ok || !s.groupsOverlap(m.Groups, groups) {
+	if !ok || !s.acceptsFederated(m, groups) {
 		return false
 	}
 	switch op {
@@ -1199,7 +1222,7 @@ func (s *Server) rolMapLayer(params []byte, groups []string) bool {
 		return false
 	}
 	m, ok := s.missions.Get(mu.MissionName)
-	if !ok || !s.groupsOverlap(m.Groups, groups) {
+	if !ok || !s.acceptsFederated(m, groups) {
 		return false
 	}
 	switch mu.Type {

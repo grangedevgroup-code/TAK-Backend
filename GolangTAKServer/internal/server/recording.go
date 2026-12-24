@@ -17,9 +17,10 @@ import (
 const recordingStopTimeout = 20 * time.Second
 
 type recorder struct {
-	stop  chan struct{}
-	once  sync.Once
-	since time.Time
+	stream *media.Stream
+	stop   chan struct{}
+	once   sync.Once
+	since  time.Time
 }
 
 func (r *recorder) halt() { r.once.Do(func() { close(r.stop) }) }
@@ -57,9 +58,19 @@ func (s *Server) startRecording(st *media.Stream) bool {
 	if s.live == nil {
 		return false
 	}
-	rec := &recorder{stop: make(chan struct{}), since: time.Now()}
-	if _, loaded := s.live.recorders.LoadOrStore(st.Name, rec); loaded {
-		return false
+	rec := &recorder{stream: st, stop: make(chan struct{}), since: time.Now()}
+	for {
+		current, loaded := s.live.recorders.LoadOrStore(st.Name, rec)
+		if !loaded {
+			break
+		}
+		if current.(*recorder).stream == st {
+			return false
+		}
+		// The recorder of an earlier stream at this path is still closing its file.
+		if s.live.recorders.CompareAndSwap(st.Name, current, rec) {
+			break
+		}
 	}
 	s.wg.Add(1)
 	go func() {
@@ -120,7 +131,7 @@ func (s *Server) recordSegment(st *media.Stream, l *media.Live, rec *recorder, l
 	}
 	start := time.Now().UTC()
 	dir := filepath.Join(s.recordingsDir(), filepath.FromSlash(st.Name))
-	file := filepath.Join(dir, start.Format("20060102-150405")+".mp4")
+	file := filepath.Join(dir, start.Format("20060102-150405.000")+".mp4")
 	w, err := media.NewMP4Writer(file, sps, pps, info)
 	if err != nil {
 		s.log.Error("recording failed", "path", st.Name, "err", err)

@@ -19,10 +19,33 @@ type oauthClaims struct {
 	Exp int64  `json:"exp"`
 	Iat int64  `json:"iat"`
 	Jti string `json:"jti"`
+
+	// FullSignIn is set when the token came from a sign-in with every step the account uses.
+	FullSignIn bool `json:"full_sign_in,omitempty"`
+
+	// Stamp ties the token to the password in use when it was issued.
+	Stamp string `json:"pwd_stamp,omitempty"`
 }
 
-func (s *Server) signOAuthToken(user string, ttl time.Duration) (string, oauthClaims) {
+// oauthIdentity is the user a token stands for, unless the account's password changed since.
+func (s *Server) oauthIdentity(c oauthClaims) (*Identity, error) {
+	u, ok := s.dir.User(c.Sub)
+	if !ok {
+		return nil, ErrNoUser
+	}
+	if c.Stamp != "" && c.Stamp != passwordStamp(u) {
+		return nil, errors.New("the password changed after this token was issued; sign in again")
+	}
+	via := viaOAuthPassword
+	if c.FullSignIn {
+		via = viaOAuth
+	}
+	return s.dir.Identity(c.Sub, via)
+}
+
+func (s *Server) signOAuthToken(user string, ttl time.Duration, fullSignIn bool) (string, oauthClaims) {
 	now := time.Now()
+	u, _ := s.dir.User(user)
 	c := oauthClaims{
 		Sub: user,
 		Aud: oauthAudience,
@@ -30,6 +53,9 @@ func (s *Server) signOAuthToken(user string, ttl time.Duration) (string, oauthCl
 		Exp: now.Add(ttl).Unix(),
 		Iat: now.Unix(),
 		Jti: NewSecret(tokenIDBytes),
+
+		FullSignIn: fullSignIn,
+		Stamp:      passwordStamp(u),
 	}
 	payload, _ := json.Marshal(c)
 	for len(payload)%3 != 0 {
@@ -85,7 +111,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 			)
 			return
 		}
-		if _, err := s.dir.Identity(c.Sub, "oauth"); err != nil {
+		if _, err := s.oauthIdentity(c); err != nil {
 			writeJSON(
 				w,
 				http.StatusBadRequest,
@@ -93,7 +119,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 			)
 			return
 		}
-		s.writeOAuth(w, c.Sub)
+		s.writeOAuth(w, c.Sub, c.FullSignIn)
 		return
 	default:
 		writeJSON(
@@ -117,12 +143,12 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("oauth sign-in", "user", id.Name, "remote", requestIP(r))
-	s.writeOAuth(w, id.Name)
+	s.writeOAuth(w, id.Name, false)
 }
 
-func (s *Server) writeOAuth(w http.ResponseWriter, user string) {
-	tok, c := s.signOAuthToken(user, oauthTTL)
-	refresh, rc := s.signOAuthToken(user, 7*24*time.Hour)
+func (s *Server) writeOAuth(w http.ResponseWriter, user string, fullSignIn bool) {
+	tok, c := s.signOAuthToken(user, oauthTTL, fullSignIn)
+	refresh, rc := s.signOAuthToken(user, 7*24*time.Hour, fullSignIn)
 	s.oidc.record(c, "TAK Server", false)
 	s.oidc.record(rc, "TAK Server", true)
 	writeJSON(

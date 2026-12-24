@@ -172,7 +172,7 @@ func (s *Server) resolveIdentity(r *http.Request) (*Identity, *Session, error) {
 				break
 			}
 			if c, err := s.parseOAuthToken(cred); err == nil {
-				id, err := s.dir.Identity(c.Sub, "oauth")
+				id, err := s.oauthIdentity(c)
 				return id, nil, err
 			}
 			if looksLikeJWT(cred) && s.Config().OAuth.usable() {
@@ -232,12 +232,15 @@ func challenge(w http.ResponseWriter, msg string) {
 	writeText(w, http.StatusUnauthorized, msg)
 }
 
+const secondStepMessage = "this account uses two-step sign-in; sign in on the dashboard with the second step"
+
 type access int
 
 const (
 	accessAny access = iota
 	accessMarti
 	accessUser
+	accessFull
 	accessAdmin
 )
 
@@ -265,6 +268,15 @@ func (s *Server) guard(level access, h http.HandlerFunc) http.HandlerFunc {
 		case accessUser:
 			if id == nil || id.Anon {
 				deny(w, r, "sign in with your user name and password")
+				return
+			}
+		case accessFull:
+			if id == nil || id.Anon {
+				deny(w, r, "sign in with your user name and password")
+				return
+			}
+			if id.PasswordOnly {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": secondStepMessage})
 				return
 			}
 		case accessAdmin:

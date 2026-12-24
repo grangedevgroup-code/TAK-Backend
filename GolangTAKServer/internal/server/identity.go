@@ -66,6 +66,9 @@ type CertRecord struct {
 	Subject   string    `json:"subject,omitempty"`
 	Issuer    string    `json:"issuer,omitempty"`
 	DER       []byte    `json:"der,omitempty"`
+
+	// PasswordOnly marks a certificate issued to a sign-in that skipped the second step.
+	PasswordOnly bool `json:"passwordOnly,omitempty"`
 }
 
 func newCertRecord(cert *x509.Certificate, clientUID, source string) CertRecord {
@@ -198,6 +201,22 @@ type Identity struct {
 	Anon    bool
 	TokenID string
 	Link    bool
+
+	// PasswordOnly is set when the account has a second sign-in step and this sign-in skipped it.
+	PasswordOnly bool
+}
+
+// How an identity signed in, where the password kinds skip the second step.
+const (
+	viaPassword      = "password"
+	viaOAuth         = "oauth"
+	viaOAuthPassword = "oauth-password"
+	viaCert          = "cert"
+)
+
+func (id *Identity) requireSecondStep() {
+	id.PasswordOnly = true
+	id.Admin = false
 }
 
 type Session struct {
@@ -206,7 +225,13 @@ type Session struct {
 	Admin   bool
 	Expires time.Time
 	CSRF    string
+	stamp   string
 }
+
+// passwordStamp changes with the account's password, so sessions and tokens made before the change stop working.
+func passwordStamp(u User) string { return tokenHash(u.Hash)[:passwordStampChars] }
+
+const passwordStampChars = 16
 
 type verifyEntry struct {
 	digest  [32]byte
@@ -222,6 +247,7 @@ type Directory struct {
 	mu       sync.RWMutex
 	bits     map[string]int
 	names    map[int]string
+	retired  map[int]bool
 	revSet   map[string]bool
 	vmu      sync.Mutex
 	verified map[string]verifyEntry
@@ -243,7 +269,7 @@ type ExternalAuth struct {
 }
 
 func OpenDirectory(dir, anonGroup string) (*Directory, error) {
-	d := &Directory{anon: anonGroup, bits: map[string]int{}, names: map[int]string{}, revSet: map[string]bool{},
+	d := &Directory{anon: anonGroup, bits: map[string]int{}, names: map[int]string{}, retired: map[int]bool{}, revSet: map[string]bool{},
 		verified: map[string]verifyEntry{}, sessions: map[string]*Session{}, limiter: newLimiter(10, 10*time.Minute)}
 	var err error
 	if d.users, err = store.Open[User](filepath.Join(dir, "users.jsonl"), true); err != nil {
@@ -278,6 +304,15 @@ func (d *Directory) Close() {
 	d.revoked.Close()
 }
 
+// freeBit is the lowest bit no group has used since the start, as older messages may still carry a deleted one.
+func (d *Directory) freeBit() int {
+	for bit := 0; ; bit++ {
+		if _, used := d.names[bit]; !used && !d.retired[bit] {
+			return bit
+		}
+	}
+}
+
 func (d *Directory) EnsureGroup(name, desc string, system bool) (Group, error) {
 	name = strings.TrimSpace(name)
 	if !validGroup.MatchString(name) {
@@ -288,13 +323,7 @@ func (d *Directory) EnsureGroup(name, desc string, system bool) (Group, error) {
 	if g, ok := d.groups.Get(name); ok {
 		return g, nil
 	}
-	bit := 0
-	for {
-		if _, used := d.names[bit]; !used {
-			break
-		}
-		bit++
-	}
+	bit := d.freeBit()
 	g := Group{Name: name, Description: desc, Bit: bit, Created: time.Now().UTC(), System: system}
 	if err := d.groups.Put(name, g); err != nil {
 		return Group{}, err
@@ -332,6 +361,7 @@ func (d *Directory) DeleteGroup(name string) error {
 	d.mu.Lock()
 	delete(d.bits, name)
 	delete(d.names, g.Bit)
+	d.retired[g.Bit] = true
 	d.mu.Unlock()
 	return d.groups.Delete(name)
 }
@@ -385,7 +415,11 @@ func activeList(all []string, inactive []string, dir string) []string {
 func (d *Directory) identityFor(u User, via string) *Identity {
 	in := activeList(u.In, u.Inactive, DirIn)
 	out := activeList(u.Out, u.Inactive, DirOut)
-	return &Identity{Name: u.Name, Admin: u.Admin, Via: via, In: d.Mask(in), Out: d.Mask(out), Link: u.Link}
+	id := &Identity{Name: u.Name, Admin: u.Admin, Via: via, In: d.Mask(in), Out: d.Mask(out), Link: u.Link}
+	if u.TwoFactor != "" && (via == viaPassword || via == viaOAuthPassword) {
+		id.requireSecondStep()
+	}
+	return id
 }
 
 func (d *Directory) Identity(name, via string) (*Identity, error) {
@@ -704,7 +738,7 @@ func (d *Directory) CheckPassword(ip, name, pw string) (*Identity, error) {
 		e, cached := d.verified[name]
 		d.vmu.Unlock()
 		if cached && time.Now().Before(e.expires) && subtle.ConstantTimeCompare(e.digest[:], dg[:]) == 1 {
-			return d.identityFor(u, "password"), nil
+			return d.identityFor(u, viaPassword), nil
 		}
 		if u.Hash != "" && checkHash(u.Hash, pw) {
 			d.vmu.Lock()
@@ -716,7 +750,7 @@ func (d *Directory) CheckPassword(ip, name, pw string) (*Identity, error) {
 					return x, ok, nil
 				})
 			}
-			return d.identityFor(u, "password"), nil
+			return d.identityFor(u, viaPassword), nil
 		}
 		if id, err := d.useToken(pw, name, "enroll"); err == nil {
 			return id, nil
@@ -726,11 +760,11 @@ func (d *Directory) CheckPassword(ip, name, pw string) (*Identity, error) {
 	}
 	if d.External != nil && (!ok || (!u.Disabled && (u.External || u.Hash == ""))) && validName.MatchString(name) {
 		if res, err := d.External(name, pw); err == nil {
-			if id, err := d.externalLogin(name, res); err == nil {
+			if _, err := d.externalLogin(name, res); err == nil {
 				d.vmu.Lock()
 				d.verified[name] = verifyEntry{digest: digest(name, pw), expires: time.Now().Add(passwordCacheTTL)}
 				d.vmu.Unlock()
-				return id, nil
+				return d.Identity(name, viaPassword)
 			}
 		}
 	}
@@ -750,6 +784,9 @@ func (d *Directory) externalLogin(name string, res *ExternalAuth) (*Identity, er
 	u, err := d.users.Update(name, func(cur User, exists bool) (User, bool, error) {
 		if exists && !cur.External && cur.Hash != "" {
 			return cur, true, errors.New("a local account with this name exists")
+		}
+		if exists && cur.Disabled {
+			return cur, true, errors.New("this account is turned off")
 		}
 		if !exists {
 			cur = User{Name: name, Created: now}
@@ -855,11 +892,14 @@ func (d *Directory) useToken(secret, user, kind string) (*Identity, error) {
 	return nil, errors.New("the API token is not valid; create a new one in the web console")
 }
 
-func (d *Directory) ConsumeToken(id string) {
-	d.tokens.Update(id, func(x Token, ok bool) (Token, bool, error) {
-		if !ok {
+// ConsumeToken counts one use of a token and reports whether a use was left.
+func (d *Directory) ConsumeToken(id string) bool {
+	left := false
+	_, err := d.tokens.Update(id, func(x Token, ok bool) (Token, bool, error) {
+		if !ok || (x.MaxUses > 0 && x.Uses >= x.MaxUses) {
 			return x, false, nil
 		}
+		left = true
 		x.Uses++
 		x.LastUsed = time.Now().UTC()
 		if x.MaxUses > 0 && x.Uses >= x.MaxUses {
@@ -867,6 +907,7 @@ func (d *Directory) ConsumeToken(id string) {
 		}
 		return x, true, nil
 	})
+	return left && err == nil
 }
 
 func (d *Directory) CheckToken(ip, secret string) (*Identity, error) {
@@ -887,6 +928,7 @@ func (d *Directory) NewSession(u User, ttl time.Duration) *Session {
 		Admin:   u.Admin,
 		Expires: time.Now().Add(ttl),
 		CSRF:    NewSecret(csrfTokenBytes),
+		stamp:   passwordStamp(u),
 	}
 	d.smu.Lock()
 	for id, x := range d.sessions {
@@ -903,11 +945,26 @@ func (d *Directory) SessionFor(id string) (*Session, bool) {
 	d.smu.Lock()
 	defer d.smu.Unlock()
 	s, ok := d.sessions[id]
-	if !ok || time.Now().After(s.Expires) {
+	if !ok {
+		return nil, false
+	}
+	u, exists := d.users.Get(s.User)
+	if !exists || time.Now().After(s.Expires) || s.stamp != passwordStamp(u) {
 		delete(d.sessions, id)
 		return nil, false
 	}
 	return s, true
+}
+
+// keepSession lets one session outlive the password change it made.
+func (d *Directory) keepSession(id string) {
+	d.smu.Lock()
+	defer d.smu.Unlock()
+	if s, ok := d.sessions[id]; ok {
+		if u, exists := d.users.Get(s.User); exists {
+			s.stamp = passwordStamp(u)
+		}
+	}
 }
 
 func (d *Directory) EndSession(id string) {

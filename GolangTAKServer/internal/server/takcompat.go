@@ -192,7 +192,6 @@ func (s *Server) martiUserManagement(w http.ResponseWriter, r *http.Request) {
 			s.umError(w, err)
 			return
 		}
-		s.refreshUserIdentity(m.Username)
 		w.WriteHeader(http.StatusOK)
 	case action == "update-group-users" && r.Method == http.MethodPut:
 		var m struct {
@@ -225,7 +224,6 @@ func (s *Server) martiUserManagement(w http.ResponseWriter, r *http.Request) {
 				s.umError(w, fmt.Errorf("could not save the groups of user %s: %w", u.Name, err))
 				return
 			}
-			s.refreshUserIdentity(u.Name)
 		}
 		w.WriteHeader(http.StatusOK)
 	case action == "delete-user" && r.Method == http.MethodDelete:
@@ -277,23 +275,6 @@ func setMember(list []string, g string, want bool) []string {
 		return slices.DeleteFunc(slices.Clone(list), func(x string) bool { return x == g })
 	}
 	return list
-}
-
-func (s *Server) refreshUserIdentity(name string) {
-	id, err := s.dir.Identity(name, "")
-	if err != nil {
-		return
-	}
-	for _, c := range s.hub.Clients() {
-		if c.User() == name && !c.Relay {
-			cur := c.Identity()
-			if cur != nil && cur.Cert == nil && cur.TokenID == "" {
-				nid := *id
-				nid.Via = cur.Via
-				c.SetIdentity(&nid)
-			}
-		}
-	}
 }
 
 type repeatable struct {
@@ -372,12 +353,20 @@ func (s *Server) martiRepeaterPeriod(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// mayCancelAlert reports whether a caller raised this alert or administers the server.
+func (s *Server) mayCancelAlert(id *Identity, alert *Message) bool {
+	if author := alert.Author; author != nil {
+		return id.Admin || signedInAs(id, author.Name) || (author.Anon && id.Anon)
+	}
+	return id.Admin || (alert.Source != nil && !alert.Source.Relay && s.isOwnDevice(id, alert.Source))
+}
+
 func (s *Server) martiRepeaterRemove(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	removed := false
 	for _, m := range s.hub.Emergencies() {
 		if m.Event.UID == uid {
-			if !identityOf(r).Admin && !m.Everyone && !s.visibleTo(identityOf(r), m.Groups) {
+			if !s.mayCancelAlert(identityOf(r), m) {
 				break
 			}
 			cancel := cot.New(cot.NewUID(), "b-a-o-can", "h-e", time.Minute)
@@ -499,7 +488,7 @@ func (s *Server) martiPagedMissions(w http.ResponseWriter, r *http.Request) {
 	end := min(start+size, len(list))
 	data := []map[string]any{}
 	for _, m := range list[start:end] {
-		data = append(data, s.missionJSON(m, missionOpts{}))
+		data = append(data, s.listedMission(r, m))
 	}
 	env := s.envelope("Mission", data)
 	env["total"] = len(list)
@@ -654,8 +643,8 @@ func (s *Server) videoPut(w http.ResponseWriter, r *http.Request) {
 	} else {
 		f.Groups, f.Creator = s.identityGroups(id), id.Name
 	}
-	if err := s.videos.Put(f); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	if err := s.saveFeed(id, f); err != nil {
+		writeJSON(w, feedSaveStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, s.videoJSON(f))

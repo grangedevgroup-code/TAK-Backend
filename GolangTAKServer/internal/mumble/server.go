@@ -64,6 +64,7 @@ const (
 	adminPerms = userPerms | permWrite | permMuteDeafen | permMove | permKick
 
 	maxMessageBytes   = 8 << 20
+	maxSignInBytes    = 64 << 10
 	maxTextChars      = 5000
 	maxImageTextChars = 131072
 	maxCommentChars   = 5000
@@ -72,6 +73,7 @@ const (
 
 	acceptRetryPause     = 50 * time.Millisecond
 	handshakeTimeout     = 15 * time.Second
+	signInTimeout        = 30 * time.Second
 	idleReadTimeout      = 45 * time.Second
 	writeTimeout         = 15 * time.Second
 	maxNameChars         = 128
@@ -92,6 +94,8 @@ type Identity struct {
 	Name   string
 	Groups []string
 	Admin  bool
+	// Guest is set for people without an account, who never replace someone already connected.
+	Guest bool
 }
 
 type AuthFunc func(user, pass, remote string) (*Identity, error)
@@ -140,8 +144,8 @@ type user struct {
 	nc        net.Conn
 	session   uint32
 	name      string
-	groups    []string
-	admin     bool
+	guest     bool
+	access    atomic.Pointer[access]
 	channel   uint32
 	selfMute  bool
 	selfDeaf  bool
@@ -158,6 +162,22 @@ type user struct {
 	crypt     *cryptState
 	udpAddr   atomic.Pointer[net.UDPAddr]
 	opus      bool
+}
+
+// access is what a user may do, replaced as a whole when the account changes.
+type access struct {
+	groups []string
+	admin  bool
+}
+
+func (u *user) isAdmin() bool {
+	a := u.access.Load()
+	return a != nil && a.admin
+}
+
+func (u *user) inGroup(name string) bool {
+	a := u.access.Load()
+	return a != nil && slices.Contains(a.groups, name)
 }
 
 func NewServer(name string) *Server {
@@ -186,7 +206,9 @@ func (s *Server) SetChannels(list []Channel) {
 	var added []*Channel
 	for _, c := range list {
 		if old, ok := byName[c.Name]; ok {
-			old.Description, old.Group, old.Position = c.Description, c.Group, c.Position
+			changed := *old
+			changed.Description, changed.Group, changed.Position = c.Description, c.Group, c.Position
+			s.channels[old.ID] = &changed
 			keep[old.ID] = true
 			continue
 		}
@@ -263,6 +285,38 @@ func (s *Server) Users() []UserInfo {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// Refresh applies a changed account to its connected users, or disconnects them when the account is gone.
+func (s *Server) Refresh(name string, id *Identity) {
+	s.mu.Lock()
+	var gone, moved []*user
+	for _, u := range s.users {
+		if u.guest || !strings.EqualFold(u.name, name) {
+			continue
+		}
+		if id == nil {
+			gone = append(gone, u)
+			continue
+		}
+		u.access.Store(&access{groups: id.Groups, admin: id.Admin && u.isAdmin()})
+		if c, ok := s.channels[u.channel]; ok && !s.canEnter(u, c) {
+			u.channel = 0
+			moved = append(moved, u)
+		}
+		for cid := range u.listening {
+			if c, ok := s.channels[cid]; !ok || !s.canEnter(u, c) {
+				delete(u.listening, cid)
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, u := range gone {
+		s.Kick(u.session, "your account changed; sign in again")
+	}
+	for _, u := range moved {
+		s.broadcast(msgUserState, pbBuf(nil).Uint(userStateSession, uint64(u.session)).Uint(userStateChannel, 0))
+	}
 }
 
 func (s *Server) Kick(session uint32, reason string) bool {
@@ -360,14 +414,14 @@ func (s *Server) broadcast(typ uint16, payload []byte) {
 }
 
 func (s *Server) canEnter(u *user, c *Channel) bool {
-	return c.Group == "" || u.admin || slices.Contains(u.groups, c.Group)
+	return c.Group == "" || u.isAdmin() || u.inGroup(c.Group)
 }
 
 func (s *Server) perms(u *user, c *Channel) uint64 {
 	if !s.canEnter(u, c) {
 		return permTraverse
 	}
-	if u.admin {
+	if u.isAdmin() {
 		return adminPerms
 	}
 	return userPerms
@@ -450,14 +504,18 @@ func (s *Server) serveConn(nc net.Conn) {
 	)
 	authed := false
 	for {
-		nc.SetReadDeadline(time.Now().Add(idleReadTimeout))
+		deadline := time.Now().Add(idleReadTimeout)
+		if !authed {
+			deadline = u.since.Add(signInTimeout)
+		}
+		nc.SetReadDeadline(deadline)
 		var hdr [6]byte
 		if _, err := io.ReadFull(br, hdr[:]); err != nil {
 			return
 		}
 		typ := binary.BigEndian.Uint16(hdr[:])
 		n := binary.BigEndian.Uint32(hdr[2:])
-		if n > maxMessageBytes {
+		if n > maxMessageBytes || (!authed && n > maxSignInBytes) {
 			return
 		}
 		payload := make([]byte, n)
@@ -531,6 +589,12 @@ func validName(n string) bool {
 	return true
 }
 
+func sameHost(a, b net.Conn) bool {
+	first, _, err1 := net.SplitHostPort(a.RemoteAddr().String())
+	second, _, err2 := net.SplitHostPort(b.RemoteAddr().String())
+	return err1 == nil && err2 == nil && first == second
+}
+
 func (s *Server) authenticate(u *user, payload []byte) bool {
 	m, err := pbParse(payload)
 	if err != nil {
@@ -548,7 +612,8 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 		s.Log.Warn("voice sign-in failed", "user", name, "remote", u.nc.RemoteAddr().String())
 		return false
 	}
-	u.name, u.groups, u.admin = id.Name, id.Groups, id.Admin
+	u.name, u.guest = id.Name, id.Guest
+	u.access.Store(&access{groups: id.Groups, admin: id.Admin})
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -559,6 +624,11 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 		if strings.EqualFold(o.name, u.name) {
 			old = o
 		}
+	}
+	if old != nil && u.guest && !(old.guest && sameHost(old.nc, u.nc)) {
+		s.mu.Unlock()
+		s.reject(u, rejectUsernameInUse, "someone with this name is already connected")
+		return false
 	}
 	if old == nil && s.MaxUsers > 0 && len(s.users) >= s.MaxUsers {
 		s.mu.Unlock()
@@ -574,6 +644,10 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 		chans = append(chans, c)
 	}
 	others := s.userList()
+	states := map[*user][]byte{}
+	for _, o := range others {
+		states[o] = o.state(true)
+	}
 	s.mu.Unlock()
 	if old != nil {
 		old.sendNow(
@@ -608,10 +682,10 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 	}
 	for _, o := range others {
 		if o != u {
-			u.send(msgUserState, o.state(true))
+			u.send(msgUserState, states[o])
 		}
 	}
-	mine := u.state(true)
+	mine := states[u]
 	for _, o := range others {
 		o.send(msgUserState, mine)
 	}
@@ -672,6 +746,8 @@ func (s *Server) handle(u *user, typ uint16, payload []byte) error {
 		}
 		u.send(msgPing, b)
 	case msgUDPTunnel:
+		// Voice sent over TCP means the UDP path stopped working.
+		u.udpAddr.Store(nil)
 		s.voice(u, payload, false)
 	case msgUserState:
 		return s.userState(u, payload)
@@ -703,7 +779,7 @@ func (s *Server) handle(u *user, typ uint16, payload []byte) error {
 		s.mu.Lock()
 		if len(t.sessions)+len(t.channels) == 0 {
 			delete(u.targets, id)
-		} else if len(u.targets) < maxVoiceTargetID {
+		} else {
 			u.targets[id] = t
 		}
 		s.mu.Unlock()
@@ -726,7 +802,10 @@ func (s *Server) handle(u *user, typ uint16, payload []byte) error {
 			copy(u.crypt.decryptIV[:], civ)
 			u.crypt.mu.Unlock()
 		} else {
-			u.send(msgCryptSetup, pbBuf(nil).Bytes(cryptSetupServerNonce, u.crypt.encryptIV[:]))
+			u.crypt.mu.Lock()
+			nonce := slices.Clone(u.crypt.encryptIV[:])
+			u.crypt.mu.Unlock()
+			u.send(msgCryptSetup, pbBuf(nil).Bytes(cryptSetupServerNonce, nonce))
 		}
 	case msgUserStats:
 		m, _ := pbParse(payload)
@@ -776,7 +855,7 @@ func (s *Server) handle(u *user, typ uint16, payload []byte) error {
 		msgChannelRemove,
 		msgContextAction,
 		msgUserRemove:
-		if typ == msgUserRemove && u.admin {
+		if typ == msgUserRemove && u.isAdmin() {
 			m, _ := pbParse(payload)
 			s.Kick(uint32(m.uint(userRemoveSession)), firstNonEmpty(m.str(userRemoveReason), "removed by "+u.name))
 			return nil
@@ -819,7 +898,7 @@ func (s *Server) userState(u *user, payload []byte) error {
 		return nil
 	}
 	self := t == u
-	if !self && !u.admin {
+	if !self && !u.isAdmin() {
 		s.mu.Unlock()
 		u.send(
 			msgPermissionDenied,
@@ -870,12 +949,12 @@ func (s *Server) userState(u *user, payload []byte) error {
 		out = out.Bool(userStateSelfDeaf, t.selfDeaf)
 		changed = true
 	}
-	if u.admin && !self && m.has(userStateMute) {
+	if u.isAdmin() && !self && m.has(userStateMute) {
 		t.mute = m.bool(userStateMute)
 		out = out.Bool(userStateMute, t.mute)
 		changed = true
 	}
-	if u.admin && !self && m.has(userStateDeaf) {
+	if u.isAdmin() && !self && m.has(userStateDeaf) {
 		t.deaf = m.bool(userStateDeaf)
 		out = out.Bool(userStateDeaf, t.deaf)
 		changed = true
@@ -910,11 +989,15 @@ func (s *Server) userState(u *user, payload []byte) error {
 	return nil
 }
 
-func (s *Server) channelTree(id uint32, out map[uint32]bool) {
+// channelTree adds a channel and the channels below it that the user may enter.
+func (s *Server) channelTree(u *user, id uint32, out map[uint32]bool) {
+	if c, ok := s.channels[id]; !ok || !s.canEnter(u, c) {
+		return
+	}
 	out[id] = true
 	for _, c := range s.channels {
 		if c.ID != 0 && c.Parent == id && !out[c.ID] {
-			s.channelTree(c.ID, out)
+			s.channelTree(u, c.ID, out)
 		}
 	}
 }
@@ -944,7 +1027,7 @@ func (s *Server) textMessage(u *user, payload []byte) {
 		chans[uint32(cid)] = true
 	}
 	for _, cid := range m.uints(textMessageTree) {
-		s.channelTree(uint32(cid), chans)
+		s.channelTree(u, uint32(cid), chans)
 	}
 	for cid := range chans {
 		c, ok := s.channels[cid]
@@ -1055,7 +1138,7 @@ func (s *Server) voice(u *user, data []byte, viaUDP bool) {
 		for _, cid := range t.channels {
 			if c, ok := s.channels[cid]; ok && s.canEnter(u, c) {
 				if t.children {
-					s.channelTree(cid, chans)
+					s.channelTree(u, cid, chans)
 				} else {
 					chans[cid] = true
 				}

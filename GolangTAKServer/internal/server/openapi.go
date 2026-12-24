@@ -258,6 +258,9 @@ func (s *Server) openAPIDocument(r *http.Request) map[string]any {
 				if route.Access == accessAdmin {
 					resp["403"] = map[string]any{"description": "Requires an administrator"}
 					op["x-access"] = "admin"
+				} else if route.Access == accessFull {
+					resp["403"] = map[string]any{"description": "Requires the second sign-in step when the account uses one"}
+					op["x-access"] = "full-sign-in"
 				} else if route.Access == accessUser {
 					op["x-access"] = "user"
 				} else {

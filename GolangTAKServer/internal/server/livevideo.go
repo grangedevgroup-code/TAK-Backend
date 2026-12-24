@@ -121,6 +121,7 @@ func (s *Server) startLiveVideo() error {
 			rtmp = media.NewRTMPServer(reg)
 			rtmp.Auth = s.rtspAuth
 			rtmp.Log = s.log
+			rtmp.MaxConns = s.Config().Limits.MaxClients
 			go rtmp.Serve(ln)
 			s.log.Info("video server listening", "rtmp", video.RTMPPort)
 		}
@@ -351,6 +352,9 @@ func (s *Server) apiStreams(w http.ResponseWriter, r *http.Request) {
 	}
 	sources := []map[string]any{}
 	for _, src := range s.Config().Video.Sources {
+		if !id.Admin && len(src.Groups) > 0 && !s.groupsOverlap(src.Groups, s.identityGroups(id)) {
+			continue
+		}
 		m := map[string]any{"name": src.Name, "path": firstNonEmpty(src.Path, src.Name), "enabled": src.Enabled}
 		if v, ok := s.live.sourceState(src.Name); ok {
 			v.mu.Lock()

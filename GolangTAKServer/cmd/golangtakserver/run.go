@@ -98,7 +98,7 @@ func openServer(dir string, console io.Writer, stop <-chan struct{}, wait time.D
 func logStartupError(dir string, err error) {
 	path := filepath.Join(dir, "logs", "golangtakserver.log")
 	os.MkdirAll(filepath.Dir(path), 0o700)
-	f, ferr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, ferr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if ferr != nil {
 		return
 	}

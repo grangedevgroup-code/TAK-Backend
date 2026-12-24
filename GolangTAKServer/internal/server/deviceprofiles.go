@@ -386,9 +386,9 @@ func (s *Server) devProfileUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) devProfileDelete(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("name")
-	p, ok := s.devProfiles.profiles.Get(key)
+	p, ok := s.devProfiles.byName(key)
 	if !ok {
-		if p, ok = s.devProfiles.byName(key); !ok {
+		if p, ok = s.devProfiles.profiles.Get(key); !ok {
 			writeJSON(w, http.StatusNotFound, s.envelope("error", "no such profile"))
 			return
 		}
@@ -597,37 +597,32 @@ func (s *Server) pushPackage(
 	data []byte,
 	groups, to []string,
 ) (Resource, error) {
-	hash, size, err := s.res.blobs.Put(bytes.NewReader(data), s.uploadLimit())
-	if err != nil {
-		return Resource{}, err
-	}
 	id := identityOf(r)
 	submitter := s.Config().Name
 	if id != nil && id.Name != "" {
 		submitter = id.Name
 	}
-	res := Resource{
-		UID:        hash,
-		Hash:       hash,
-		Name:       fileName,
-		MIMEType:   "application/zip",
-		Size:       size,
-		Keywords:   []string{"missionpackage"},
-		Tool:       "public",
-		CreatorUID: s.UID(),
-		Submitter:  submitter,
-		Submitted:  time.Now().UTC(),
-		Groups:     groups,
-		Expiration: -1,
-		Package:    true,
-	}
-	if old, ok := s.res.db.Get(hash); ok {
-		res.Key = old.Key
-	}
-	if err := s.res.Put(res); err != nil {
+	mine := func(old Resource) bool { return s.canEdit(id, old) && slices.Equal(old.Groups, groups) }
+	res, err := s.res.Add(bytes.NewReader(data), s.uploadLimit(), mine, func(hash string, _ int64) (Resource, error) {
+		return Resource{
+			UID:        hash,
+			Name:       fileName,
+			MIMEType:   "application/zip",
+			Keywords:   []string{"missionpackage"},
+			Tool:       "public",
+			CreatorUID: s.UID(),
+			Submitter:  submitter,
+			Submitted:  time.Now().UTC(),
+			Groups:     groups,
+			Expiration: -1,
+			Package:    true,
+		}, nil
+	})
+	if err != nil {
 		return res, err
 	}
-	url := s.contentURL(r, hash)
+	hash := res.Hash
+	url := s.contentURL(r, res.UID)
 	e := cot.New(cot.NewUID(), "b-f-t-r", "h-e", 10*time.Minute)
 	e.Point.Hae = 0
 	e.Detail.AddNew(
@@ -637,7 +632,7 @@ func (s *Server) pushPackage(
 		"senderUrl",
 		url,
 		"sizeInBytes",
-		itoa(int(size)),
+		itoa(int(res.Size)),
 		"sha256",
 		hash,
 		"senderUid",
@@ -734,14 +729,25 @@ func (s *Server) martiToolProfileFile(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
+// isOwnDevice reports whether a connected device belongs to this caller.
+func (s *Server) isOwnDevice(id *Identity, c *Client) bool {
+	owner := c.Identity()
+	if owner == nil || owner.Anon || owner.Name == "" {
+		return id.Anon
+	}
+	return signedInAs(id, owner.Name)
+}
+
+// clientGroups lists the groups whose profiles a device gets.
 func (s *Server) clientGroups(r *http.Request, clientUID string) []string {
-	if c := s.hub.ByUID(clientUID); c != nil {
+	id := identityOf(r)
+	if id == nil {
+		return nil
+	}
+	if c := s.hub.ByUID(clientUID); c != nil && s.isOwnDevice(id, c) {
 		return s.dir.Names(c.OutMask())
 	}
-	if id := identityOf(r); id != nil {
-		return s.identityGroups(id)
-	}
-	return nil
+	return s.identityGroups(id)
 }
 
 func (s *Server) deviceProfileRouter(w http.ResponseWriter, r *http.Request) {

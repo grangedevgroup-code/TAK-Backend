@@ -18,6 +18,7 @@ func TestMissionCopySendTokenLayersKeywords(t *testing.T) {
 	friend.send(saXML("ANDROID-friend", "FRIEND", 1, 1))
 	time.Sleep(200 * time.Millisecond)
 	base := plainURL(s, "/Marti/api/missions/ops2")
+	headers := map[string]string{"Content-Type": "application/json"}
 	do := func(method, url, body string) (int, string) {
 		t.Helper()
 		var rd *strings.Reader
@@ -26,12 +27,14 @@ func TestMissionCopySendTokenLayersKeywords(t *testing.T) {
 		} else {
 			rd = strings.NewReader("")
 		}
-		st, b := doReq(t, http.DefaultClient, method, url, rd, map[string]string{"Content-Type": "application/json"})
+		st, b := doReq(t, http.DefaultClient, method, url, rd, headers)
 		return st, string(b)
 	}
-	if st, b := do("PUT", base+"?creatorUid=ANDROID-own&password=secret1", ""); st >= 300 {
-		t.Fatalf("create: %d %s", st, b)
+	st, created := do("PUT", base+"?creatorUid=ANDROID-own&password=secret1", "")
+	if st >= 300 {
+		t.Fatalf("create: %d %s", st, created)
 	}
+	headers["Authorization"] = "Bearer " + tokenIn(t, created)
 	hash := uploadPackage(t, s, "plan2", []byte("copy me "+time.Now().String()), "ANDROID-own")
 	if st, b := do("PUT", base+"/contents?creatorUid=ANDROID-own", `{"hashes":["`+hash+`"]}`); st >= 300 {
 		t.Fatalf("contents: %d %s", st, b)
@@ -56,7 +59,7 @@ func TestMissionCopySendTokenLayersKeywords(t *testing.T) {
 		t.Fatalf("keywords not in mission: %s", b)
 	}
 
-	st, b := do("PUT", base+"/layers?creatorUid=ANDROID-own&name=Phase%201&type=GROUP&uid=L1", "")
+	st, b = do("PUT", base+"/layers?creatorUid=ANDROID-own&name=Phase%201&type=GROUP&uid=L1", "")
 	if st != 200 || !strings.Contains(b, `"L1"`) {
 		t.Fatalf("create layer: %d %s", st, b)
 	}
@@ -94,7 +97,7 @@ func TestMissionCopySendTokenLayersKeywords(t *testing.T) {
 		t.Fatalf("delete should remove L1 and its child: %s", b)
 	}
 
-	if st, b := do("GET", base+"/token?password=wrong", ""); st != 403 {
+	if st, b := doReq(t, http.DefaultClient, "GET", base+"/token?password=wrong", nil, nil); st != 403 {
 		t.Fatalf("token with wrong password: %d %s", st, b)
 	}
 	st, b = do("GET", base+"/token?password=secret1", "")
@@ -117,7 +120,7 @@ func TestMissionCopySendTokenLayersKeywords(t *testing.T) {
 	if st, b := do("PUT", base+"/copy?creatorUid=ANDROID-own&copyName=ops2-copy&password=secret1", ""); st != 409 {
 		t.Fatalf("copy over existing: %d %s", st, b)
 	}
-	if st, b := do("GET", plainURL(s, "/Marti/api/missions/ops2-copy/cot"), ""); st != 200 ||
+	if st, b := do("GET", plainURL(s, "/Marti/api/missions/ops2-copy/cot?password=secret1"), ""); st != 200 ||
 		!strings.Contains(b, "ops2-marker") {
 		t.Fatalf("copied cot: %d %s", st, b)
 	}

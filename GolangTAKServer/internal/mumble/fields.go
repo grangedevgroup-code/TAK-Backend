@@ -140,6 +140,7 @@ const (
 const (
 	rejectInvalidUsername = 2
 	rejectWrongPassword   = 3
+	rejectUsernameInUse   = 5
 	rejectServerFull      = 6
 )
 

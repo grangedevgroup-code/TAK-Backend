@@ -20,6 +20,9 @@ const (
 	// Fixed PES header size, and the size of the timestamp that follows it.
 	pesHeaderBytes = 9
 	ptsFieldBytes  = 5
+
+	// The largest video frame kept while its packets arrive.
+	maxPESBytes = 16 << 20
 )
 
 type TSDemuxer struct {
@@ -93,6 +96,10 @@ func (d *TSDemuxer) packet(p []byte) {
 			d.pes[pid] = new(bytes.Buffer)
 		}
 		if buf := d.pes[pid]; buf != nil {
+			if buf.Len()+len(payload) > maxPESBytes {
+				delete(d.pes, pid)
+				return
+			}
 			buf.Write(payload)
 			if b := buf.Bytes(); len(b) >= 6 {
 				if n := int(b[4])<<8 | int(b[5]); n > 0 && len(b) >= 6+n {

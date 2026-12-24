@@ -219,11 +219,10 @@ func (s *Server) missionCount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) copTool() string { return firstNonEmpty(s.Config().VBM.CopTool, "vbm") }
 
 func (s *Server) copMissions(r *http.Request) []Mission {
-	id := identityOf(r)
 	tool := s.copTool()
 	var out []Mission
 	for _, m := range s.missions.All() {
-		if strings.EqualFold(m.Tool, tool) && s.missionVisible(id, m) {
+		if strings.EqualFold(m.Tool, tool) && s.missionReadable(r, m) {
 			out = append(out, m)
 		}
 	}

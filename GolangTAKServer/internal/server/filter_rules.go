@@ -158,30 +158,24 @@ const (
 
 // publishImage saves image bytes as a public file once and returns the URL clients fetch it from.
 func (s *Server) publishImage(uidPrefix, name, mime string, data []byte, keywords []string) (string, bool) {
-	hash, err := s.res.blobs.PutBytes(data)
-	if err != nil {
-		s.log.Warn("could not save an image from a message", "name", name, "err", err)
-		return "", false
-	}
-	uid := uidPrefix + hash
-	if _, ok := s.res.Get(uid); !ok {
-		err := s.res.Put(Resource{
-			UID:        uid,
-			Hash:       hash,
+	keep := func(Resource) bool { return true }
+	res, err := s.res.Add(bytes.NewReader(data), 0, keep, func(hash string, _ int64) (Resource, error) {
+		return Resource{
+			UID:        uidPrefix + hash,
 			Name:       name,
 			MIMEType:   mime,
-			Size:       int64(len(data)),
 			Keywords:   keywords,
 			Tool:       "public",
 			Submitter:  s.Config().Name,
 			Submitted:  time.Now().UTC(),
 			Expiration: -1,
-		})
-		if err != nil {
-			return "", false
-		}
+		}, nil
+	})
+	if err != nil {
+		s.log.Warn("could not save an image from a message", "name", name, "err", err)
+		return "", false
 	}
-	return s.clientContentURL(uid), true
+	return s.clientContentURL(res.UID), true
 }
 
 // jpegThumbnail shrinks an image so its longer side is at most maxSide pixels and encodes it as JPEG.

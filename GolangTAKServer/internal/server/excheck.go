@@ -64,51 +64,55 @@ func (s *Server) ensureExCheckTemplates() {
 	})
 }
 
+var errNotYourChecklist = errors.New("this uid already belongs to someone else's file")
+
+// checklistSaveFailed answers a request whose checklist file could not be saved.
+func checklistSaveFailed(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	if errors.Is(err, errNotYourChecklist) {
+		status = http.StatusForbidden
+	}
+	writeText(w, status, err.Error())
+}
+
+// ownFile lets a user replace only the files they saved.
+func (s *Server) ownFile(id *Identity) func(Resource) bool {
+	return func(old Resource) bool { return s.canEdit(id, old) }
+}
+
+// checklistFile lets everyone who works on a checklist replace the files it lists, and their own.
+func (s *Server) checklistFile(id *Identity, m Mission) func(Resource) bool {
+	return func(old Resource) bool { return m.lists(old.UID) || s.canEdit(id, old) }
+}
+
+func (m Mission) lists(uid string) bool {
+	return slices.ContainsFunc(m.Contents, func(c MissionContent) bool { return c.UID == uid })
+}
+
 func (s *Server) storeXMLResource(
 	uid string,
 	data []byte,
 	keywords []string,
 	submitter, tool string,
 	groups []string,
+	mayReplace func(old Resource) bool,
 ) (Resource, error) {
-	hash, err := s.res.blobs.PutBytes(data)
-	if err != nil {
-		return Resource{}, err
-	}
-	old, hadOld := s.res.db.Get(uid)
-	res := Resource{
-		UID:        uid,
-		Hash:       hash,
-		Name:       uid,
-		MIMEType:   "application/xml",
-		Size:       int64(len(data)),
-		Keywords:   keywords,
-		Tool:       tool,
-		Submitter:  submitter,
-		Submitted:  time.Now().UTC(),
-		Groups:     groups,
-		Expiration: -1,
-	}
-	if hadOld {
-		res.Key = old.Key
-	}
-	if err := s.res.Put(res); err != nil {
-		return Resource{}, err
-	}
-	if hadOld && old.Hash != hash && !s.missionUsesHash(old.Hash) {
-		inUse := false
-		for _, r := range s.res.All() {
-			if r.Hash == old.Hash {
-				inUse = true
-				break
-			}
+	return s.res.Add(bytes.NewReader(data), 0, mayReplace, func(string, int64) (Resource, error) {
+		if old, taken := s.res.Get(uid); taken && !mayReplace(old) {
+			return Resource{}, errNotYourChecklist
 		}
-		if !inUse {
-			// A blob left behind only wastes disk space, so a failed delete does not fail the save.
-			_ = s.res.blobs.Delete(old.Hash)
-		}
-	}
-	return res, nil
+		return Resource{
+			UID:        uid,
+			Name:       uid,
+			MIMEType:   "application/xml",
+			Keywords:   keywords,
+			Tool:       tool,
+			Submitter:  submitter,
+			Submitted:  time.Now().UTC(),
+			Groups:     groups,
+			Expiration: -1,
+		}, nil
+	})
 }
 
 func (s *Server) missionPutContent(name string, res Resource, creator string) (Mission, error) {
@@ -309,9 +313,9 @@ func (s *Server) excheckTemplatePost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.ensureExCheckTemplates()
-	res, err := s.storeXMLResource(uid, xmlDoc(cl), []string{name, desc, callsign}, id.Name, exTool, nil)
+	res, err := s.storeXMLResource(uid, xmlDoc(cl), []string{name, desc, callsign}, id.Name, exTool, nil, s.ownFile(id))
 	if err != nil {
-		writeText(w, http.StatusInternalServerError, err.Error())
+		checklistSaveFailed(w, err)
 		return
 	}
 	_, err = s.missionPutContent(exTemplates, res, clientUID)
@@ -339,8 +343,8 @@ func (s *Server) loadXMLResource(uid string) (*xmltree.Node, Resource, bool) {
 }
 
 func (s *Server) excheckTemplateGet(w http.ResponseWriter, r *http.Request) {
-	n, _, ok := s.loadXMLResource(r.PathValue("uid"))
-	if !ok {
+	n, res, ok := s.loadXMLResource(r.PathValue("uid"))
+	if !ok || !s.resourceVisible(identityOf(r), res) {
 		writeText(w, http.StatusNotFound, "template not found")
 		return
 	}
@@ -349,8 +353,8 @@ func (s *Server) excheckTemplateGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) excheckTemplateDelete(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
-	res, ok := s.res.Get(uid)
-	if !ok || !s.resourceVisible(identityOf(r), res) {
+	res, ok := s.visibleFile(identityOf(r), uid)
+	if !ok {
 		writeText(w, http.StatusNotFound, "template not found")
 		return
 	}
@@ -423,7 +427,7 @@ func (s *Server) excheckTemplateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	d := cl.Child("checklistDetails")
 	kw := []string{childText(d, "name"), childText(d, "description")}
-	nres, err := s.storeXMLResource(uid, xmlDoc(cl), kw, res.Submitter, exTool, res.Groups)
+	nres, err := s.storeXMLResource(uid, xmlDoc(cl), kw, res.Submitter, exTool, res.Groups, s.ownFile(identityOf(r)))
 	if err != nil {
 		writeText(w, http.StatusInternalServerError, err.Error())
 		return
@@ -492,7 +496,7 @@ func (s *Server) createChecklistMission(
 	if err != nil {
 		return Mission{}, err
 	}
-	res, err := s.storeXMLResource(uid, xmlDoc(skeleton), []string{"Template"}, id.Name, exTool, groups)
+	res, err := s.storeXMLResource(uid, xmlDoc(skeleton), []string{"Template"}, id.Name, exTool, groups, s.ownFile(id))
 	if err != nil {
 		return Mission{}, err
 	}
@@ -506,7 +510,7 @@ func (s *Server) createChecklistMission(
 		if childText(t, "number") == "" {
 			setChildText(t, "number", strconv.Itoa(i))
 		}
-		tr, err := s.storeXMLResource(childText(t, "uid"), xmlDoc(t), []string{"Task"}, id.Name, exTool, groups)
+		tr, err := s.storeXMLResource(childText(t, "uid"), xmlDoc(t), []string{"Task"}, id.Name, exTool, groups, s.ownFile(id))
 		if err != nil {
 			return Mission{}, err
 		}
@@ -564,8 +568,8 @@ func (s *Server) assembleChecklist(m Mission, detailsOnly bool) (*xmltree.Node, 
 
 func (s *Server) excheckStart(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	tpl, _, ok := s.loadXMLResource(r.PathValue("uid"))
-	if !ok {
+	tpl, res, ok := s.loadXMLResource(r.PathValue("uid"))
+	if !ok || !s.resourceVisible(identityOf(r), res) {
 		writeText(w, http.StatusNotFound, "template not found")
 		return
 	}
@@ -622,8 +626,8 @@ func (s *Server) excheckChecklistPost(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	if existing, ok := s.missions.Get(uid); ok {
-		if !s.missionVisible(identityOf(r), existing) {
-			writeText(w, http.StatusForbidden, "forbidden")
+		if existing.Tool != exTool || !s.missionReadable(r, existing) || !s.canWriteMission(r, existing) {
+			writeText(w, http.StatusForbidden, "you may not change this checklist")
 			return
 		}
 		if ts := cl.Child("checklistTasks"); ts != nil {
@@ -638,12 +642,15 @@ func (s *Server) excheckChecklistPost(w http.ResponseWriter, r *http.Request) {
 					identityOf(r).Name,
 					exTool,
 					existing.Groups,
+					s.checklistFile(identityOf(r), existing),
 				)
-				if err == nil {
-					_, err := s.missionPutContent(uid, tr, q.Get("clientUid"))
-					if s.saveFailed(w, "checklist task", err) {
-						return
-					}
+				if err != nil {
+					checklistSaveFailed(w, err)
+					return
+				}
+				_, err = s.missionPutContent(uid, tr, q.Get("clientUid"))
+				if s.saveFailed(w, "checklist task", err) {
+					return
 				}
 			}
 		}
@@ -651,27 +658,30 @@ func (s *Server) excheckChecklistPost(w http.ResponseWriter, r *http.Request) {
 		if st := skeleton.Child("checklistTasks"); st != nil {
 			st.Children = nil
 		}
-		if res, err := s.storeXMLResource(
+		res, err := s.storeXMLResource(
 			uid, xmlDoc(skeleton), []string{"Template"}, identityOf(r).Name, exTool, existing.Groups,
-		); err == nil {
-			_, err := s.missionPutContent(uid, res, q.Get("clientUid"))
-			if s.saveFailed(w, "checklist", err) {
-				return
-			}
+			s.checklistFile(identityOf(r), existing),
+		)
+		if err != nil {
+			checklistSaveFailed(w, err)
+			return
+		}
+		_, err = s.missionPutContent(uid, res, q.Get("clientUid"))
+		if s.saveFailed(w, "checklist", err) {
+			return
 		}
 	} else if _, err := s.createChecklistMission(r, cl, q.Get("clientUid"), q.Get("defaultRole")); err != nil {
-		writeText(w, http.StatusInternalServerError, err.Error())
+		checklistSaveFailed(w, err)
 		return
 	}
 	writeText(w, http.StatusOK, uid)
 }
 
 func (s *Server) excheckActive(w http.ResponseWriter, r *http.Request) {
-	id := identityOf(r)
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><checklists>`)
 	for _, m := range s.missions.All() {
-		if m.Parent != exTemplates || !s.missionVisible(id, m) {
+		if m.Parent != exTemplates || !s.missionReadable(r, m) {
 			continue
 		}
 		cl, err := s.assembleChecklist(m, true)
@@ -696,8 +706,8 @@ func (s *Server) checklistMission(w http.ResponseWriter, r *http.Request) (Missi
 		writeText(w, http.StatusNotFound, "checklist not found")
 		return m, false
 	}
-	if !s.missionVisible(identityOf(r), m) {
-		writeText(w, http.StatusForbidden, "forbidden")
+	if !s.missionReadable(r, m) {
+		writeText(w, http.StatusForbidden, "you may not open this checklist")
 		return m, false
 	}
 	return m, true
@@ -753,7 +763,7 @@ func (s *Server) excheckTask(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		n, _, ok := s.loadXMLResource(taskUID)
-		if !ok {
+		if !ok || !m.lists(taskUID) {
 			writeText(w, http.StatusNotFound, "task not found")
 			return
 		}
@@ -781,14 +791,14 @@ func (s *Server) excheckTask(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "body must be a <checklistTask> with a matching uid")
 		return
 	}
-	existed := slices.ContainsFunc(m.Contents, func(c MissionContent) bool { return c.UID == taskUID })
+	existed := m.lists(taskUID)
 	var previous *xmltree.Node
 	if existed {
 		previous, _, _ = s.loadXMLResource(taskUID)
 	}
-	res, err := s.storeXMLResource(taskUID, xmlDoc(task), []string{"Task"}, identityOf(r).Name, exTool, m.Groups)
+	res, err := s.storeXMLResource(taskUID, xmlDoc(task), []string{"Task"}, identityOf(r).Name, exTool, m.Groups, s.checklistFile(identityOf(r), m))
 	if err != nil {
-		writeText(w, http.StatusInternalServerError, err.Error())
+		checklistSaveFailed(w, err)
 		return
 	}
 	saved, err := s.missionPutContent(m.Name, res, clientUID)
@@ -906,7 +916,7 @@ func (s *Server) excheckMissionRef(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientUID := r.URL.Query().Get("clientUid")
-	cl, err := s.assembleChecklist(m, true)
+	cl, err := s.assembleChecklist(m, false)
 	if err != nil {
 		writeText(w, http.StatusNotFound, err.Error())
 		return
@@ -929,11 +939,16 @@ func (s *Server) excheckMissionRef(w http.ResponseWriter, r *http.Request) {
 		ms.AddNew("mission").Text = target.Name
 	}
 	cl.Child("checklistTasks").Children = nil
-	if res, err := s.storeXMLResource(m.Name, xmlDoc(cl), []string{"Template"}, identityOf(r).Name, exTool, m.Groups); err == nil {
-		_, err := s.missionPutContent(m.Name, res, clientUID)
-		if s.saveFailed(w, "checklist", err) {
-			return
-		}
+	res, err := s.storeXMLResource(
+		m.Name, xmlDoc(cl), []string{"Template"}, identityOf(r).Name, exTool, m.Groups, s.checklistFile(identityOf(r), m),
+	)
+	if err != nil {
+		checklistSaveFailed(w, err)
+		return
+	}
+	_, err = s.missionPutContent(m.Name, res, clientUID)
+	if s.saveFailed(w, "checklist", err) {
+		return
 	}
 	base := s.baseURL(r)
 	saved, err := s.missions.Update(target.Name, func(x *Mission) error {
@@ -1045,7 +1060,10 @@ func parseWKTPoint(s string) (float64, float64) {
 	return lat, lon
 }
 
-const citrapMaxBytes = 64 << 20
+const (
+	citrapMaxBytes      = 64 << 20
+	citrapUploadTimeout = 2 * time.Minute
+)
 
 var citrapSlots = make(chan struct{}, 2)
 
@@ -1057,6 +1075,10 @@ func (s *Server) citrapPost(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-citrapSlots }()
 	case <-r.Context().Done():
 		return
+	}
+	// A slow upload must not keep the slot from other devices.
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(citrapUploadTimeout)); err != nil {
+		s.log.Debug("report upload has no time limit", "err", err)
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, citrapMaxBytes+1))
 	if err != nil {
@@ -1123,7 +1145,7 @@ func (s *Server) citrapPost(w http.ResponseWriter, r *http.Request) {
 	}
 	rep.DateTime, _ = cot.ParseTime(report.Attr("dateTime"))
 	rep.Lat, rep.Lon = parseWKTPoint(rep.Location)
-	res, err := s.storeXMLResource("citrap-"+rep.ID, body, []string{"citrap"}, id.Name, "citrap", rep.Groups)
+	res, err := s.storeXMLResource("citrap-"+rep.ID, body, []string{"citrap"}, id.Name, "citrap", rep.Groups, s.ownFile(id))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

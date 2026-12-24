@@ -148,7 +148,7 @@ func (s *Server) janitor() {
 		case now := <-t.C:
 			s.mu.Lock()
 			for k, a := range s.allocs {
-				if now.After(a.expires) {
+				if a.expired(now) {
 					a.relay.Close()
 					delete(s.allocs, k)
 				}
@@ -156,6 +156,12 @@ func (s *Server) janitor() {
 			s.mu.Unlock()
 		}
 	}
+}
+
+func (a *allocation) expired(now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return now.After(a.expires)
 }
 
 func (s *Server) serve() {
@@ -458,6 +464,11 @@ func (s *Server) createPermission(from *net.UDPAddr, m *message, key []byte) {
 		return
 	}
 	a.mu.Lock()
+	for ip, until := range a.perms {
+		if time.Now().After(until) {
+			delete(a.perms, ip)
+		}
+	}
 	for _, p := range peers {
 		a.perms[p.IP.String()] = time.Now().Add(permissionLifetime)
 	}

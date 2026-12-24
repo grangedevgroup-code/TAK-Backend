@@ -31,6 +31,11 @@ func (s *Server) initSubsystems() error {
 	if s.missions, err = OpenMissions(s.DataDir); err != nil {
 		return err
 	}
+	s.res.listed = func(old Resource) bool {
+		// Checklist and report files are always read by uid in their newest version.
+		newestOnly := old.Tool == exTool || old.Tool == "citrap"
+		return !newestOnly && s.missionUsesHash(old.Hash)
+	}
 	if s.videos, err = OpenVideos(s.DataDir); err != nil {
 		return err
 	}

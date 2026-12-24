@@ -59,8 +59,13 @@ func (s *Server) locatePost(w http.ResponseWriter, r *http.Request) {
 	if len(remarks) > maxChatChars {
 		remarks = remarks[:maxChatChars]
 	}
+	// A signed-in reporter gets a marker of their own, so nobody else can move it.
+	reporter := ""
+	if id != nil && !id.Anon {
+		reporter = "@" + id.Name
+	}
 	e := cot.New(
-		"locate-"+strings.ToLower(locateUnsafe.ReplaceAllString(name, "-")),
+		"locate-"+strings.ToLower(locateUnsafe.ReplaceAllString(name, "-")+reporter),
 		firstNonEmpty(locate.CotType, "a-f-G"),
 		"h-e",
 		24*time.Hour,

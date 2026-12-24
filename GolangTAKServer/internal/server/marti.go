@@ -67,6 +67,10 @@ func (s *Server) visibleTo(id *Identity, groups GroupMask) bool {
 	return id.Out.Intersects(groups) || id.In.Intersects(groups)
 }
 
+func (s *Server) messageVisible(id *Identity, m *Message) bool {
+	return m.Everyone || s.visibleTo(id, m.Groups)
+}
+
 func (s *Server) deviceMask(dev Device) GroupMask {
 	if dev.User != "" {
 		if u, ok := s.dir.User(dev.User); ok {

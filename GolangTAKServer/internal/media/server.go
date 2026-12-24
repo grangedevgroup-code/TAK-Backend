@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"strconv"
 	"strings"
@@ -100,6 +101,9 @@ func NewServer(reg *Registry, log *slog.Logger) *Server {
 		udpPubs:     map[string]udpRoute{},
 	}
 }
+
+// maxSessionsPerConn is how many streams one RTSP connection may set up.
+const maxSessionsPerConn = 32
 
 func (s *Server) ListenUDP(host string, rtpPort int) error {
 	if rtpPort <= 0 {
@@ -444,6 +448,9 @@ func (c *rtspConn) setup(req *Request) error {
 		if req.Get("session") != "" {
 			return c.respond(req, statusSessionNotFound, nil, nil)
 		}
+		if len(c.sessions) >= maxSessionsPerConn {
+			return c.respond(req, statusNotEnoughBandwidth, nil, nil)
+		}
 		sess = &session{id: newID(8), conn: c, tracks: map[int]*sessTrack{}}
 		if c.announce != nil && (strings.HasPrefix(full, c.annPath+"/") || full == c.annPath) {
 			sess.publish, sess.desc, sess.path = true, c.announce, c.annPath
@@ -547,24 +554,22 @@ func (c *rtspConn) play(req *Request) error {
 	if err := c.respond(req, statusOK, h, nil); err != nil {
 		return err
 	}
-	go c.forward(sess, sub)
+	go c.forward(sess.stream, maps.Clone(sess.tracks), sub)
 	return nil
 }
 
-func (c *rtspConn) forward(sess *session, sub *Subscriber) {
+func (c *rtspConn) forward(stream *Stream, tracks map[int]*sessTrack, sub *Subscriber) {
 	for {
 		select {
 		case <-sub.Done:
-			if sess.stream != nil {
-				select {
-				case <-sess.stream.Done():
-					c.nc.Close()
-				default:
-				}
+			select {
+			case <-stream.Done():
+				c.nc.Close()
+			default:
 			}
 			return
 		case p := <-sub.C:
-			t, ok := sess.tracks[p.Track]
+			t, ok := tracks[p.Track]
 			if !ok {
 				continue
 			}

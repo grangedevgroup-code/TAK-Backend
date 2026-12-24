@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -81,7 +82,7 @@ type oidcDiscovery struct {
 }
 
 type oidcCached struct {
-	id      *Identity
+	user    string
 	expires time.Time
 }
 
@@ -268,6 +269,9 @@ func b64n(v string) (*big.Int, error) {
 	return new(big.Int).SetBytes(b), nil
 }
 
+// The smallest public exponent accepted in an identity provider's RSA key.
+const minRSAExponent = 3
+
 func parseJWK(k map[string]any) (crypto.PublicKey, error) {
 	str := func(n string) string { v, _ := k[n].(string); return v }
 	switch str("kty") {
@@ -279,6 +283,9 @@ func parseJWK(k map[string]any) (crypto.PublicKey, error) {
 		e, err := b64n(str("e"))
 		if err != nil {
 			return nil, err
+		}
+		if n.BitLen() < minRSAKeyBits || !e.IsInt64() || e.Int64() < minRSAExponent || e.Int64() > math.MaxInt32 {
+			return nil, errors.New("the RSA key is too weak or not valid")
 		}
 		return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
 	case "EC":
@@ -301,7 +308,11 @@ func parseJWK(k map[string]any) (crypto.PublicKey, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
+		key := &ecdsa.PublicKey{Curve: curve, X: x, Y: y}
+		if _, err := key.ECDH(); err != nil {
+			return nil, errors.New("the key is not a point on its curve")
+		}
+		return key, nil
 	case "OKP":
 		b, err := base64.RawURLEncoding.DecodeString(str("x"))
 		if err != nil || len(b) != ed25519.PublicKeySize {
@@ -371,6 +382,9 @@ func (s *Server) oidcKeys(
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, nil, fmt.Errorf("the identity provider's key list returned %s", resp.Status)
+		}
 		var set struct {
 			Keys []map[string]any `json:"keys"`
 		}
@@ -521,10 +535,11 @@ func (s *Server) verifyExternalJWT(c OAuthConfig, token string) (map[string]any,
 			return nil, errors.New("token issuer does not match")
 		}
 	}
-	if c.Audience != "" {
+	// Without a set audience the token has to be meant for this server's own client.
+	if audience := firstNonEmpty(c.Audience, c.ClientID); audience != "" {
 		auds := claimStrings(claims["aud"])
 		azp, _ := claims["azp"].(string)
-		if !slices.Contains(auds, c.Audience) && azp != c.Audience {
+		if !slices.Contains(auds, audience) && azp != audience {
 			return nil, errors.New("token audience does not match")
 		}
 	}
@@ -629,7 +644,7 @@ func (s *Server) oidcIdentity(token string) (*Identity, error) {
 	s.oidc.mu.Lock()
 	if hit, ok := s.oidc.idCache[key]; ok && time.Now().Before(hit.expires) {
 		s.oidc.mu.Unlock()
-		return hit.id, nil
+		return s.dir.Identity(hit.user, viaOAuth)
 	}
 	s.oidc.mu.Unlock()
 	claims, err := s.verifyExternalJWT(c, token)
@@ -640,11 +655,9 @@ func (s *Server) oidcIdentity(token string) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	id, err := s.dir.externalLogin(name, res)
-	if err != nil {
+	if _, err := s.dir.externalLogin(name, res); err != nil {
 		return nil, err
 	}
-	id.Via = "oauth"
 	exp := time.Now().Add(5 * time.Minute)
 	if e, ok := claims["exp"].(float64); ok && time.Unix(int64(e), 0).Before(exp) {
 		exp = time.Unix(int64(e), 0)
@@ -657,15 +670,18 @@ func (s *Server) oidcIdentity(token string) (*Identity, error) {
 				delete(s.oidc.idCache, k)
 			}
 		}
+		if len(s.oidc.idCache) > maxCachedIDTokens {
+			clear(s.oidc.idCache)
+		}
 	}
-	s.oidc.idCache[key] = oidcCached{id: id, expires: exp}
+	s.oidc.idCache[key] = oidcCached{user: name, expires: exp}
 	s.oidc.mu.Unlock()
-	return id, nil
+	return s.dir.Identity(name, viaOAuth)
 }
 
 func (s *Server) tokenIdentity(token string) (*Identity, error) {
 	if c, err := s.parseOAuthToken(token); err == nil {
-		return s.dir.Identity(c.Sub, "oauth")
+		return s.oauthIdentity(c)
 	}
 	return s.oidcIdentity(token)
 }
@@ -786,7 +802,7 @@ func (s *Server) loginRedirect(w http.ResponseWriter, r *http.Request) {
 		Next     string `json:"next"`
 		Exp      int64  `json:"exp"`
 	}
-	if !ok || json.Unmarshal(raw, &st) != nil || st.State != q.Get("state") || time.Now().Unix() > st.Exp {
+	if !ok || json.Unmarshal(raw, &st) != nil || !hmac.Equal([]byte(st.State), []byte(q.Get("state"))) || time.Now().Unix() > st.Exp {
 		writeText(w, http.StatusBadRequest, "state did not match request")
 		return
 	}
@@ -904,7 +920,8 @@ func (s *Server) tokenAccess(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusUnauthorized, "sign in first")
 		return
 	}
-	tok, c := s.signOAuthToken(id.Name, oauthTTL)
+	fullSignIn := id.Via != viaPassword && id.Via != viaOAuthPassword && !id.PasswordOnly
+	tok, c := s.signOAuthToken(id.Name, oauthTTL, fullSignIn)
 	s.oidc.record(c, "access", false)
 	w.Header().Set("Cache-Control", "no-store")
 	writeText(w, http.StatusOK, tok)

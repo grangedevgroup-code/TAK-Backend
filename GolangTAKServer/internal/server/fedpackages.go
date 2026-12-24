@@ -109,7 +109,7 @@ func (s *Server) startFederationHTTPS() error {
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return s.pki.ServerCert(), nil
 		},
-		VerifyConnection: func(cs tls.ConnectionState) error { return s.revocationErr(cs.VerifiedChains) },
+		VerifyConnection: s.verifyFederate,
 	}
 	base.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
 		c := base.Clone()
@@ -142,13 +142,18 @@ func (s *Server) startFederationHTTPS() error {
 	return nil
 }
 
+// federateFile finds a file by uid or hash among those shared with the federate.
+func (s *Server) federateFile(pol *fedPolicy, key string) (Resource, bool) {
+	return s.res.Find(key, func(r Resource) bool { return s.sharesGroup(r, pol.out) })
+}
+
 func (s *Server) fedMissionQuery(w http.ResponseWriter, r *http.Request) {
 	pol, _ := s.federateFromTLS(r)
 	if pol == nil || pol.disabled {
 		writeText(w, http.StatusForbidden, "federate not allowed")
 		return
 	}
-	res, ok := s.res.Get(r.URL.Query().Get("hash"))
+	res, ok := s.federateFile(pol, r.URL.Query().Get("hash"))
 	if !ok || !s.res.blobs.Exists(res.Hash) {
 		writeText(w, http.StatusNotFound, "File not found")
 		return
@@ -182,25 +187,18 @@ func (s *Server) fedMissionUpload(w http.ResponseWriter, r *http.Request) {
 		Package:   true,
 		UID:       hash,
 	}
-	res, code, err := s.storeUpload(w, r, def)
+	res, code, err := s.storeUpload(w, r, def, func(got string) error {
+		if hash != "" && got != hash {
+			return errors.New("the uploaded file does not match its hash")
+		}
+		data, err := s.res.blobs.Read(got)
+		if err == nil && s.fileBlocked(name, data) {
+			return errors.New("file type blocked by the federation file filter")
+		}
+		return err
+	})
 	if err != nil {
 		writeText(w, code, "upload failed: "+err.Error())
-		return
-	}
-	if hash != "" && res.Hash != hash {
-		err := s.res.Delete(res.UID)
-		if s.saveFailed(w, "mission package", err) {
-			return
-		}
-		writeText(w, http.StatusBadRequest, "the uploaded file does not match its hash")
-		return
-	}
-	if data, err := s.res.blobs.Read(res.Hash); err == nil && s.fileBlocked(name, data) {
-		err := s.res.Delete(res.UID)
-		if s.saveFailed(w, "mission package", err) {
-			return
-		}
-		writeText(w, http.StatusForbidden, "file type blocked by the federation file filter")
 		return
 	}
 	s.log.Info("federated data package received", "federate", pol.name, "name", res.Name, "size", res.Size)
@@ -213,8 +211,8 @@ func (s *Server) fedContent(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusForbidden, "federate not allowed")
 		return
 	}
-	res, ok := s.res.Get(firstNonEmpty(r.URL.Query().Get("hash"), r.URL.Query().Get("uid")))
-	if !ok || (len(res.Groups) > 0 && !s.dir.Mask(res.Groups).Intersects(s.dir.Mask(pol.out))) {
+	res, ok := s.federateFile(pol, firstNonEmpty(r.URL.Query().Get("hash"), r.URL.Query().Get("uid")))
+	if !ok {
 		writeText(w, http.StatusNotFound, "File not found")
 		return
 	}
@@ -264,6 +262,14 @@ func (s *Server) fedHTTPClient() *http.Client {
 	}
 }
 
+// senderFile finds a shared file by hash, limited to what the sender of the message may see.
+func (s *Server) senderFile(m *Message, hash string) (Resource, bool) {
+	if m.Source == nil {
+		return s.res.Get(hash)
+	}
+	return s.visibleFile(m.Source.Identity(), hash)
+}
+
 func (s *Server) pushV1Package(c *Client, host string, m *Message) {
 	out := func(msg *Message) {
 		msg.fedReady = true
@@ -271,7 +277,7 @@ func (s *Server) pushV1Package(c *Client, host string, m *Message) {
 	}
 	fs := m.Event.D("fileshare")
 	hash := strings.ToLower(fs.Attr("sha256"))
-	res, ok := s.res.Get(hash)
+	res, ok := s.senderFile(m, hash)
 	port := s.fedHTTPSPort()
 	if port <= 0 {
 		port = defaultFedPackagesPort
@@ -336,7 +342,7 @@ type packageDests struct {
 func (s *Server) packageAnnounceROL(c *Client, m *Message) (takproto.ROL, bool, bool) {
 	fs := m.Event.D("fileshare")
 	hash := strings.ToLower(fs.Attr("sha256"))
-	res, ok := s.res.Get(hash)
+	res, ok := s.senderFile(m, hash)
 	if !ok {
 		return takproto.ROL{}, false, true
 	}
@@ -411,7 +417,9 @@ func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, paylo
 	}
 	hash := strings.ToLower(rd.Sha256)
 	name := firstNonEmpty(rd.Filename, rd.Name, hash+".zip")
-	if _, ok := s.res.Get(hash); !ok {
+	shared := func(r Resource) bool { return s.sharesGroup(r, groups) }
+	res, ok := s.res.Find(hash, shared)
+	if !ok {
 		if len(payload) == 0 || int64(len(payload[0].Data)) > s.uploadLimit() {
 			s.log.Warn("federated data package announced without its file", "from", src.Name, "name", name)
 			return
@@ -426,25 +434,23 @@ func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, paylo
 			s.log.Info("federated data package blocked by the file filter", "from", src.Name, "name", name)
 			return
 		}
-		got, err := s.res.Blobs().PutBytes(data)
+		var err error
+		res, err = s.res.Add(bytes.NewReader(data), 0, shared, func(got string, _ int64) (Resource, error) {
+			return Resource{
+				UID:        got,
+				Name:       name,
+				MIMEType:   "application/x-zip-compressed",
+				Keywords:   []string{"missionpackage"},
+				Tool:       "public",
+				Submitter:  "federate:" + src.Name,
+				Submitted:  time.Now().UTC(),
+				Groups:     groups,
+				Expiration: -1,
+				Package:    true,
+			}, nil
+		})
 		if err != nil {
-			return
-		}
-		res := Resource{
-			UID:        got,
-			Hash:       got,
-			Name:       name,
-			MIMEType:   "application/x-zip-compressed",
-			Size:       int64(len(data)),
-			Keywords:   []string{"missionpackage"},
-			Tool:       "public",
-			Submitter:  "federate:" + src.Name,
-			Submitted:  time.Now().UTC(),
-			Groups:     groups,
-			Expiration: -1,
-			Package:    true,
-		}
-		if err := s.res.Put(res); err != nil {
+			s.log.Warn("could not save a federated data package", "from", src.Name, "name", name, "err", err)
 			return
 		}
 	}
@@ -463,7 +469,7 @@ func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, paylo
 		"filename",
 		name,
 		"senderUrl",
-		s.clientContentURL(hash),
+		s.clientContentURL(res.UID),
 		"sizeInBytes",
 		strconv.Itoa(max(rd.Size, 0)),
 		"senderCallsign",

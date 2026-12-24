@@ -48,7 +48,7 @@ func (s *Server) latestKML(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(msgs, func(i, j int) bool { return msgs[i].Event.UID < msgs[j].Event.UID })
 	for _, m := range msgs {
 		e := m.Event
-		if !m.Everyone && !s.visibleTo(id, m.Groups) {
+		if !s.messageVisible(id, m) {
 			continue
 		}
 		if secago > 0 && time.Since(e.Time) > time.Duration(secago)*time.Second {

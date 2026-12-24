@@ -40,6 +40,11 @@ const (
 	clusterMaxRetryDelay = 30 * time.Second
 	clusterLinkQueue     = 8192
 	clusterForwardQueue  = 16384
+	clusterFileCopies    = 4
+	clusterTombstoneAge  = 90 * 24 * time.Hour
+
+	// joinedVersion is older than any change, so a node that joins takes over the records of the cluster.
+	joinedVersion = 1
 )
 
 type ClusterConfig struct {
@@ -64,10 +69,12 @@ type replColl struct {
 }
 
 type clusterLink struct {
-	node   string
-	name   string
-	url    string
-	out    chan []byte
+	node string
+	name string
+	url  string
+	out  chan []byte
+	// bulk carries the first full copy, so it cannot crowd out live traffic.
+	bulk   chan []byte
 	client *Client
 	since  time.Time
 	dialer bool
@@ -76,6 +83,7 @@ type clusterLink struct {
 	here   map[string]string
 	hereMu sync.Mutex
 	done   chan struct{}
+	ended  sync.Once
 }
 
 type clusterState struct {
@@ -86,6 +94,7 @@ type clusterState struct {
 	clock    atomic.Int64
 	applying sync.Mutex
 	dialErr  map[string]string
+	copying  chan struct{}
 }
 
 type clusterMsg struct {
@@ -129,6 +138,7 @@ func (s *Server) openCluster() error {
 		versions: v,
 		links:    map[string]*clusterLink{},
 		dialErr:  map[string]string{},
+		copying:  make(chan struct{}, clusterFileCopies),
 	}
 	s.cluster = cs
 	d := s.dir
@@ -154,6 +164,7 @@ func (s *Server) openCluster() error {
 		d.mu.Lock()
 		d.revSet[strings.ToLower(r.Serial)] = true
 		d.mu.Unlock()
+		s.dropCertClients(r.Serial)
 	}
 	add(revoked)
 	add(replicated("auth-tokens", s.acct.tokens))
@@ -186,6 +197,7 @@ func (d *Directory) adjustRemoteGroup(key string, raw []byte, del bool) []byte {
 		if bit, ok := d.bits[key]; ok {
 			delete(d.bits, key)
 			delete(d.names, bit)
+			d.retired[bit] = true
 		}
 		return raw
 	}
@@ -196,13 +208,7 @@ func (d *Directory) adjustRemoteGroup(key string, raw []byte, del bool) []byte {
 	if bit, ok := d.bits[g.Name]; ok {
 		g.Bit = bit
 	} else {
-		bit = 0
-		for {
-			if _, used := d.names[bit]; !used {
-				break
-			}
-			bit++
-		}
+		bit = d.freeBit()
 		g.Bit = bit
 		d.bits[g.Name] = bit
 		d.names[bit] = g.Name
@@ -245,14 +251,33 @@ func (s *Server) clusterLocalChange(coll, key string, raw []byte, del bool) {
 
 func (s *Server) clusterStamp() {
 	cs := s.cluster
-	if cs == nil || cs.versions.Len() > 0 {
+	if cs == nil {
 		return
 	}
-	for name, r := range cs.colls {
-		ts := cs.tick()
-		for k := range r.snap() {
-			cs.versions.Put(vkey(name, k), clusterVersion{TS: ts})
+	s.stampRecords(cs.tick())
+	expired := time.Now().Add(-clusterTombstoneAge).UnixNano()
+	for _, k := range cs.versions.Keys() {
+		if v, ok := cs.versions.Get(k); ok && v.Del && v.TS < expired {
+			cs.versions.Delete(k)
 		}
+	}
+}
+
+// stampRecords gives every record without a version this one.
+func (s *Server) stampRecords(ts int64) {
+	cs := s.cluster
+	for name, r := range cs.colls {
+		for k := range r.snap() {
+			if _, ok := cs.versions.Get(vkey(name, k)); !ok {
+				cs.versions.Put(vkey(name, k), clusterVersion{TS: ts})
+			}
+		}
+	}
+}
+
+func (s *Server) forgetVersions() {
+	for _, k := range s.cluster.versions.Keys() {
+		s.cluster.versions.Delete(k)
 	}
 }
 
@@ -308,12 +333,12 @@ func (s *Server) clusterSnapshot(l *clusterLink) {
 			if v, ok := cs.versions.Get(vkey(name, k)); ok {
 				ts = v.TS
 			}
-			if !l.send(clusterMsg{T: "kv", C: name, K: k, V: raw, TS: ts}) {
+			if !l.sendBulk(clusterMsg{T: "kv", C: name, K: k, V: raw, TS: ts}) {
 				return
 			}
 		}
 		for k, ts := range tombs[name] {
-			if !l.send(clusterMsg{T: "kv", C: name, K: k, D: true, TS: ts}) {
+			if !l.sendBulk(clusterMsg{T: "kv", C: name, K: k, D: true, TS: ts}) {
 				return
 			}
 		}
@@ -323,16 +348,20 @@ func (s *Server) clusterSnapshot(l *clusterLink) {
 			l.send(clusterMsg{T: "here", UID: c.UID(), Name: c.Callsign(), On: true})
 		}
 	}
-	l.send(clusterMsg{T: "synced"})
+	l.sendBulk(clusterMsg{T: "synced"})
 }
 
-func (l *clusterLink) send(m clusterMsg) bool {
+func (l *clusterLink) send(m clusterMsg) bool { return l.queue(l.out, m) }
+
+func (l *clusterLink) sendBulk(m clusterMsg) bool { return l.queue(l.bulk, m) }
+
+func (l *clusterLink) queue(to chan<- []byte, m clusterMsg) bool {
 	b, err := json.Marshal(m)
 	if err != nil {
 		return true
 	}
 	select {
-	case l.out <- b:
+	case to <- b:
 		l.tx.Add(1)
 		return true
 	case <-l.done:
@@ -370,24 +399,43 @@ func (s *Server) clusterBroadcast(m clusterMsg, except *clusterLink) {
 	}
 }
 
-func (l *clusterLink) close() {
-	select {
-	case <-l.done:
-	default:
-		close(l.done)
-	}
-}
+func (l *clusterLink) close() { l.ended.Do(func() { close(l.done) }) }
 
 func (s *Server) clusterFetchBlob(key string, raw []byte, del bool) {
 	if del {
 		return
 	}
 	var res Resource
-	if json.Unmarshal(raw, &res) != nil || !store.ValidHash(res.Hash) || s.res.blobs.Exists(res.Hash) {
+	if json.Unmarshal(raw, &res) == nil {
+		s.copyFile(res)
+	}
+}
+
+// copyMissingFiles asks the other nodes for every file whose content is not on this one.
+func (s *Server) copyMissingFiles() {
+	if !s.clusterOn() {
+		return
+	}
+	for _, res := range s.res.All() {
+		s.copyFile(res)
+	}
+}
+
+func (s *Server) copyFile(res Resource) {
+	if !store.ValidHash(res.Hash) || s.res.blobs.Exists(res.Hash) {
 		return
 	}
 	go func() {
 		cs := s.cluster
+		select {
+		case cs.copying <- struct{}{}:
+			defer func() { <-cs.copying }()
+		case <-s.ctx.Done():
+			return
+		}
+		if s.res.blobs.Exists(res.Hash) {
+			return
+		}
 		cs.mu.Lock()
 		links := make([]*clusterLink, 0, len(cs.links))
 		for _, l := range cs.links {
@@ -440,10 +488,9 @@ func (s *Server) clusterDownload(base, hash string) error {
 		return err
 	}
 	if got != hash {
-		s.res.blobs.Delete(got)
-		return errors.New("downloaded file does not match its hash")
+		return errors.Join(errors.New("downloaded file does not match its hash"), s.res.dropUnused(got))
 	}
-	return nil
+	return s.res.dropUnused(hash)
 }
 
 func (s *Server) clusterAuthorized(r *http.Request) bool {
@@ -504,6 +551,7 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 		name:   firstNonEmpty(h.Name, h.Node),
 		url:    firstNonEmpty(h.URL, dialURL),
 		out:    make(chan []byte, clusterLinkQueue),
+		bulk:   make(chan []byte),
 		since:  time.Now(),
 		dialer: dialer,
 		here:   map[string]string{},
@@ -515,9 +563,14 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 	cs := s.cluster
 	cs.mu.Lock()
 	if old := cs.links[h.Node]; old != nil {
-		cs.mu.Unlock()
-		s.log.Debug("duplicate cluster link ignored", "node", link.name)
-		return
+		// When two nodes dial each other at once, both keep the link the lower node ID dialed.
+		preferred := dialer == (cfg.NodeID < h.Node)
+		if old.dialer == dialer || !preferred {
+			cs.mu.Unlock()
+			s.log.Debug("duplicate cluster link ignored", "node", link.name)
+			return
+		}
+		old.close()
 	}
 	link.client = s.relayClient(KindCluster, "cluster-"+link.name, conn.RemoteAddr().String(), nil)
 	link.client.filter = func(*Message) bool { return false }
@@ -568,6 +621,10 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 			s.clusterReceive(link, m)
 		}
 	}()
+	write := func(b []byte) bool {
+		conn.SetWriteDeadline(time.Now().Add(clusterWriteTimeout))
+		return conn.WriteText(string(b)) == nil
+	}
 	ping := time.NewTicker(clusterPingInterval)
 	defer ping.Stop()
 	for {
@@ -584,8 +641,11 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 				return
 			}
 		case b := <-link.out:
-			conn.SetWriteDeadline(time.Now().Add(clusterWriteTimeout))
-			if conn.WriteText(string(b)) != nil {
+			if !write(b) {
+				return
+			}
+		case b := <-link.bulk:
+			if !write(b) {
 				return
 			}
 		}
@@ -598,6 +658,7 @@ func (s *Server) clusterReceive(l *clusterLink, m clusterMsg) {
 		s.clusterApply(m)
 	case "synced":
 		l.synced.Store(true)
+		s.copyMissingFiles()
 		s.log.Info("cluster node in sync", "node", l.name)
 	case "members":
 		added := false
@@ -843,9 +904,8 @@ func (s *Server) ClusterJoin(code string) error {
 		os.Remove(filepath.Join(dir, f))
 	}
 	if s.cluster != nil {
-		for _, k := range s.cluster.versions.Keys() {
-			s.cluster.versions.Delete(k)
-		}
+		s.forgetVersions()
+		s.stampRecords(joinedVersion)
 	}
 	_, err = s.UpdateConfig(func(c *Config) error {
 		c.Cluster = ClusterConfig{Enabled: true, Secret: cc.Secret, Dial: []string{cc.URL}}
@@ -873,6 +933,7 @@ func (s *Server) ClusterLeave() error {
 			l.close()
 		}
 		s.cluster.mu.Unlock()
+		s.forgetVersions()
 	}
 	return nil
 }

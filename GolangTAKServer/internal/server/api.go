@@ -109,6 +109,9 @@ func (s *Server) apiMePassword(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err)
 		return
 	}
+	if sess := sessionOf(r); sess != nil {
+		s.dir.keepSession(sess.ID)
+	}
 	s.forgetInitialPassword(id.Name)
 	s.log.Info("password changed", "user", id.Name, "remote", requestIP(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -286,6 +289,10 @@ func (s *Server) apiPackage(w http.ResponseWriter, r *http.Request) {
 	user := firstNonEmpty(q.Get("user"), id.Name)
 	if kind != PackageTCP && !s.canActFor(id, user) {
 		apiError(w, http.StatusForbidden, errors.New("you can only download your own connection package"))
+		return
+	}
+	if kind != PackageTCP && id.PasswordOnly {
+		apiError(w, http.StatusForbidden, errors.New(secondStepMessage))
 		return
 	}
 	data, name, err := s.BuildPackage(kind, user, firstNonEmpty(q.Get("host"), s.Config().Address))
@@ -714,6 +721,7 @@ func (s *Server) apiPostCoT(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		m := NewMessage(e, src, groups)
+		m.Author = id
 		m.Everyone = everyone
 		s.hub.Identify(src, m)
 		s.hub.Publish(m)
@@ -885,7 +893,11 @@ func (s *Server) apiLogStream(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiEmergencies(w http.ResponseWriter, r *http.Request) {
 	out := []eventView{}
+	id := identityOf(r)
 	for _, m := range s.hub.Emergencies() {
+		if !s.messageVisible(id, m) {
+			continue
+		}
 		out = append(out, viewOf(m, false))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })

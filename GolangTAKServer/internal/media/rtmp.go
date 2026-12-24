@@ -23,6 +23,8 @@ const (
 	rtmpChunkOutBytes   = 4096
 	rtmpWindowBytes     = 2500000
 	rtmpMaxMessageBytes = 16 << 20
+	rtmpMaxSignInBytes  = 64 << 10
+	rtmpMaxPendingBytes = 32 << 20
 
 	// The one stream id handed out to a publishing client.
 	rtmpPublishStreamID = 1
@@ -70,6 +72,7 @@ const (
 )
 
 type RTMPServer struct {
+	MaxConns int
 	Registry *Registry
 	Auth     AuthFunc
 	Log      *slog.Logger
@@ -104,6 +107,11 @@ func (s *RTMPServer) Serve(ln net.Listener) error {
 			continue
 		}
 		s.mu.Lock()
+		if s.MaxConns > 0 && len(s.conns) >= s.MaxConns {
+			s.mu.Unlock()
+			nc.Close()
+			continue
+		}
 		s.conns[nc] = struct{}{}
 		s.mu.Unlock()
 		s.wg.Add(1)
@@ -171,7 +179,9 @@ type rtmpConn struct {
 	video   *flvVideo
 	audio   *flvAudio
 	pending []rtmpMedia
-	started time.Time
+
+	pendingBytes int
+	started      time.Time
 }
 
 type rtmpMedia struct {
@@ -314,7 +324,7 @@ func (c *rtmpConn) readMessage() (byte, uint32, uint32, []byte, error) {
 				chunk.ts += chunk.delta
 			}
 		}
-		if chunk.length > rtmpMaxMessageBytes {
+		if chunk.length > rtmpMaxMessageBytes || (c.path == "" && chunk.length > rtmpMaxSignInBytes) {
 			return 0, 0, 0, nil, errors.New("rtmp message too large")
 		}
 		n := min(chunk.length-uint32(len(chunk.buf)), c.inChunk)
@@ -538,14 +548,12 @@ func (c *rtmpConn) media(typ byte, ts uint32, msg []byte) error {
 	if c.stream == nil {
 		if c.video == nil {
 			if len(c.pending) < rtmpMaxPending {
-				c.pending = append(c.pending, rtmpMedia{typ: typ, ts: ts, data: msg})
-				return nil
+				return c.hold(rtmpMedia{typ: typ, ts: ts, data: msg})
 			}
 			return errors.New("the RTMP stream sent no H.264 configuration")
 		}
 		if c.audio == nil && time.Since(c.started) < rtmpAudioWait && len(c.pending) < rtmpMaxPending {
-			c.pending = append(c.pending, rtmpMedia{typ: typ, ts: ts, data: msg})
-			return nil
+			return c.hold(rtmpMedia{typ: typ, ts: ts, data: msg})
 		}
 		if err := c.startStream(); err != nil {
 			return err
@@ -557,6 +565,16 @@ func (c *rtmpConn) media(typ byte, ts uint32, msg []byte) error {
 		}
 	}
 	c.forward(typ, ts, msg)
+	return nil
+}
+
+// hold keeps a frame until the stream can start.
+func (c *rtmpConn) hold(frame rtmpMedia) error {
+	c.pendingBytes += len(frame.data)
+	if c.pendingBytes > rtmpMaxPendingBytes {
+		return errors.New("the RTMP stream sent too much before its H.264 configuration")
+	}
+	c.pending = append(c.pending, frame)
 	return nil
 }
 

@@ -146,13 +146,20 @@ func (s *Server) apiRepeatedDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ftsRepeatedGet(w http.ResponseWriter, r *http.Request) {
+	id := identityOf(r)
 	msgs := map[string]string{}
 	for _, rm := range s.repeatedList() {
-		if m := s.repeatedMessage(rm); m != nil {
+		if m := s.repeatedMessage(rm); m != nil && s.messageVisible(id, m) {
 			msgs[rm.UID] = m.Event.String()
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+}
+
+// mayStopRepeat reports whether the caller started this repeated message or is an administrator.
+func (s *Server) mayStopRepeat(id *Identity, uid string) bool {
+	rm, ok := s.repeated.db.Get(uid)
+	return ok && (id.Admin || signedInAs(id, rm.Creator) || (id.Anon && rm.Creator == id.Name))
 }
 
 func (s *Server) ftsRepeatedDelete(w http.ResponseWriter, r *http.Request) {
@@ -162,8 +169,9 @@ func (s *Server) ftsRepeatedDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok := true
-	for _, id := range ids {
-		if !s.removeRepeated(strings.TrimSpace(id)) {
+	for _, uid := range ids {
+		uid = strings.TrimSpace(uid)
+		if !s.mayStopRepeat(identityOf(r), uid) || !s.removeRepeated(uid) {
 			ok = false
 		}
 	}

@@ -263,7 +263,8 @@ func (h *Hub) AddRemote(c *Client, uid, callsign string) {
 	h.mu.Unlock()
 }
 
-func (h *Hub) RemoveRemote(c *Client, uid string) *Message {
+// RemoveRemote forgets a contact of a federate and reports whether the contact was this federate's own.
+func (h *Hub) RemoveRemote(c *Client, uid string) (*Message, bool) {
 	h.mu.Lock()
 	c.mu.Lock()
 	cs, ok := c.remote[uid]
@@ -277,8 +278,14 @@ func (h *Hub) RemoveRemote(c *Client, uid string) *Message {
 	}
 	h.mu.Unlock()
 	last := h.CachedEvent(uid)
+	if last == nil {
+		return nil, ok
+	}
+	if last.Source != c {
+		return nil, false
+	}
 	h.forget(uid)
-	return last
+	return last, true
 }
 
 func (h *Hub) Subscribe(buffer int, filter func(*Message) bool) *Subscriber {
@@ -378,7 +385,10 @@ func (h *Hub) Identify(c *Client, m *Message) {
 		delete(h.byCallsign, oldCS)
 	}
 	if callsign != "" {
-		h.byCallsign[callsign] = c
+		owner := h.byCallsign[callsign]
+		if owner == nil || owner == c || owner.Relay || mayTakeUID(owner, c) {
+			h.byCallsign[callsign] = c
+		}
 	}
 	h.mu.Unlock()
 	if first && h.OnIdentify != nil {
@@ -706,6 +716,7 @@ func (h *Hub) Contacts() []ClientInfo {
 	return out
 }
 
+// mayTakeUID reports whether a connection may receive what is addressed to a uid or callsign another one reported first.
 func mayTakeUID(owner, claimant *Client) bool {
 	o := owner.Identity()
 	if o == nil || o.Anon || o.Name == "" {

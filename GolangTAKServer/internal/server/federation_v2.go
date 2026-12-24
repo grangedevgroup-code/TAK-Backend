@@ -90,7 +90,7 @@ func (s *Server) startFederationV2() error {
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return s.pki.ServerCert(), nil
 		},
-		VerifyConnection: func(cs tls.ConnectionState) error { return s.revocationErr(cs.VerifiedChains) },
+		VerifyConnection: s.verifyFederate,
 	}
 	base.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
 		c := base.Clone()
@@ -143,6 +143,7 @@ func (f *fig2Server) acquire(r *http.Request) (*fig2Session, error) {
 	if pol.disabled || f.s.hubDenies(pol, name) {
 		return nil, grpcx.Errorf(grpcx.PermissionDenied, "this federate is disabled")
 	}
+	pol.certs = r.TLS.PeerCertificates
 	allowed := pol.out
 	c := f.s.fedClient(KindFederation, name, r.RemoteAddr, pol)
 	f.s.hub.Add(c)
@@ -317,7 +318,7 @@ func (f *fig2Server) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if rol, err := takproto.UnmarshalROL(msg); err == nil {
-				f.s.handleROL(ss.c, rol, ss.c.fedPol().in, f.nodeOf(ss))
+				f.s.handleROL(ss.c, rol, f.nodeOf(ss))
 			}
 		}
 	case "BinaryMessageStream":
@@ -654,7 +655,7 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 	}
 	if err := serverStream("ClientROLStream", func(msg []byte) {
 		if rol, err := takproto.UnmarshalROL(msg); err == nil {
-			s.handleROL(c, rol, pol.in, remoteNode)
+			s.handleROL(c, rol, remoteNode)
 		}
 	}); err != nil {
 		return err

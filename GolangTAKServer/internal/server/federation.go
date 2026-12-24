@@ -107,6 +107,17 @@ func (s *Server) federationStatus() map[string]any {
 	}
 }
 
+// verifyFederate checks the certificate of a server that connects to a federation port.
+func (s *Server) verifyFederate(cs tls.ConnectionState) error {
+	if len(cs.PeerCertificates) == 0 {
+		return errors.New("a federate needs a certificate")
+	}
+	if err := s.mayFederate(cs.PeerCertificates[0]); err != nil {
+		return err
+	}
+	return s.revocationErr(cs.VerifiedChains)
+}
+
 func (s *Server) federationTrust() *x509.CertPool {
 	pool := s.pki.ClientPool()
 	for _, entry := range s.Config().Federation.TrustPEM {
@@ -147,7 +158,7 @@ func (s *Server) startFederation() error {
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return s.pki.ServerCert(), nil
 		},
-		VerifyConnection: func(cs tls.ConnectionState) error { return s.revocationErr(cs.VerifiedChains) },
+		VerifyConnection: s.verifyFederate,
 	}
 	tcfg.ClientCAs = s.federationTrust()
 	s.wg.Add(1)
@@ -279,6 +290,9 @@ func (s *Server) serveFederate(
 		pol.name = l.cfg.Name
 	}
 	pol.outbound = dir == "outbound"
+	if tc, ok := conn.(*tls.Conn); ok {
+		pol.certs = tc.ConnectionState().PeerCertificates
+	}
 	if pol.disabled || (!pol.outbound && s.hubDenies(pol, name)) {
 		return errors.New("this federate is disabled")
 	}
@@ -500,7 +514,7 @@ func (s *Server) federatedIn(c *Client, f *takproto.FedEvent) {
 	if ct := f.Contact; ct != nil {
 		switch ct.Operation {
 		case takproto.CRUDDelete:
-			if last := s.hub.RemoveRemote(c, ct.UID); last != nil || ct.UID != "" {
+			if last, own := s.hub.RemoveRemote(c, ct.UID); own {
 				typ := ct.Callsign
 				if last != nil {
 					typ = last.Event.Type
@@ -527,7 +541,7 @@ func (s *Server) federatedIn(c *Client, f *takproto.FedEvent) {
 			if !has {
 				dests := e.Dests()
 				for _, g := range f.MissionGUIDs {
-					if ms, ok := s.missions.ByGUID(g); ok {
+					if ms, ok := s.missions.ByGUID(g); ok && s.acceptsFederated(ms, s.dir.Names(mask)) {
 						dests = append(dests, cot.Dest{Mission: ms.Name})
 					}
 				}
@@ -537,7 +551,7 @@ func (s *Server) federatedIn(c *Client, f *takproto.FedEvent) {
 		m := NewMessage(e, c, mask)
 		m.Hops = f.CurrentHops
 		if f.FeedUID != "" {
-			if _, ok := s.dataFeedConfig(f.FeedUID); ok {
+			if feed, ok := s.dataFeedConfig(f.FeedUID); ok && feed.Federated {
 				m.Feed = f.FeedUID
 			}
 		}

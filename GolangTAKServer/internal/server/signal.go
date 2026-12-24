@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -210,6 +211,8 @@ func (x *xmppStore) expire(age time.Duration) {
 	}
 }
 
+var errNotYourTransfer = errors.New("another user already sent a file with this name")
+
 func (s *Server) xmppPut(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("uid") + "/" + safeFileName(r.PathValue("filename"))
 	hash, size, err := s.xmpp.blobs.Put(http.MaxBytesReader(w, r.Body, s.uploadLimit()), s.uploadLimit())
@@ -221,7 +224,16 @@ func (s *Server) xmppPut(w http.ResponseWriter, r *http.Request) {
 	if id := identityOf(r); id != nil {
 		user = id.Name
 	}
-	err = s.xmpp.db.Put(key, xmppTransfer{Key: key, Hash: hash, Size: size, User: user, Created: time.Now().UTC()})
+	_, err = s.xmpp.db.Update(key, func(old xmppTransfer, exists bool) (xmppTransfer, bool, error) {
+		if exists && old.User != user {
+			return old, true, errNotYourTransfer
+		}
+		return xmppTransfer{Key: key, Hash: hash, Size: size, User: user, Created: time.Now().UTC()}, true, nil
+	})
+	if errors.Is(err, errNotYourTransfer) {
+		writeText(w, http.StatusForbidden, err.Error())
+		return
+	}
 	if s.saveFailed(w, "file transfer", err) {
 		return
 	}

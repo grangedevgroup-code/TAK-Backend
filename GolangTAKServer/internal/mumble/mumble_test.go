@@ -377,3 +377,62 @@ func TestVoiceSession(t *testing.T) {
 	a.nc.Close()
 	b.expect(msgUserRemove, nil)
 }
+
+func TestAccountChangesReachConnectedUsers(t *testing.T) {
+	s, addr := startTestServer(t)
+	a, err := dialClient(t, addr, "alpha", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := dialClient(t, addr, "bravo", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := func(p []byte) bool { m, _ := pbParse(p); return uint32(m.uint(1)) == a.session && m.has(5) }
+	a.write(msgUserState, pbBuf(nil).Uint(5, uint64(a.chans["Blue"])))
+	b.expect(msgUserState, moved)
+	s.Refresh("alpha", &Identity{Name: "alpha", Groups: []string{"Red"}})
+	b.expect(msgUserState, func(p []byte) bool { m, _ := pbParse(p); return moved(p) && m.uint(5) == 0 })
+	a.write(msgUserState, pbBuf(nil).Uint(5, uint64(a.chans["Blue"])))
+	a.expect(msgPermissionDenied, nil)
+	s.Refresh("alpha", nil)
+	b.expect(msgUserRemove, func(p []byte) bool { m, _ := pbParse(p); return uint32(m.uint(1)) == a.session })
+}
+
+func TestAGuestCannotReplaceAConnectedUser(t *testing.T) {
+	s, addr := startTestServer(t)
+	accounts := s.Auth
+	s.Auth = func(user, pass, remote string) (*Identity, error) {
+		if pass == "" {
+			return &Identity{Name: user, Guest: true}, nil
+		}
+		return accounts(user, pass, remote)
+	}
+	if _, err := dialClient(t, addr, "alpha", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialClient(t, addr, "Alpha", ""); err == nil {
+		t.Error("a guest took the name of a connected user")
+	}
+	if n := len(s.Users()); n != 1 {
+		t.Errorf("%d users connected, want 1", n)
+	}
+}
+
+func TestSubchannelsStayClosedToOtherGroups(t *testing.T) {
+	s, _ := startTestServer(t)
+	outsider := &user{}
+	outsider.access.Store(&access{groups: []string{"Red"}})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reached := map[uint32]bool{}
+	s.channelTree(outsider, 0, reached)
+	for id := range reached {
+		if s.channels[id].Group == "Blue" {
+			t.Error("a message to every subchannel reaches a group the sender is not in")
+		}
+	}
+	if len(reached) != 3 {
+		t.Errorf("reached %d channels, want the root, Red and Lobby", len(reached))
+	}
+}

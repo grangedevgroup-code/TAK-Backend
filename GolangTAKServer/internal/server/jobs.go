@@ -157,6 +157,10 @@ func (s *Server) registerJobs() {
 		"every minute",
 		func() error { s.minuteTasks(); return nil },
 	)
+	s.registerJob("cluster-files", "Copy missing files from other cluster nodes", "every hour", func() error {
+		s.copyMissingFiles()
+		return nil
+	})
 	s.registerJob("adsb", "ADS-B aircraft", "every feed interval", nil)
 	s.registerJob("ais", "AIS ships", "every feed interval", nil)
 	s.registerJob("updates", "Check for and install updates", "every hour", s.updateJob)

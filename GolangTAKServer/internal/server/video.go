@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -124,6 +125,35 @@ func (v *Videos) Delete(uid string) error { return v.db.Delete(uid) }
 
 func (v *Videos) Get(uid string) (VideoFeed, bool) { return v.db.Get(uid) }
 
+var errNotYourFeed = errors.New("only the creator or an administrator can change this feed")
+
+func mayEditFeed(id *Identity, f VideoFeed) bool {
+	return id != nil && (id.Admin || (!id.Anon && id.Name == f.Creator) || (id.Anon && f.Creator == ""))
+}
+
+// saveFeed stores a feed unless it would replace one that belongs to someone else.
+func (s *Server) saveFeed(id *Identity, f VideoFeed) error {
+	if f.UID == "" {
+		f.UID = cot.NewUID()
+	}
+	f.Updated = time.Now().UTC()
+	_, err := s.videos.db.Update(f.UID, func(old VideoFeed, exists bool) (VideoFeed, bool, error) {
+		if exists && !mayEditFeed(id, old) {
+			return old, true, errNotYourFeed
+		}
+		return f, true, nil
+	})
+	return err
+}
+
+// feedSaveStatus is the response code for a feed that could not be saved.
+func feedSaveStatus(err error) int {
+	if errors.Is(err, errNotYourFeed) {
+		return http.StatusForbidden
+	}
+	return http.StatusInternalServerError
+}
+
 func (s *Server) videoVisible(id *Identity, f VideoFeed) bool {
 	if id == nil {
 		return false
@@ -205,13 +235,13 @@ func (s *Server) vcmPost(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.UID == "" {
 			for _, old := range s.videos.All() {
-				if old.Alias == f.Alias && f.Alias != "" {
+				if old.Alias == f.Alias && f.Alias != "" && mayEditFeed(id, old) {
 					f.UID = old.UID
 				}
 			}
 		}
-		err := s.videos.Put(f)
-		if s.saveFailed(w, "video feed", err) {
+		if err := s.saveFeed(id, f); err != nil {
+			writeText(w, feedSaveStatus(err), err.Error())
 			return
 		}
 		s.log.Info("video feed saved", "alias", f.Alias, "by", id.Name)
@@ -298,8 +328,8 @@ func (s *Server) videoPost(w http.ResponseWriter, r *http.Request) {
 			f.Timeout, f.Buffer, f.RTSPReliable = fd.NetworkTimeout, fd.BufferTime, fd.RTSPReliable
 			f.Lat, f.Lon, f.FOV, f.Heading, f.Range = fd.Latitude, fd.Longitude, fd.FOV, fd.Heading, fd.Range
 			f.Groups, f.Creator, f.Active = s.identityGroups(id), id.Name, true
-			err := s.videos.Put(f)
-			if s.saveFailed(w, "video feed", err) {
+			if err := s.saveFeed(id, f); err != nil {
+				writeJSON(w, feedSaveStatus(err), map[string]string{"error": err.Error()})
 				return
 			}
 		}
@@ -314,7 +344,7 @@ func (s *Server) videoDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := identityOf(r)
-	if !id.Admin && f.Creator != id.Name {
+	if !mayEditFeed(id, f) {
 		writeJSON(
 			w,
 			http.StatusForbidden,

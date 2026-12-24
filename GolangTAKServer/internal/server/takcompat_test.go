@@ -90,7 +90,7 @@ func TestOAuthLikeCloudTAK(t *testing.T) {
 	if st, _ := doReq(t, c, "GET", webtak+"/Marti/api/groups/all", nil, map[string]string{"Authorization": "Bearer " + tok.AccessToken + "x"}); st == 200 {
 		t.Fatal("tampered token accepted")
 	}
-	expired, _ := s.signOAuthToken("cloudy", -time.Minute)
+	expired, _ := s.signOAuthToken("cloudy", -time.Minute, true)
 	if _, err := s.parseOAuthToken(expired); err == nil {
 		t.Fatal("expired token accepted")
 	}
@@ -191,6 +191,7 @@ func TestPagedMissionsAndProperties(t *testing.T) {
 		t.Fatalf("paged: %d %s", st, body)
 	}
 	m, _ := s.missions.Get("bravo")
+	owner := map[string]string{"Authorization": "Bearer " + s.tokenFor(m, m.Subs[0])}
 	props := plainURL(s, "/Marti/api/missions/guid/"+m.GUID+"/properties")
 	if st, body := doReq(t, http.DefaultClient, "PUT", props+"?creatorUid=ANDROID-x", strings.NewReader(`{"key":"incident.type","value":"wildfire"}`), map[string]string{"Content-Type": "application/json"}); st != 200 {
 		t.Fatalf("set property: %d %s", st, body)
@@ -205,7 +206,7 @@ func TestPagedMissionsAndProperties(t *testing.T) {
 	if st, _ := doReq(t, http.DefaultClient, "GET", props+"/incident.type", nil, nil); st != http.StatusNotFound {
 		t.Fatal("deleted property still there")
 	}
-	if st, _ := doReq(t, http.DefaultClient, "DELETE", plainURL(s, "/Marti/api/missions?guid="+m.GUID+"&creatorUid=ANDROID-x"), nil, nil); st != 200 {
+	if st, _ := doReq(t, http.DefaultClient, "DELETE", plainURL(s, "/Marti/api/missions?guid="+m.GUID+"&creatorUid=ANDROID-x"), nil, owner); st != 200 {
 		t.Fatalf("delete by guid: %d", st)
 	}
 	if _, ok := s.missions.Get("bravo"); ok {

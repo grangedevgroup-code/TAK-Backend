@@ -51,3 +51,38 @@ func TestSettingsKeepPeerPasswordWhenMasked(t *testing.T) {
 		t.Fatalf("peer secrets after masked update: %+v", p)
 	}
 }
+
+func TestSettingsNeverReturnASavedSecret(t *testing.T) {
+	secrets := []string{"cluster-hidden", "camera-hidden", "mqtt-hidden", "channel-hidden", "code-hidden"}
+	s := newTestServer(t, func(c *Config) {
+		c.Cluster.Secret = secrets[0]
+		c.Video.Sources = []VideoSource{{Name: "gate", URL: "rtsp://viewer:" + secrets[1] + "@camera.example/live"}}
+		c.Meshtastic.Upstream = "mqtt://node:" + secrets[2] + "@mqtt.example:1883"
+		c.Meshtastic.Channels = []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}, {Name: "team", Key: secrets[3]}}
+		c.Email.Whitelist = []RegistrationWhitelist{{Domain: "example.org", Token: secrets[4]}}
+	})
+	admin := adminHeaders(t, s)
+	before := s.Config()
+	_, shown := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/settings"), nil, admin)
+	for _, secret := range secrets {
+		if strings.Contains(string(shown), secret) {
+			t.Errorf("the settings page returned %s", secret)
+		}
+	}
+	if !strings.Contains(string(shown), "AQ==") {
+		t.Error("the public channel key is hidden")
+	}
+	if st, b := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/settings"), strings.NewReader(string(shown)), admin); st != http.StatusOK {
+		t.Fatalf("saving the page unchanged: %d %s", st, b)
+	}
+	after := s.Config()
+	if after.Cluster.Secret != before.Cluster.Secret || after.Video.Sources[0].URL != before.Video.Sources[0].URL ||
+		after.Meshtastic.Upstream != before.Meshtastic.Upstream || after.Meshtastic.Channels[1] != before.Meshtastic.Channels[1] ||
+		after.Email.Whitelist[0].Token != before.Email.Whitelist[0].Token {
+		t.Error("saving the page unchanged lost a secret")
+	}
+	moved := `{"videoServer":{"sources":[{"name":"gate","url":"rtsp://viewer:********@elsewhere.example/live","enabled":true}]}}`
+	if st, _ := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/settings"), strings.NewReader(moved), admin); st != http.StatusBadRequest {
+		t.Errorf("a saved password was moved to another server: %d", st)
+	}
+}
