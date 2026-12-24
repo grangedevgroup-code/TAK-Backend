@@ -199,9 +199,11 @@ func TestOldPermissionsAndChannelsEnd(t *testing.T) {
 	a.mu.Unlock()
 	send(to, text)
 	c.expect("a new permission", 0, c.askAs(id, methodCreatePermission, to))
+	a.mu.Lock()
 	if len(a.perms) != 1 {
 		t.Errorf("old permissions were kept: %v", a.perms)
 	}
+	a.mu.Unlock()
 	peer.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 	if n, _, err := peer.ReadFromUDP(buf); err == nil {
 		t.Errorf("the peer got %q without a permission", buf[:n])
