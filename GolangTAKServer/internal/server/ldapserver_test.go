@@ -166,9 +166,10 @@ func (d *testDirectory) answer(op asn1.RawValue) (replies [][]byte, stay bool) {
 	p := berParts(op.Bytes)
 	switch op.Tag {
 	case 0:
-		code := ldapSuccess
-		if string(p[1].Bytes) != testDirectoryDN || string(p[2].Bytes) != testDirectoryPw {
-			code = ldapBadPassword
+		code := ldapBadPassword
+		dn, password := string(p[1].Bytes), string(p[2].Bytes)
+		if (dn == testDirectoryDN && password == testDirectoryPw) || slices.Contains(d.attr(d.find(dn), "userPassword"), password) {
+			code = ldapSuccess
 		}
 		return [][]byte{ldapAnswer(0x61, code)}, true
 	case 3:

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -51,15 +50,15 @@ func (s *Server) ldapLookup(c LDAPConfig, name, password string) (*ExternalAuth,
 	if err != nil {
 		return nil, err
 	}
-	return mapLDAPEntry(c, e), nil
+	return mapLDAPEntry(c, e)
 }
 
-func mapLDAPEntry(c LDAPConfig, e *ldap.Entry) *ExternalAuth {
+func mapLDAPEntry(c LDAPConfig, e *ldap.Entry) (*ExternalAuth, error) {
 	res := &ExternalAuth{}
 	seen := map[string]bool{}
-	var re *regexp.Regexp
-	if c.GroupNameRegex != "" {
-		re, _ = regexp.Compile(c.GroupNameRegex)
+	re, err := groupPattern(c.GroupNameRegex)
+	if err != nil {
+		return nil, err
 	}
 	readOnly := false
 	for _, g := range e.Groups {
@@ -119,7 +118,7 @@ func mapLDAPEntry(c LDAPConfig, e *ldap.Entry) *ExternalAuth {
 	if c.RoleAttribute != "" {
 		res.Role = strings.TrimSpace(e.First(c.RoleAttribute))
 	}
-	return res
+	return res, nil
 }
 
 func (s *Server) ldapCheckService(c LDAPConfig) error {

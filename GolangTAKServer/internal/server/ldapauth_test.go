@@ -14,13 +14,16 @@ func TestLDAPGroupMapping(t *testing.T) {
 	e := &ldap.Entry{DN: "uid=a,dc=x", Attrs: map[string][]string{"takcallsign": {" ALPHA-1 "}}, Groups: []string{
 		"CN=tak_Blue,OU=Groups,DC=corp", "cn=tak_Red,ou=groups,dc=corp", "CN=Domain Users,CN=Users,DC=corp", "CN=TAK Admins,OU=Groups,DC=corp", "cn=tak_Blue,ou=other",
 	}}
-	got := mapLDAPEntry(LDAPConfig{GroupPrefix: "tak_", AdminGroup: "tak admins", CallsignAttribute: "takCallsign"}, e)
-	if !got.Admin || got.Callsign != "ALPHA-1" || !slices.Equal(got.Groups, []string{"Blue", "Red"}) {
+	got, err := mapLDAPEntry(LDAPConfig{GroupPrefix: "tak_", AdminGroup: "tak admins", CallsignAttribute: "takCallsign"}, e)
+	if err != nil || !got.Admin || got.Callsign != "ALPHA-1" || !slices.Equal(got.Groups, []string{"Blue", "Red"}) {
 		t.Fatalf("%+v", got)
 	}
-	all := mapLDAPEntry(LDAPConfig{}, e)
-	if all.Admin || len(all.Groups) != 4 || !slices.Contains(all.Groups, "Domain Users") {
+	all, err := mapLDAPEntry(LDAPConfig{}, e)
+	if err != nil || all.Admin || len(all.Groups) != 4 || !slices.Contains(all.Groups, "Domain Users") {
 		t.Fatalf("%+v", all)
+	}
+	if _, err := mapLDAPEntry(LDAPConfig{GroupNameRegex: "tak_("}, e); err == nil {
+		t.Error("a broken group pattern let every group in")
 	}
 }
 

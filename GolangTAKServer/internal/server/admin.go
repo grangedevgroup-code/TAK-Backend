@@ -954,6 +954,11 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateConfig(c *Config) error {
+	for _, pattern := range []string{c.LDAP.GroupNameRegex, c.OAuth.GroupNameRegex, c.MissionPolicy.CreateGroupsRegex} {
+		if _, err := groupPattern(pattern); err != nil {
+			return err
+		}
+	}
 	seen := map[string]string{}
 	check := func(name string, port int, proto string) error {
 		if port < 0 || port > maxPort {

@@ -184,21 +184,26 @@ func (o *oidcState) isRevoked(jti string) bool {
 	return o.revSet[jti]
 }
 
-func (o *oidcState) revoke(jti string) bool {
+// revoke stops a token at once and reports whether it was known and whether that was saved.
+func (o *oidcState) revoke(jti string) (bool, error) {
 	t, ok := o.issued.Get(jti)
 	if !ok {
-		return false
+		return false, nil
 	}
-	o.revoked.Put(jti, t)
-	o.issued.Delete(jti)
 	o.revokedMu.Lock()
 	o.revSet[jti] = true
 	o.revokedMu.Unlock()
-	return true
+	if err := o.revoked.Put(jti, t); err != nil {
+		return true, err
+	}
+	return true, o.issued.Delete(jti)
 }
 
+// providerKey names one set of provider settings, so nothing learned under other settings is reused.
+func providerKey(c OAuthConfig) string { return fmt.Sprintf("%+v", c) }
+
 func (s *Server) oidcHTTPClient(c OAuthConfig) *http.Client {
-	key := c.TrustFile + "|" + fmt.Sprint(c.Insecure)
+	key := providerKey(c)
 	s.oidc.mu.Lock()
 	defer s.oidc.mu.Unlock()
 	if s.oidc.client != nil && s.oidc.cfgKey == key {
@@ -206,10 +211,10 @@ func (s *Server) oidcHTTPClient(c OAuthConfig) *http.Client {
 	}
 	tcfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: c.Insecure} // #nosec G402 -- administrator option for test identity providers
 	if c.TrustFile != "" {
-		if pemData, err := os.ReadFile(c.TrustFile); err == nil {
-			pool := x509.NewCertPool()
-			pool.AppendCertsFromPEM(pemData)
-			tcfg.RootCAs = pool
+		tcfg.RootCAs = x509.NewCertPool()
+		pemData, err := os.ReadFile(c.TrustFile)
+		if err != nil || !tcfg.RootCAs.AppendCertsFromPEM(pemData) {
+			s.log.Error("the identity provider's trust file holds no certificates that can be read", "file", c.TrustFile, "err", err)
 		}
 	}
 	s.oidc.client = &http.Client{
@@ -218,6 +223,7 @@ func (s *Server) oidcHTTPClient(c OAuthConfig) *http.Client {
 	}
 	s.oidc.cfgKey = key
 	s.oidc.disc, s.oidc.keys, s.oidc.anonKeys = nil, nil, nil
+	clear(s.oidc.idCache)
 	return s.oidc.client
 }
 
@@ -256,7 +262,9 @@ func (s *Server) oidcDiscover(c OAuthConfig) (*oidcDiscovery, error) {
 		d.EndSession = got.EndSession
 	}
 	s.oidc.mu.Lock()
-	s.oidc.disc, s.oidc.discAt = d, time.Now()
+	if s.oidc.cfgKey == providerKey(c) {
+		s.oidc.disc, s.oidc.discAt = d, time.Now()
+	}
 	s.oidc.mu.Unlock()
 	return d, nil
 }
@@ -409,7 +417,9 @@ func (s *Server) oidcKeys(
 		return nil, nil, err
 	}
 	s.oidc.mu.Lock()
-	s.oidc.keys, s.oidc.anonKeys, s.oidc.keysAt = keys, anon, time.Now()
+	if s.oidc.cfgKey == providerKey(c) {
+		s.oidc.keys, s.oidc.anonKeys, s.oidc.keysAt = keys, anon, time.Now()
+	}
 	s.oidc.mu.Unlock()
 	return keys, anon, nil
 }
@@ -530,10 +540,16 @@ func (s *Server) verifyExternalJWT(c OAuthConfig, token string) (map[string]any,
 	if nbf, ok := claims["nbf"].(float64); ok && now+60 < nbf {
 		return nil, errors.New("token not valid yet")
 	}
-	if d, err := s.oidcDiscover(c); err == nil && d.Issuer != "" {
-		if iss, _ := claims["iss"].(string); strings.TrimRight(iss, "/") != strings.TrimRight(d.Issuer, "/") {
-			return nil, errors.New("token issuer does not match")
+	issuer := c.Issuer
+	if issuer == "" {
+		d, err := s.oidcDiscover(c)
+		if err != nil {
+			return nil, err
 		}
+		issuer = d.Issuer
+	}
+	if iss, _ := claims["iss"].(string); issuer != "" && strings.TrimRight(iss, "/") != strings.TrimRight(issuer, "/") {
+		return nil, errors.New("token issuer does not match")
 	}
 	// Without a set audience the token has to be meant for this server's own client.
 	if audience := firstNonEmpty(c.Audience, c.ClientID); audience != "" {
@@ -574,6 +590,18 @@ func claimStrings(v any) []string {
 	return nil
 }
 
+// groupPattern reads a group name pattern from the settings, where an empty one means every group.
+func groupPattern(text string) (*regexp.Regexp, error) {
+	if text == "" {
+		return nil, nil
+	}
+	re, err := regexp.Compile(text)
+	if err != nil {
+		return nil, fmt.Errorf("the group name pattern %q is not valid: %w", text, err)
+	}
+	return re, nil
+}
+
 func (s *Server) claimsToAuth(c OAuthConfig, claims map[string]any) (string, *ExternalAuth, error) {
 	name := ""
 	for _, k := range []string{c.UsernameClaim, "preferred_username", "username", "email", "sub"} {
@@ -588,9 +616,9 @@ func (s *Server) claimsToAuth(c OAuthConfig, claims map[string]any) (string, *Ex
 	if !validName.MatchString(name) {
 		return "", nil, fmt.Errorf("token user name %q cannot be used", name)
 	}
-	var re *regexp.Regexp
-	if c.GroupNameRegex != "" {
-		re, _ = regexp.Compile(c.GroupNameRegex)
+	re, err := groupPattern(c.GroupNameRegex)
+	if err != nil {
+		return "", nil, err
 	}
 	var groups []string
 	for _, g := range claimStrings(claimValue(claims, firstNonEmpty(c.GroupsClaim, "groups"))) {
@@ -639,6 +667,7 @@ func (s *Server) oidcIdentity(token string) (*Identity, error) {
 	if !c.usable() || s.oidc == nil {
 		return nil, errors.New("external sign-in is off")
 	}
+	s.oidcHTTPClient(c)
 	sum := sha256.Sum256([]byte(token))
 	key := hex.EncodeToString(sum[:])
 	s.oidc.mu.Lock()
@@ -674,7 +703,9 @@ func (s *Server) oidcIdentity(token string) (*Identity, error) {
 			clear(s.oidc.idCache)
 		}
 	}
-	s.oidc.idCache[key] = oidcCached{user: name, expires: exp}
+	if s.oidc.cfgKey == providerKey(c) {
+		s.oidc.idCache[key] = oidcCached{user: name, expires: exp}
+	}
 	s.oidc.mu.Unlock()
 	return s.dir.Identity(name, viaOAuth)
 }
@@ -979,7 +1010,11 @@ func (s *Server) martiTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	list := splitList(firstNonEmpty(r.PathValue("tokens"), r.PathValue("token")))
 	n := 0
 	for _, t := range list {
-		if s.oidc.revoke(s.jtiOf(t)) {
+		known, err := s.oidc.revoke(s.jtiOf(t))
+		if s.saveFailed(w, "revoked token", err) {
+			return
+		}
+		if known {
 			n++
 		}
 	}

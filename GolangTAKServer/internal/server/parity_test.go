@@ -495,7 +495,10 @@ func TestParityLDAPGroupRules(t *testing.T) {
 			"cn=other,ou=g",
 		},
 	}
-	res := mapLDAPEntry(c, e)
+	res, err := mapLDAPEntry(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !res.Admin || !slices.Contains(res.Groups, "Blue") || !slices.Contains(res.ReadOnly, "Red") ||
 		!slices.Contains(res.WriteOnly, "Green") ||
 		slices.Contains(res.Groups, "other") {

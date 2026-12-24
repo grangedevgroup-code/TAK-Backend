@@ -248,3 +248,57 @@ func TestDirectoryUsersAreImportedFromCSV(t *testing.T) {
 		t.Errorf("an import ran while it was off: %d", st)
 	}
 }
+
+func TestDirectoryUsersSignIn(t *testing.T) {
+	s, d, _ := directoryServer(t, func(c *LDAPConfig) {
+		c.GroupNameRegex = "^cn=([^,]+),"
+		c.GroupPrefix, c.AdminGroup, c.ReadOnlyGroup = "tak_", "Chiefs", "Watchers"
+		c.ReadGroupSuffix, c.WriteGroupSuffix = "_READ", "_WRITE"
+		c.CallsignAttribute, c.ColorAttribute, c.RoleAttribute = "takCallSign", "takColor", "takRole"
+		c.LoginWithEmail = true
+	})
+	member := func(name string, dns ...string) {
+		d.put("cn="+name+",ou=groups,dc=x", map[string][]string{"objectClass": {"groupOfNames"}, "cn": {name}, "member": dns})
+	}
+	member("tak_Alpha", annDN, benDN)
+	member("tak_Bravo_READ", annDN)
+	member("tak_Charlie_WRITE", annDN, benDN)
+	member("Chiefs", annDN)
+	member("Watchers", benDN)
+	for dn, extra := range map[string]map[string]string{
+		annDN: {"userPassword": "ann-password", "takCallSign": " ANN-1 ", "takColor": "Red", "takRole": "Medic"}, benDN: {"userPassword": "ben-password"},
+	} {
+		for k, v := range extra {
+			d.entries[dn][k] = []string{v}
+		}
+	}
+	signIn := func(name, password string) int {
+		t.Helper()
+		st, _ := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/me"), nil, basicAuth(name, password))
+		return st
+	}
+	if signIn("ann", "wrong") == http.StatusOK || signIn("nobody", "x") == http.StatusOK {
+		t.Fatal("a wrong name or password signed in")
+	}
+	if signIn("ann", "ann-password") != http.StatusOK || signIn("ben", "ben-password") != http.StatusOK {
+		t.Fatal("directory users could not sign in")
+	}
+	ann, _ := s.dir.User("ann")
+	if !ann.Admin || ann.Callsign != "ANN-1" || ann.Team != "Red" || ann.TeamRole != "Medic" ||
+		!slices.Equal(ann.In, []string{"Alpha", "Charlie"}) || !slices.Equal(ann.Out, []string{"Alpha", "Bravo"}) {
+		t.Errorf("ann's rights: %+v", ann)
+	}
+	ben, _ := s.dir.User("ben")
+	if ben.Admin || len(ben.In) != 0 || !slices.Equal(ben.Out, []string{"Alpha"}) {
+		t.Errorf("a read-only user's rights: %+v", ben)
+	}
+	if _, err := s.UpdateConfig(func(c *Config) error { c.LDAP.TrustFile = "/nowhere/ca.pem"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ldapCheckService(s.Config().LDAP); err == nil {
+		t.Error("a missing trust file was ignored")
+	}
+	if _, err := s.ldapAuth("ann", "ann-password"); err == nil {
+		t.Error("a sign-in ignored the missing trust file")
+	}
+}
