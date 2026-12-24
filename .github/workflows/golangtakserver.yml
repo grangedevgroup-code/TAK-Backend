@@ -46,7 +46,6 @@ jobs:
         run: sh scripts/build.sh ci
 
   install:
-    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -166,7 +165,6 @@ jobs:
           fi
 
   upgrade:
-    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -253,7 +251,6 @@ jobs:
           & $g uninstall --purge
 
   container:
-    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -295,7 +292,6 @@ jobs:
           done
 
   distros:
-    needs: test
     strategy:
       fail-fast: false
       matrix:
