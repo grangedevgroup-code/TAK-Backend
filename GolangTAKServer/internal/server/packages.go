@@ -104,6 +104,10 @@ const (
 	PackageTCP    PackageKind = "tcp"
 )
 
+func (k PackageKind) known() bool {
+	return k == PackageCert || k == PackageEnroll || k == PackageTCP
+}
+
 func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, string, error) {
 	cfg := s.Config()
 	if host == "" {

@@ -827,8 +827,14 @@ func cmdCert(a *args) error {
 			return errUsage
 		}
 		return withClient(a, func(c *client) error {
-			if err := c.call("POST", "/api/certs/"+url.PathEscape(a.arg(1))+"/revoke", nil, nil); err != nil {
+			var res struct {
+				Known bool `json:"known"`
+			}
+			if err := c.call("POST", "/api/certs/"+url.PathEscape(a.arg(1))+"/revoke", nil, &res); err != nil {
 				return err
+			}
+			if !res.Known {
+				return fmt.Errorf("no user has a certificate with serial %s, so check the serial; it is blocked in case it is used later", a.arg(1))
 			}
 			fmt.Println("Certificate revoked.")
 			return nil

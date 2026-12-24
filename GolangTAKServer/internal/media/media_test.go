@@ -457,7 +457,11 @@ func TestFFmpegInterop(t *testing.T) {
 	if bin == "" {
 		t.Skip("set FFMPEG_BIN to the directory with ffmpeg and ffprobe")
 	}
-	clip := os.Getenv("FFMPEG_CLIP")
+	clip := filepath.Join(t.TempDir(), "clip.mp4")
+	if out, err := exec.Command(filepath.Join(bin, "ffmpeg"), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25",
+		"-t", "3", "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p", clip).CombinedOutput(); err != nil {
+		t.Fatalf("making a clip: %v %s", err, out)
+	}
 	_, reg, addr := startServer(t, nil, freeUDPPair(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

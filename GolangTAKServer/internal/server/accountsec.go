@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/mail"
@@ -246,6 +247,8 @@ func sixDigits() string {
 	return fmt.Sprintf("%06d", binary.BigEndian.Uint32(b[:])%totpModulus)
 }
 
+const smtpSessionTimeout = time.Minute
+
 func (s *Server) sendMail(to, subject, body string) error {
 	email := s.Config().Email
 	if !email.Enabled || email.Host == "" || email.From == "" {
@@ -275,6 +278,7 @@ func (s *Server) sendMail(to, subject, body string) error {
 		if err != nil {
 			return err
 		}
+		conn.SetDeadline(time.Now().Add(smtpSessionTimeout))
 		if c, err = smtp.NewClient(conn, email.Host); err != nil {
 			conn.Close()
 			return err
@@ -284,7 +288,7 @@ func (s *Server) sendMail(to, subject, body string) error {
 		if err != nil {
 			return err
 		}
-		conn.SetDeadline(time.Now().Add(time.Minute))
+		conn.SetDeadline(time.Now().Add(smtpSessionTimeout))
 		if c, err = smtp.NewClient(conn, email.Host); err != nil {
 			conn.Close()
 			return err
@@ -347,7 +351,7 @@ func (s *Server) sendMail(to, subject, body string) error {
 func mimeHeader(s string) string {
 	for _, r := range s {
 		if r > unicode.MaxASCII {
-			return "=?utf-8?q?" + strings.NewReplacer("=", "=3D", "?", "=3F", "_", "=5F", " ", "_").Replace(s) + "?="
+			return mime.QEncoding.Encode("utf-8", s)
 		}
 	}
 	return s

@@ -450,14 +450,14 @@ func (h *Hub) Publish(m *Message) {
 	if e.IsDelete() {
 		for _, l := range e.Links() {
 			if l.UID != "" {
-				h.forget(l.UID)
-				h.cancelEmergency(l.UID)
+				h.clearStored(m, l.UID)
+				h.clearAlert(m, l.UID)
 			}
 		}
 	}
 	if e.Is("b-a-") {
 		if e.EmergencyCancel() {
-			h.cancelEmergency(e.UID)
+			h.clearAlert(m, e.UID)
 		} else if e.IsEmergency() {
 			h.emu.Lock()
 			h.emergency[e.UID] = m
@@ -490,6 +490,27 @@ func (h *Hub) Publish(m *Message) {
 		return
 	}
 	h.broadcast(m)
+}
+
+// mayClear reports whether a message reaches a group that receives the stored event it names.
+func mayClear(m, stored *Message) bool {
+	return stored != nil && (m.Everyone || stored.Everyone || m.Groups.Intersects(stored.Groups))
+}
+
+func (h *Hub) clearStored(m *Message, uid string) {
+	h.cmu.Lock()
+	defer h.cmu.Unlock()
+	if mayClear(m, h.cache[uid]) {
+		delete(h.cache, uid)
+	}
+}
+
+func (h *Hub) clearAlert(m *Message, uid string) {
+	h.emu.Lock()
+	defer h.emu.Unlock()
+	if mayClear(m, h.emergency[uid]) {
+		delete(h.emergency, uid)
+	}
 }
 
 func (h *Hub) cancelEmergency(uid string) {

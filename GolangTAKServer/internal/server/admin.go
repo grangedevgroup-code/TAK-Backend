@@ -258,6 +258,10 @@ func (s *Server) apiUserDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiUserRevoke(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if _, ok := s.dir.User(name); !ok {
+		apiError(w, http.StatusNotFound, errors.New("no such user"))
+		return
+	}
 	n, err := s.dir.RevokeAll(name)
 	for _, c := range s.hub.Clients() {
 		if c.User() == name && (c.Kind == KindTLS || c.Kind == KindQUIC) {
@@ -273,13 +277,14 @@ func (s *Server) apiUserRevoke(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiCertRevoke(w http.ResponseWriter, r *http.Request) {
 	serial := strings.ToLower(r.PathValue("serial"))
+	known := s.dir.HasCert(serial)
 	err := s.dir.RevokeCert(serial)
 	s.dropCertClients(serial)
 	if err != nil {
 		apiError(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "known": known})
 }
 
 func (s *Server) dropCertClients(serial string) {

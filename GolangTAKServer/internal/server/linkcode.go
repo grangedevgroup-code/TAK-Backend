@@ -28,6 +28,7 @@ type linkCode struct {
 	URL     string `json:"url"`
 	Cert    string `json:"cert"`
 	CA      string `json:"ca"`
+	serial  string
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9._-]+`)
@@ -138,9 +139,11 @@ func parseLinkCode(code string) (linkCode, error) {
 	if _, err := pki.ParseCertPEM([]byte(lc.CA)); err != nil {
 		return lc, errors.New("the link code's certificate authority is not valid")
 	}
-	if _, err := pki.ParseCertPEM([]byte(lc.Cert)); err != nil {
+	certs, err := pki.ParseCertPEM([]byte(lc.Cert))
+	if err != nil || len(certs) == 0 {
 		return lc, errors.New("the link code's certificate is not valid")
 	}
+	lc.serial = pki.SerialHex(certs[0])
 	if _, err := pki.ParseKeyPEM([]byte(lc.Cert), ""); err != nil {
 		return lc, errors.New("the link code's key is not valid")
 	}
@@ -151,6 +154,9 @@ func (s *Server) JoinLink(code, name string, groups []string) (PeerConfig, error
 	lc, err := parseLinkCode(code)
 	if err != nil {
 		return PeerConfig{}, err
+	}
+	if s.dir.HasCert(lc.serial) {
+		return PeerConfig{}, errors.New("this link code was made on this server; use it on the other server")
 	}
 	base := linkSlug(firstNonEmpty(name, lc.Server))
 	if base == "" {

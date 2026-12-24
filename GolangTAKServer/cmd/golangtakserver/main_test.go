@@ -137,6 +137,31 @@ func TestFirewallRules(t *testing.T) {
 	}
 }
 
+func TestFirewallRulesFollowTheSettings(t *testing.T) {
+	cfg := server.DefaultConfig()
+	cfg.Video.Enabled, cfg.Video.RTPPort = true, 8000
+	cfg.Video.Sources = []server.VideoSource{{Enabled: true, URL: "udp://0.0.0.0:5600"}, {URL: "udp://0.0.0.0:5601"}, {Enabled: true, URL: "rtsp://192.0.2.1:554/x"}}
+	cfg.ACME.Enabled = true
+	cfg.Voice.Enabled, cfg.Voice.Port = true, 64738
+	cfg.Inputs = []server.InputConfig{{Name: "u", Protocol: "UDP", Port: 7001}}
+	cfg.DataFeeds = []server.DataFeedConfig{
+		{Enabled: true, Protocol: "ais"}, {Enabled: true, Protocol: "ais", Address: "192.0.2.1", Port: 7002}, {Enabled: true, Protocol: "osmand"},
+		{Enabled: true, Protocol: "tcp", Port: 7003}, {Protocol: "tcp", Port: 7004}, {Enabled: true, Protocol: "sbs", Port: 7005},
+	}
+	cfg.Mesh.Enabled, cfg.Mesh.Groups = true, []string{"239.2.3.1:7006", "broken"}
+	open := " " + strings.Join(ruleStrings(firewallRules(cfg)), " ") + " "
+	for _, want := range []string{"8000/udp", "8001/udp", "5600/udp", "80/tcp", "64738/tcp", "64738/udp", "3478/udp", "7001/udp", "10110/udp", "5055/tcp", "7003/tcp", "7006/udp"} {
+		if !strings.Contains(open, " "+want+" ") {
+			t.Errorf("%s is closed in%s", want, open)
+		}
+	}
+	for _, closed := range []string{"5601/", "554/", "7002/", "7004/", "7005/"} {
+		if strings.Contains(open, " "+closed) {
+			t.Errorf("%s is open for nothing", closed)
+		}
+	}
+}
+
 func TestSplitEnv(t *testing.T) {
 	got := splitEnv("WELCOME_MESSAGE=Welcome, %s. Radio check,A=1, B_2=x")
 	want := []string{"WELCOME_MESSAGE=Welcome, %s. Radio check", "A=1", "B_2=x"}

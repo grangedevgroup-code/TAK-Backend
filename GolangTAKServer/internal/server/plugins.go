@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -573,6 +574,11 @@ func (s *Server) apiServerPluginsList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiServerPluginLogs(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if s.plugins == nil {
+		known := slices.ContainsFunc(s.Config().Plugins, func(p PluginConfig) bool { return strings.EqualFold(p.Name, name) })
+		if !known {
+			apiError(w, http.StatusNotFound, fmt.Errorf("no server plugin named %s", name))
+			return
+		}
 		writeJSON(w, http.StatusOK, []string{})
 		return
 	}

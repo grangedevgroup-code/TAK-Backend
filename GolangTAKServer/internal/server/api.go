@@ -5,6 +5,7 @@ import (
 	"crypto/fips140"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -332,10 +333,15 @@ func (s *Server) apiPackageLink(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, errors.New("you can only create links for yourself"))
 		return
 	}
+	kind := PackageKind(firstNonEmpty(body.Type, "cert"))
+	if !kind.known() {
+		apiError(w, http.StatusBadRequest, fmt.Errorf("unknown package type %q; use cert, enroll or tcp", body.Type))
+		return
+	}
 	if body.Minutes <= 0 || body.Minutes > 7*24*60 {
 		body.Minutes = 30
 	}
-	u := s.packageLink(PackageKind(firstNonEmpty(body.Type, "cert")), body.User, body.Host, body.Minutes, body.Plain)
+	u := s.packageLink(kind, body.User, body.Host, body.Minutes, body.Plain)
 	writeJSON(
 		w,
 		http.StatusOK,
@@ -797,7 +803,7 @@ func (s *Server) apiDeleteEvent(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
 	uid := r.PathValue("uid")
 	typ := "a-u-G"
-	if m := s.hub.CachedEvent(uid); m != nil {
+	if m := s.visibleEvent(id, uid); m != nil {
 		typ = m.Event.Type
 	}
 	e := cot.DeleteFor(uid, typ)

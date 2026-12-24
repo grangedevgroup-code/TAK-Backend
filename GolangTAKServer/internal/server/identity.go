@@ -629,6 +629,13 @@ func (d *Directory) revoke(serial, user string) error {
 	return err
 }
 
+// HasCert reports whether a user of this server holds the certificate.
+func (d *Directory) HasCert(serial string) bool {
+	return slices.ContainsFunc(d.users.All(), func(u User) bool {
+		return slices.ContainsFunc(u.Certs, func(c CertRecord) bool { return strings.EqualFold(c.Serial, serial) })
+	})
+}
+
 func (d *Directory) RevokeCert(serial string) error {
 	serial = strings.ToLower(serial)
 	owner := ""

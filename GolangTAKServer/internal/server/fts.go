@@ -468,7 +468,7 @@ func (s *Server) ftsDrone(w http.ResponseWriter, r *http.Request) {
 		"false",
 	)
 	if v := b.str("VideoURLUID"); v != "" {
-		if f, ok := s.videos.Get(v); ok {
+		if f, ok := s.videos.Get(v); ok && s.videoVisible(identityOf(r), f) {
 			e.Detail.AddNew("__video", "url", f.URL(), "uid", v)
 		}
 	}

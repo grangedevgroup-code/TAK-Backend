@@ -44,9 +44,10 @@ func readHeaderLines(br *bufio.Reader) (first string, h map[string]string, err e
 	h = map[string]string{}
 	total := 0
 	for {
-		line, err := br.ReadString('\n')
+		part, err := br.ReadSlice('\n')
+		line := string(part)
 		total += len(line)
-		if total > maxRTSPHeaderBytes {
+		if total > maxRTSPHeaderBytes || errors.Is(err, bufio.ErrBufferFull) {
 			return "", nil, errors.New("rtsp header too large")
 		}
 		if err != nil {

@@ -38,7 +38,7 @@ func amfString(b []byte, long bool) (string, int, error) {
 			return "", 0, errAMF
 		}
 		n := int(binary.BigEndian.Uint32(b))
-		if n > len(b)-4 {
+		if n < 0 || n > len(b)-4 {
 			return "", 0, errAMF
 		}
 		return string(b[4 : 4+n]), 4 + n, nil

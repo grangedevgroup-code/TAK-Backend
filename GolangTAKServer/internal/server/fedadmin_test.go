@@ -21,8 +21,13 @@ type apiCall struct {
 
 func runCalls(t *testing.T, s *Server, headers map[string]string, calls []apiCall) {
 	t.Helper()
+	runCallsAt(t, plainURL(s, ""), headers, calls)
+}
+
+func runCallsAt(t *testing.T, base string, headers map[string]string, calls []apiCall) {
+	t.Helper()
 	for _, c := range calls {
-		status, body := doReq(t, http.DefaultClient, c.method, plainURL(s, c.path), strings.NewReader(c.body), headers)
+		status, body := doReq(t, http.DefaultClient, c.method, base+c.path, strings.NewReader(c.body), headers)
 		if status != c.status || !strings.Contains(string(body), c.want) {
 			t.Errorf("%s %s %s: got %d %.300s, want %d with %q", c.method, c.path, c.body, status, body, c.status, c.want)
 		}
