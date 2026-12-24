@@ -40,6 +40,8 @@ type Resource struct {
 	Package    bool      `json:"package"`
 	Enrollment bool      `json:"enrollment,omitempty"`
 	Connection bool      `json:"connection,omitempty"`
+	// Checklist names the checklist that saved this file.
+	Checklist string `json:"checklist,omitempty"`
 }
 
 type Resources struct {

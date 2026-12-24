@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/ldap"
@@ -15,9 +16,23 @@ import (
 
 // LDAP result codes the directory tools react to.
 const (
+	ldapNoSuchAttribute      = 16
 	ldapAttributeExists      = 20
+	ldapNoSuchObject         = 32
 	ldapObjectClassViolation = 65
 )
+
+// Active Directory account flags, kept in userAccountControl.
+const (
+	adAccountDisabled = 0x2
+	adNormalAccount   = 0x200
+)
+
+// hasLDAPCode reports whether the directory answered with this result code.
+func hasLDAPCode(err error, code int64) bool {
+	var le *ldap.Error
+	return errors.As(err, &le) && le.Code == code
+}
 
 type takLdapUser struct {
 	DN          string   `json:"dn,omitempty"`
@@ -144,29 +159,49 @@ func (s *Server) ldapAddMember(a *ldap.Admin, c LDAPConfig, group, userDN string
 		)
 	}
 	err := a.Modify(dn, []ldap.Change{{Op: ldap.ModAdd, Attr: "member", Values: []string{userDN}}})
-	var le *ldap.Error
-	if errors.As(err, &le) && le.Code == ldapAttributeExists {
+	if hasLDAPCode(err, ldapAttributeExists) {
 		return nil
 	}
 	return err
 }
 
-func (s *Server) ldapRemoveMember(a *ldap.Admin, c LDAPConfig, group, userDN string) error {
-	dn := s.ldapGroupDN(c, group)
-	g, err := a.Read(dn, []string{"member"})
-	if err != nil {
+// ldapGroupOf finds the full name of a group the user is in, or the name it would have in the group folder.
+func (s *Server) ldapGroupOf(c LDAPConfig, user ldap.Entry, group string) string {
+	for _, dn := range user.Get("memberOf") {
+		if strings.EqualFold(ldap.CommonName(dn), group) && s.inGroupBase(c, dn) {
+			return dn
+		}
+	}
+	return s.ldapGroupDN(c, group)
+}
+
+func (s *Server) inGroupBase(c LDAPConfig, groupDN string) bool {
+	return strings.HasSuffix(strings.ToLower(groupDN), ","+strings.ToLower(s.ldapGroupBase(c)))
+}
+
+// ldapRemoveMember takes a user out of a group and deletes a group that would be left without the member it must have.
+func (s *Server) ldapRemoveMember(a *ldap.Admin, c LDAPConfig, groupDN, userDN string) error {
+	g, err := a.Read(groupDN, []string{"member"})
+	if errors.Is(err, ldap.ErrUserNotFound) || hasLDAPCode(err, ldapNoSuchObject) {
 		return nil
 	}
-	left := slices.DeleteFunc(
-		slices.Clone(g.Get("member")),
-		func(m string) bool { return strings.EqualFold(m, userDN) },
-	)
-	if len(left) == 0 {
-		s.log.Info("LDAP group is now empty; deleting it", "group", group)
-		return a.Delete(dn)
+	if err != nil {
+		return err
 	}
-	return a.Modify(dn, []ldap.Change{{Op: ldap.ModDelete, Attr: "member", Values: []string{userDN}}})
+	members := g.Get("member")
+	onlyMember := len(members) == 1 && strings.EqualFold(members[0], userDN)
+	if onlyMember && !isActiveDirectory(c) {
+		s.log.Info("LDAP group is now empty; deleting it", "group", groupDN)
+		return a.Delete(groupDN)
+	}
+	err = a.Modify(groupDN, []ldap.Change{{Op: ldap.ModDelete, Attr: "member", Values: []string{userDN}}})
+	if hasLDAPCode(err, ldapNoSuchAttribute) {
+		return nil
+	}
+	return err
 }
+
+func isActiveDirectory(c LDAPConfig) bool { return strings.EqualFold(c.Style, "AD") }
 
 func (s *Server) ldapCreateUser(a *ldap.Admin, c LDAPConfig, u takLdapUser) (string, error) {
 	if !validName.MatchString(u.UID) {
@@ -200,8 +235,7 @@ func (s *Server) ldapCreateUser(a *ldap.Admin, c LDAPConfig, u takLdapUser) (str
 		}
 	}
 	if err := a.Add(dn, attrs); err != nil {
-		var le *ldap.Error
-		if errors.As(err, &le) && le.Code == ldapObjectClassViolation {
+		if hasLDAPCode(err, ldapObjectClassViolation) {
 			attrs["objectClass"] = []string{"top", "person", "organizationalPerson", "inetOrgPerson"}
 			delete(attrs, cs)
 			delete(attrs, col)
@@ -295,6 +329,7 @@ func (s *Server) ldapUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	e, _ := s.ldapFindUser(a, c, u.UID)
 	if e == nil {
+		u.Password = ""
 		writeJSON(w, http.StatusOK, u)
 		return
 	}
@@ -355,14 +390,20 @@ func (s *Server) ldapUserUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	e, _ = s.ldapFindUser(a, c, r.PathValue("uid"))
+	e, err = s.ldapFindUser(a, c, r.PathValue("uid"))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the user was saved but could not be read back: " + err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, s.ldapUserFromEntry(c, *e))
 }
 
 func (s *Server) ldapSyncGroups(a *ldap.Admin, c LDAPConfig, e ldap.Entry, want []string) error {
 	var have []string
 	for _, g := range e.Get("memberOf") {
-		have = append(have, ldap.CommonName(g))
+		if s.inGroupBase(c, g) {
+			have = append(have, ldap.CommonName(g))
+		}
 	}
 	for _, g := range want {
 		if !slices.ContainsFunc(have, func(h string) bool { return strings.EqualFold(h, g) }) {
@@ -373,7 +414,7 @@ func (s *Server) ldapSyncGroups(a *ldap.Admin, c LDAPConfig, e ldap.Entry, want 
 	}
 	for _, g := range have {
 		if !slices.ContainsFunc(want, func(x string) bool { return strings.EqualFold(x, g) }) {
-			if err := s.ldapRemoveMember(a, c, g, e.DN); err != nil {
+			if err := s.ldapRemoveMember(a, c, s.ldapGroupOf(c, e, g), e.DN); err != nil {
 				return err
 			}
 		}
@@ -393,7 +434,10 @@ func (s *Server) ldapUserDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, g := range e.Get("memberOf") {
-		if err := s.ldapRemoveMember(a, c, ldap.CommonName(g), e.DN); err != nil {
+		if !s.inGroupBase(c, g) {
+			continue
+		}
+		if err := s.ldapRemoveMember(a, c, g, e.DN); err != nil {
 			s.log.Warn("the user could not be removed from an LDAP group", "group", g, "err", err)
 		}
 	}
@@ -402,6 +446,18 @@ func (s *Server) ldapUserDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// adLockFlags turns the disabled flag on or off and keeps the account's other flags.
+func adLockFlags(current string, lock bool) string {
+	flags, err := strconv.Atoi(current)
+	if err != nil {
+		flags = adNormalAccount
+	}
+	if lock {
+		return strconv.Itoa(flags | adAccountDisabled)
+	}
+	return strconv.Itoa(flags &^ adAccountDisabled)
 }
 
 func (s *Server) ldapUserLock(w http.ResponseWriter, r *http.Request) {
@@ -417,18 +473,22 @@ func (s *Server) ldapUserLock(w http.ResponseWriter, r *http.Request) {
 	}
 	lock := r.URL.Query().Get("lock") != "false"
 	var ch ldap.Change
-	if strings.EqualFold(c.Style, "AD") {
-		flags := "512"
-		if lock {
-			flags = "514"
+	if isActiveDirectory(c) {
+		account, err := a.Read(e.DN, []string{"userAccountControl"})
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
 		}
+		flags := adLockFlags(account.First("userAccountControl"), lock)
 		ch = ldap.Change{Op: ldap.ModReplace, Attr: "userAccountControl", Values: []string{flags}}
 	} else if lock {
 		ch = ldap.Change{Op: ldap.ModReplace, Attr: "pwdAccountLockedTime", Values: []string{"000001010000Z"}}
 	} else {
 		ch = ldap.Change{Op: ldap.ModDelete, Attr: "pwdAccountLockedTime"}
 	}
-	if err := a.Modify(e.DN, []ldap.Change{ch}); err != nil {
+	err = a.Modify(e.DN, []ldap.Change{ch})
+	alreadyUnlocked := !lock && hasLDAPCode(err, ldapNoSuchAttribute)
+	if err != nil && !alreadyUnlocked {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -464,7 +524,7 @@ func (s *Server) ldapUserGroups(op string) http.HandlerFunc {
 			}
 		case "remove":
 			for _, g := range groups {
-				if err = s.ldapRemoveMember(a, c, g, e.DN); err != nil {
+				if err = s.ldapRemoveMember(a, c, s.ldapGroupOf(c, *e, g), e.DN); err != nil {
 					break
 				}
 			}
@@ -550,7 +610,7 @@ func (s *Server) ldapGroupMembers(op string) http.HandlerFunc {
 			if op == "add" {
 				err = s.ldapAddMember(a, c, group, e.DN)
 			} else {
-				err = s.ldapRemoveMember(a, c, group, e.DN)
+				err = s.ldapRemoveMember(a, c, s.ldapGroupOf(c, *e, group), e.DN)
 			}
 			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

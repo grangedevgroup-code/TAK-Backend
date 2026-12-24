@@ -116,6 +116,78 @@ func TestChecklistFilesStayWithTheirAuthors(t *testing.T) {
 	}
 }
 
+func TestListingAFileInAChecklistGivesNoControlOverIt(t *testing.T) {
+	s := newTestServer(t, nil)
+	alice, bob := missionCaller(t, s, "alice"), missionCaller(t, s, "bob")
+	alice("POST", "/Marti/api/excheck/checklist?clientUid=A", checklistXML("list", "task", "Mine"), "")
+	alice("POST", "/Marti/api/excheck/template?clientUid=A", checklistXML("template", "step", "Mine"), "")
+	alice("POST", "/Marti/sync/upload?uid=plan&name=plan.txt", "private plan", "")
+	files := []string{"plan", "task", "template"}
+	before := map[string]string{}
+	hashes := []string{}
+	for _, uid := range files {
+		before[uid] = fileContent(t, s, uid)
+		res, _ := s.res.Get(uid)
+		hashes = append(hashes, `"`+res.Hash+`"`)
+	}
+	list := func(checklist string) {
+		t.Helper()
+		if st, b := bob("POST", "/Marti/api/excheck/checklist?clientUid=B", checklistXML(checklist, checklist+"-task", "Trap"), ""); st != http.StatusOK {
+			t.Fatalf("create: %d %s", st, b)
+		}
+		st, b := bob("PUT", "/Marti/api/missions/"+checklist+"/contents?creatorUid=B", `{"hashes":[`+strings.Join(hashes, ",")+`]}`, "")
+		if st != http.StatusOK {
+			t.Fatalf("list the files: %d %s", st, b)
+		}
+	}
+	unchanged := func(after string) {
+		t.Helper()
+		for _, uid := range files {
+			if got := fileContent(t, s, uid); got != before[uid] || got == "" {
+				t.Errorf("%s changed %s to %q", after, uid, got)
+			}
+		}
+	}
+	list("trap")
+	for _, uid := range files {
+		if st, _ := bob("PUT", "/Marti/api/excheck/checklist/trap/task/"+uid, `<checklistTask><uid>`+uid+`</uid></checklistTask>`, ""); st != http.StatusForbidden {
+			t.Errorf("replacing %s: %d", uid, st)
+		}
+	}
+	unchanged("saving a task")
+	if st, b := alice("PUT", "/Marti/api/excheck/checklist/list/task/task", `<checklistTask><uid>task</uid><value>Mine</value></checklistTask>`, ""); st != http.StatusOK {
+		t.Errorf("another listing stopped the owner: %d %s", st, b)
+	}
+	before["task"] = fileContent(t, s, "task")
+	for _, uid := range files {
+		if st, _ := bob("DELETE", "/Marti/api/excheck/checklist/trap/task/"+uid, "", ""); st != http.StatusOK {
+			t.Errorf("unlisting %s: %d", uid, st)
+		}
+	}
+	unchanged("removing a task")
+	hashes = hashes[:1]
+	list("second")
+	if st, _ := bob("POST", "/Marti/api/excheck/second/stop", "", ""); st != http.StatusOK {
+		t.Errorf("stopping: %d", st)
+	}
+	unchanged("stopping the checklist")
+	if _, ok := s.res.Get("second-task"); ok {
+		t.Error("the stopped checklist left its own task behind")
+	}
+}
+
+func TestARefusedChecklistLeavesNothingBehind(t *testing.T) {
+	s := newTestServer(t, nil)
+	alice, bob := missionCaller(t, s, "alice"), missionCaller(t, s, "bob")
+	alice("POST", "/Marti/sync/upload?uid=plan&name=plan.txt", "private plan", "")
+	if st, _ := bob("POST", "/Marti/api/excheck/checklist?clientUid=B", checklistXML("fresh", "plan", "Forged"), ""); st != http.StatusForbidden {
+		t.Errorf("status %d", st)
+	}
+	if _, ok := s.missions.Get("fresh"); ok {
+		t.Error("the refused checklist still exists")
+	}
+}
+
 func TestLinkingAChecklistKeepsItsColumns(t *testing.T) {
 	s := newTestServer(t, nil)
 	alice := missionCaller(t, s, "alice")
