@@ -3,6 +3,7 @@ package takproto
 import (
 	"bytes"
 	"io"
+	"math"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -278,5 +279,12 @@ func TestReaderHandlesALongCommentInSmallPieces(t *testing.T) {
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %s", took)
+	}
+}
+
+func TestReaderCapsAnOversizedLimit(t *testing.T) {
+	r := NewReader(strings.NewReader(""), math.MaxInt)
+	if r.max != largestMessageBytes {
+		t.Errorf("limit is %d, want %d", r.max, largestMessageBytes)
 	}
 }
