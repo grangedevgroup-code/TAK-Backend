@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 )
 
 const (
@@ -48,7 +49,9 @@ type telegramBridge struct {
 	hc      *http.Client
 	in, out atomic.Int64
 	mu      sync.Mutex
-	lastErr string
+	// readErr and sendErr are why the last read or send failed, or empty after one that worked.
+	readErr string
+	sendErr string
 	botName string
 }
 
@@ -140,17 +143,17 @@ func (b *telegramBridge) call(ctx context.Context, method string, in any, out an
 	return nil
 }
 
-func (b *telegramBridge) setErr(err error) {
+func (b *telegramBridge) setErr(last *string, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err == nil {
-		b.lastErr = ""
+		*last = ""
 		return
 	}
-	if b.lastErr != err.Error() {
+	if *last != err.Error() {
 		b.s.log.Warn("Telegram bridge", "err", err)
 	}
-	b.lastErr = err.Error()
+	*last = err.Error()
 }
 
 func (s *Server) startTelegram() {
@@ -186,7 +189,7 @@ func (b *telegramBridge) pollLoop() {
 	var me tgUser
 	ctx, cancel := context.WithTimeout(b.s.ctx, telegramCallTimeout)
 	if err := b.call(ctx, "getMe", map[string]any{}, &me); err != nil {
-		b.setErr(err)
+		b.setErr(&b.readErr, err)
 	} else {
 		b.mu.Lock()
 		b.botName = me.Username
@@ -213,7 +216,7 @@ func (b *telegramBridge) pollLoop() {
 			if b.s.ctx.Err() != nil {
 				return
 			}
-			b.setErr(err)
+			b.setErr(&b.readErr, err)
 			select {
 			case <-b.s.ctx.Done():
 				return
@@ -222,7 +225,7 @@ func (b *telegramBridge) pollLoop() {
 			delay = min(delay*2, 2*time.Minute)
 			continue
 		}
-		b.setErr(nil)
+		b.setErr(&b.readErr, nil)
 		delay = time.Second
 		for _, u := range ups {
 			offset = max(offset, u.UpdateID+1)
@@ -281,19 +284,55 @@ func (b *telegramBridge) handle(msg *tgMessage) {
 	b.publish(e, true)
 }
 
-func telegramAlertText(e *cot.Event) string {
-	kind := map[string]string{"b-a-o-tbl": "911 alert", "b-a-o-pan": "Ring the bell", "b-a-g": "Geofence breach", "b-a-o-opn": "Troops in contact", "b-a-o-can": "Emergency cancelled"}[e.Type]
-	if kind == "" {
-		kind = "Alert"
-	}
-	who := e.Callsign()
+const alertCanceled = "Emergency canceled"
+
+func telegramAlertKind(e *cot.Event) string {
+	named := ""
 	if em := e.D("emergency"); em != nil {
-		kind = firstNonEmpty(em.Attr("type"), kind)
-		if em.Attr("cancel") == "true" {
-			kind = "Emergency cancelled"
+		if strings.EqualFold(em.Attr("cancel"), "true") {
+			return alertCanceled
 		}
+		named = em.Attr("type")
 	}
-	return fmt.Sprintf("%s: %s at %.5f, %.5f", kind, firstNonEmpty(who, e.UID), e.Point.Lat, e.Point.Lon)
+	if e.Type == "b-a-o-can" {
+		return alertCanceled
+	}
+	kinds := map[string]string{"b-a-o-tbl": "911 alert", "b-a-o-pan": "Ring the bell", "b-a-g": "Geofence breach", "b-a-o-opn": "Troops in contact"}
+	return firstNonEmpty(named, kinds[e.Type], "Alert")
+}
+
+func telegramAlertText(e *cot.Event) string {
+	return fmt.Sprintf("%s: %s at %.5f, %.5f", telegramAlertKind(e), firstNonEmpty(e.Callsign(), e.UID), e.Point.Lat, e.Point.Lon)
+}
+
+const (
+	// alertQuietTime is how long the same alert is not sent again.
+	alertQuietTime      = 5 * time.Minute
+	maxRememberedAlerts = 1000
+)
+
+type sentAlert struct {
+	kind string
+	at   time.Time
+}
+
+// sentAlerts holds the last alert sent for each uid.
+type sentAlerts map[string]sentAlert
+
+// isRepeat reports whether the same alert went out a short time ago, which a cancel in between ends.
+func (a sentAlerts) isRepeat(e *cot.Event) bool {
+	kind := telegramAlertKind(e)
+	if last, ok := a[e.UID]; ok && last.kind == kind && time.Since(last.at) < alertQuietTime {
+		return true
+	}
+	if link := e.D("link"); link != nil && kind == alertCanceled {
+		delete(a, link.Attr("uid"))
+	}
+	if len(a) >= maxRememberedAlerts {
+		maps.DeleteFunc(a, func(_ string, sent sentAlert) bool { return time.Since(sent.at) >= alertQuietTime })
+	}
+	a[e.UID] = sentAlert{kind: kind, at: time.Now()}
+	return false
 }
 
 func (b *telegramBridge) sendLoop() {
@@ -311,7 +350,7 @@ func (b *telegramBridge) sendLoop() {
 		return b.cfg.Group == "" || m.Everyone || m.Groups.Intersects(mask)
 	})
 	defer b.s.hub.Unsubscribe(sub)
-	seenAlert := map[string]time.Time{}
+	sent := sentAlerts{}
 	for {
 		select {
 		case <-b.s.ctx.Done():
@@ -329,12 +368,9 @@ func (b *telegramBridge) sendLoop() {
 					from = firstNonEmpty(ch.Attr("senderCallsign"), from)
 				}
 				text = firstNonEmpty(from, "TAK") + ": " + body
+			} else if sent.isRepeat(e) {
+				continue
 			} else {
-				key := e.UID + "|" + e.Type
-				if t, ok := seenAlert[key]; ok && time.Since(t) < 5*time.Minute {
-					continue
-				}
-				seenAlert[key] = time.Now()
 				text = telegramAlertText(e)
 			}
 			ctx, cancel := context.WithTimeout(b.s.ctx, telegramCallTimeout)
@@ -346,9 +382,12 @@ func (b *telegramBridge) sendLoop() {
 			)
 			cancel()
 			if err != nil {
-				b.setErr(err)
+				// The next repeat of an alert that was not sent goes out again.
+				delete(sent, e.UID)
+				b.setErr(&b.sendErr, err)
 				continue
 			}
+			b.setErr(&b.sendErr, nil)
 			b.out.Add(1)
 		}
 	}
@@ -359,7 +398,7 @@ func (s *Server) apiTelegram(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"enabled": cfg.Enabled, "running": s.telegram != nil}
 	if b := s.telegram; b != nil {
 		b.mu.Lock()
-		out["error"], out["bot"] = b.lastErr, b.botName
+		out["error"], out["bot"] = firstNonEmpty(b.readErr, b.sendErr), b.botName
 		b.mu.Unlock()
 		out["received"], out["sent"] = b.in.Load(), b.out.Load()
 	}

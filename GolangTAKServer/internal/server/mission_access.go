@@ -188,13 +188,13 @@ func (s *Server) mayGrantRole(r *http.Request, m Mission, role string) bool {
 	return !slices.ContainsFunc(rolePermissions[role], func(p string) bool { return !slices.Contains(own, p) })
 }
 
-// deviceUser is the signed-in user of a connected device, or empty when it is offline or anonymous.
+// deviceUser returns the signed-in user of the device with this uid, or its last one while it is offline.
 func (s *Server) deviceUser(uid string) string {
-	c := s.hub.ByUID(uid)
-	if c == nil {
-		return ""
+	if c := s.hub.ByUID(uid); c != nil {
+		return c.User()
 	}
-	return c.User()
+	last, _ := s.devices.Get(uid)
+	return last.User
 }
 
 func (inv MissionInvite) shared() bool {

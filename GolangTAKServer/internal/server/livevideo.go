@@ -57,6 +57,8 @@ type liveVideo struct {
 	srv       *media.Server
 	sources   sync.Map
 	recorders sync.Map
+	// publisherGroups holds the groups of everyone who signed in to publish, by user name.
+	publisherGroups sync.Map
 }
 
 func (s *Server) startLiveVideo() error {
@@ -83,9 +85,10 @@ func (s *Server) startLiveVideo() error {
 			s.log.Warn("video server UDP transport unavailable, TCP still works", "port", video.RTPPort, "err", err)
 		}
 	}
+	var rtsp net.Listener
 	if video.RTSPPort > 0 {
-		ln, err := s.listenTCP(video.RTSPPort)
-		if err != nil {
+		var err error
+		if rtsp, err = s.listenTCP(video.RTSPPort); err != nil {
 			s.log.Error(
 				"video server could not start; change the RTSP port under Settings",
 				"port",
@@ -96,7 +99,10 @@ func (s *Server) startLiveVideo() error {
 			srv.Close()
 			return nil
 		}
-		go srv.Serve(ln)
+	}
+	s.live = lv
+	if rtsp != nil {
+		go srv.Serve(rtsp)
 		s.log.Info("video server listening", "rtsp", video.RTSPPort, "rtp", video.RTPPort)
 	}
 	if video.RTSPSPort > 0 {
@@ -126,7 +132,6 @@ func (s *Server) startLiveVideo() error {
 			s.log.Info("video server listening", "rtmp", video.RTMPPort)
 		}
 	}
-	s.live = lv
 	s.track(closerFunc(func() error {
 		if rtmp != nil {
 			rtmp.Close()
@@ -159,10 +164,13 @@ func (s *Server) rtspAuth(user, pass string, publish bool, path, remote string) 
 	if err != nil {
 		return "", media.ErrForbidden
 	}
-	if !publish && s.live != nil {
-		if st, ok := s.live.reg.Get(path); ok && !s.streamVisible(id, st) {
-			return "", media.ErrForbidden
-		}
+	if s.live == nil {
+		return id.Name, nil
+	}
+	if publish {
+		s.live.publisherGroups.Store(id.Name, s.identityGroups(id))
+	} else if st, ok := s.live.reg.Get(path); ok && !s.streamVisible(id, st) {
+		return "", media.ErrForbidden
 	}
 	return id.Name, nil
 }
@@ -174,7 +182,11 @@ func (s *Server) streamGroups(st *media.Stream) []string {
 	return nil
 }
 
+// streamVisible reports whether the caller may watch the stream, which nobody but administrators may before its groups are known.
 func (s *Server) streamVisible(id *Identity, st *media.Stream) bool {
+	if _, known := st.Meta("groups"); !known {
+		return id.Admin
+	}
 	groups := s.streamGroups(st)
 	if id.Admin || len(groups) == 0 {
 		return true
@@ -195,8 +207,8 @@ func (s *Server) onStreamPublish(st *media.Stream) {
 				groups = src.Groups
 			}
 		}
-	} else if u, ok := s.dir.User(st.Publisher); ok {
-		groups = u.In
+	} else if saved, ok := s.live.publisherGroups.Load(st.Publisher); ok {
+		groups = saved.([]string)
 	}
 	st.SetMeta("groups", groups)
 	cfg := s.Config()
