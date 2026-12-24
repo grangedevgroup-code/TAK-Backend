@@ -74,10 +74,9 @@ func fill(b []byte, v int) []byte {
 	if len(b) == 0 {
 		return nil
 	}
-	n := v * ((len(b) + v - 1) / v)
-	out := make([]byte, n)
-	for i := 0; i < n; i += len(b) {
-		copy(out[i:], b)
+	out := bytes.Clone(b)
+	for len(out)%v != 0 {
+		out = append(out, b[len(out)%len(b)])
 	}
 	return out
 }
