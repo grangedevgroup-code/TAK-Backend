@@ -59,7 +59,7 @@ func TestPluginWebPagesAndSettings(t *testing.T) {
 		filepath.Join(dir, "plugin.json"),
 		[]byte(
 			`{"name":"web","version":"2.0.0","description":"test pages","command":"x","http":true,"public":true,"page":"Test page",
-"settings":[{"key":"greeting","label":"Greeting","type":"text","default":"hello"},{"key":"apikey","label":"Key","type":"secret"},{"key":"mode","label":"Mode","type":"select","options":["a","b"]}]}`,
+"settings":[{"key":"greeting","label":"Greeting","type":"text","default":"hello"},{"key":"apikey","label":"Key","type":"secret"},{"key":"mode","label":"Mode","type":"select","options":["a","b"]},{"key":"every","label":"Every","type":"number"}]}`,
 		),
 		0o600,
 	)
@@ -103,6 +103,12 @@ func TestPluginWebPagesAndSettings(t *testing.T) {
 
 	if st, _ := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/server-plugins/web/settings"), strings.NewReader(`{"mode":"c"}`), adminAuth); st != http.StatusBadRequest {
 		t.Fatal("invalid select option accepted")
+	}
+	for _, every := range []string{"NaN", "Infinity", "-Inf", "ten"} {
+		st, b := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/server-plugins/web/settings"), strings.NewReader(`{"every":"`+every+`"}`), adminAuth)
+		if st != http.StatusBadRequest || !strings.Contains(string(b), "must be a number") {
+			t.Errorf("%s was accepted as a number: %d %s", every, st, b)
+		}
 	}
 	if st, _ := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/server-plugins/web/settings"), strings.NewReader(`{"unknown":"x"}`), adminAuth); st != http.StatusBadRequest {
 		t.Fatal("unknown setting accepted")

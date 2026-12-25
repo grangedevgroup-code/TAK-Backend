@@ -814,7 +814,7 @@ func (b *meshBridge) downlinkLoop() {
 				b.send(&meshtastic.Data{Portnum: meshtastic.PortText, Payload: []byte(msg)})
 				continue
 			}
-			if e.Point.Lat == 0 && e.Point.Lon == 0 {
+			if e.Point.Lat == 0 && e.Point.Lon == 0 || !onGlobe(e.Point.Lat, e.Point.Lon) {
 				continue
 			}
 			b.mu.Lock()

@@ -147,6 +147,19 @@ func TestProtectedMissionsStayProtectedOnFederates(t *testing.T) {
 	}
 }
 
+func TestAFederatedMissionNeedsAUsableName(t *testing.T) {
+	s := newTestServer(t, nil)
+	groups := []string{s.dir.AnonGroup()}
+	for _, name := range []string{"", "  ", "two\nlines", "a\rb", "nul\x00", strings.Repeat("n", maxNameChars+1)} {
+		if s.rolCreateMission(rolMissionMeta{Name: name}, groups, "partner-node", nil) {
+			t.Errorf("a partner made a mission named %.20q", name)
+		}
+	}
+	if !s.rolCreateMission(rolMissionMeta{Name: "Search north"}, groups, "partner-node", nil) {
+		t.Error("an ordinary mission was refused")
+	}
+}
+
 func TestAFederatedMissionCannotReuseALocalID(t *testing.T) {
 	s := newTestServer(t, nil)
 	groups := []string{s.dir.AnonGroup()}

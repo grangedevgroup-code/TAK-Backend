@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -183,7 +184,7 @@ func (s *Server) apiServerPluginSettings(w http.ResponseWriter, r *http.Request)
 			}
 			switch def.Type {
 			case "number":
-				if _, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err != nil && v != "" {
+				if v != "" && !isDecimal(v) {
 					apiError(w, http.StatusBadRequest, fmt.Errorf("%s must be a number", def.Label))
 					return
 				}
@@ -342,4 +343,10 @@ func (m *pluginManager) httpAddr(name string) string {
 		return ""
 	}
 	return pr.httpAddr
+}
+
+// isDecimal reports whether a setting is an ordinary number.
+func isDecimal(v string) bool {
+	n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	return err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
 }

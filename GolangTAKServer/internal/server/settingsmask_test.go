@@ -86,3 +86,60 @@ func TestSettingsNeverReturnASavedSecret(t *testing.T) {
 		t.Errorf("a saved password was moved to another server: %d", st)
 	}
 }
+
+func TestASavedSecretIsNeverSentToANewServer(t *testing.T) {
+	s := newTestServer(t, func(c *Config) {
+		c.LDAP.URL, c.LDAP.BindPassword = "ldaps://directory.example", "saved"
+		c.Email.Host, c.Email.Password = "mail.example", "saved"
+		c.Telegram.Token = "saved"
+		c.OAuth.ClientSecret = "saved"
+		c.Email.Whitelist = []RegistrationWhitelist{{Domain: "a.example", Token: "first"}, {Domain: "a.example", Token: "second"}}
+	})
+	admin := adminHeaders(t, s)
+	put := func(body string) (int, string) {
+		st, b := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/settings"), strings.NewReader(body), admin)
+		return st, string(b)
+	}
+	for _, moved := range []string{
+		`{"ldap":{"url":"ldaps://other.example"}}`,
+		`{"ldap":{"url":"ldaps://other.example","bindPassword":"********"}}`,
+		`{"email":{"host":"mail.other.example"}}`,
+		`{"telegram":{"apiUrl":"https://other.example"}}`,
+		`{"oauth":{"issuer":"https://other.example"}}`,
+		`{"oauth":{"tokenEndpoint":"https://other.example/token"}}`,
+	} {
+		if st, b := put(moved); st != http.StatusBadRequest || !strings.Contains(b, "again") {
+			t.Errorf("%s was accepted: %d %s", moved, st, b)
+		}
+	}
+	if st, b := put(`{"email":{"port":2525},"name":"Renamed"}`); st != http.StatusOK {
+		t.Fatalf("an ordinary change: %d %s", st, b)
+	}
+	c := s.Config()
+	if c.LDAP.BindPassword != "saved" || c.Email.Password != "saved" || c.Telegram.Token != "saved" || c.OAuth.ClientSecret != "saved" ||
+		c.Email.Whitelist[0].Token != "first" || c.Email.Whitelist[1].Token != "second" || c.Email.Port != 2525 {
+		t.Errorf("an ordinary change lost a secret: %+v", c.Email)
+	}
+	if st, b := put(`{"email":{"host":"mail.other.example","password":"entered"}}`); st != http.StatusOK || s.Config().Email.Password != "entered" {
+		t.Errorf("a new password: %d %s", st, b)
+	}
+}
+
+func TestARemovedListEntryLeavesNothingBehind(t *testing.T) {
+	s := newTestServer(t, func(c *Config) {
+		c.Email.Whitelist = []RegistrationWhitelist{{Domain: "a.example", Token: "first", Groups: []string{"Red"}}, {Domain: "b.example"}}
+		c.Peers = []PeerConfig{{Name: "north", URL: "tls://north.example:8089", Token: "north-token", Area: "1,1,2,2"}, {Name: "south", URL: "tls://south.example:8089"}}
+	})
+	admin := adminHeaders(t, s)
+	body := `{"email":{"whitelist":[{"domain":"b.example"}]},"peers":[{"name":"south","url":"tls://south.example:8089"}]}`
+	if st, b := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/settings"), strings.NewReader(body), admin); st != http.StatusOK {
+		t.Fatalf("saving: %d %s", st, b)
+	}
+	c := s.Config()
+	if len(c.Email.Whitelist) != 1 || c.Email.Whitelist[0].Domain != "b.example" || c.Email.Whitelist[0].Token != "" || len(c.Email.Whitelist[0].Groups) != 0 {
+		t.Errorf("the rule that stayed is %+v", c.Email.Whitelist)
+	}
+	if len(c.Peers) != 1 || c.Peers[0].Name != "south" || c.Peers[0].Token != "" || c.Peers[0].Area != "" {
+		t.Errorf("the link that stayed is %+v", c.Peers)
+	}
+}

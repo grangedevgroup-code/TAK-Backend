@@ -255,3 +255,31 @@ func TestMeshJSONMessages(t *testing.T) {
 		t.Errorf("the status is %+v", st)
 	}
 }
+
+func TestPositionsOffTheGlobeAreNotSentToTheMesh(t *testing.T) {
+	s := newTestServer(t, func(c *Config) {
+		c.Meshtastic = MeshtasticConfig{Enabled: true, Root: "msh/US", Downlink: true, Channels: []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}}}
+	})
+	device := s.hub.NewClient(KindTCP, "192.0.2.4:1", s.dir.Anonymous())
+	sent := func(uid string) bool {
+		s.mesh.mu.Lock()
+		defer s.mesh.mu.Unlock()
+		_, ok := s.mesh.lastSent[uid]
+		return ok
+	}
+	place := func(uid string, lat, lon float64) {
+		e := cot.New(uid, "a-f-G-U-C", "m-g", time.Minute)
+		e.Point.Lat, e.Point.Lon = lat, lon
+		e.Detail.AddNew("contact", "callsign", uid, "endpoint", "*:-1:stcp")
+		s.hub.Publish(NewMessage(e, device, device.InMask()))
+	}
+	waitFor(t, "a position on the globe to reach the mesh", 10*time.Second, func() bool {
+		place("NORTH", 91, 10)
+		place("EAST", 10, 4000)
+		place("HERE", 38.9, -77)
+		return sent("HERE")
+	})
+	if sent("NORTH") || sent("EAST") {
+		t.Error("a position off the globe was sent to the mesh")
+	}
+}

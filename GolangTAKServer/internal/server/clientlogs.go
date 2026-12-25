@@ -79,6 +79,18 @@ func (c *clientLogStore) remove(l ClientLog) error {
 // maxLogBytes is how much one upload may unpack to.
 const maxLogBytes = 64 << 20
 
+// freeLogName gives the name itself, or one with a number before its extension when the upload already has that name.
+func freeLogName(name string, taken map[string][]byte) string {
+	ext := path.Ext(name)
+	free := name
+	for n := 2; ; n++ {
+		if _, ok := taken[free]; !ok {
+			return free
+		}
+		free = strings.TrimSuffix(name, ext) + "-" + strconv.Itoa(n) + ext
+	}
+}
+
 func unpackClientLogs(body []byte) map[string][]byte {
 	raw := bytes.TrimSpace(body)
 	data := raw
@@ -101,7 +113,7 @@ func unpackClientLogs(body []byte) map[string][]byte {
 			b, err := io.ReadAll(io.LimitReader(rc, room))
 			rc.Close()
 			if err == nil {
-				out[path.Base(f.Name)] = b
+				out[freeLogName(path.Base(f.Name), out)] = b
 				room -= int64(len(b))
 			}
 		}

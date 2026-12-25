@@ -752,7 +752,7 @@ func roleFromID(id int64) string {
 }
 
 func (s *Server) rolCreateMission(md rolMissionMeta, groups []string, origin string, from *federatePeer) bool {
-	if md.Tool != "" && md.Tool != "public" {
+	if md.Tool != "" && md.Tool != "public" || !validMissionName(md.Name) {
 		return false
 	}
 	created := false

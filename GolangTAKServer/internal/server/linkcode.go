@@ -35,6 +35,7 @@ var slugRe = regexp.MustCompile(`[^a-z0-9._-]+`)
 
 func linkSlug(s string) string {
 	s = slugRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "-")
+	s = strings.ReplaceAll(s, "..", "-")
 	s = strings.Trim(s, "-._")
 	if len(s) > maxLinkNameChars {
 		s = strings.Trim(s[:maxLinkNameChars], "-._")

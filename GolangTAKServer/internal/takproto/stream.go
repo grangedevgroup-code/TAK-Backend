@@ -81,6 +81,12 @@ func (st *scanState) tagEnd(b []byte) int {
 // largestMessageBytes is the highest message limit a reader accepts.
 const largestMessageBytes = 512 << 20
 
+// A reader starts with a buffer of this size, or a smaller one that holds the largest message and a little of the next.
+const (
+	firstBufferBytes = 64 << 10
+	readAheadBytes   = 64
+)
+
 type Reader struct {
 	r     io.Reader
 	buf   []byte
@@ -98,9 +104,9 @@ func NewReader(r io.Reader, max int) *Reader {
 	if max > largestMessageBytes {
 		max = largestMessageBytes
 	}
-	size := 64 << 10
-	if size > max+64 {
-		size = max + 64
+	size := firstBufferBytes
+	if max < firstBufferBytes-readAheadBytes {
+		size = max + readAheadBytes
 	}
 	return &Reader{r: r, buf: make([]byte, size), max: max}
 }

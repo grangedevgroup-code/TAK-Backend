@@ -548,10 +548,14 @@ func (s *Server) missionList(w http.ResponseWriter, r *http.Request) {
 // errMissionNotOwner refuses a change to a mission by someone who did not create it and does not own it.
 var errMissionNotOwner = errors.New("only the mission owner, its creator or an administrator can change this mission")
 
+func validMissionName(name string) bool {
+	return strings.TrimSpace(name) != "" && len(name) <= maxNameChars && !strings.ContainsAny(name, "\x00\r\n")
+}
+
 func (s *Server) missionCreate(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
 	name := strings.TrimSpace(r.PathValue("name"))
-	if name == "" || len(name) > maxNameChars || strings.ContainsAny(name, "\x00\r\n") {
+	if !validMissionName(name) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid mission name"})
 		return
 	}

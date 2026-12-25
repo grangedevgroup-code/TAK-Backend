@@ -889,7 +889,7 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	before := s.Config()
 	next, err := s.UpdateConfig(func(c *Config) error {
 		oldPlugins := append([]PluginConfig(nil), c.Plugins...)
-		if err := jsonUnmarshalStrict(body, c); err != nil {
+		if err := applySettings(c, body); err != nil {
 			return err
 		}
 		for _, p := range c.Peers {
