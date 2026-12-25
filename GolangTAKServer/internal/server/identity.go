@@ -204,6 +204,9 @@ type Identity struct {
 
 	// PasswordOnly is set when the account has a second sign-in step and this sign-in skipped it.
 	PasswordOnly bool
+
+	// passwordStamp tells whether the account still has the password it had at sign-in.
+	passwordStamp string
 }
 
 // How an identity signed in, where the password kinds skip the second step.
@@ -427,7 +430,7 @@ func activeList(all []string, inactive []string, dir string) []string {
 func (d *Directory) identityFor(u User, via string) *Identity {
 	in := activeList(u.In, u.Inactive, DirIn)
 	out := activeList(u.Out, u.Inactive, DirOut)
-	id := &Identity{Name: u.Name, Admin: u.Admin, Via: via, In: d.Mask(in), Out: d.Mask(out), Link: u.Link}
+	id := &Identity{Name: u.Name, Admin: u.Admin, Via: via, In: d.Mask(in), Out: d.Mask(out), Link: u.Link, passwordStamp: passwordStamp(u)}
 	if u.TwoFactor != "" && (via == viaPassword || via == viaOAuthPassword) {
 		id.requireSecondStep()
 	}

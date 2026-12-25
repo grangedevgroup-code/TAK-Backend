@@ -125,7 +125,7 @@ func TestToolProfiles(t *testing.T) {
 	if st, _ := doReq(t, http.DefaultClient, "GET", plainURL(s, "/Marti/api/device/profile/tool/other?clientUid=x"), nil, nil); st != http.StatusNoContent {
 		t.Fatalf("unknown tool: %d", st)
 	}
-	for _, e := range s.profileEntries(true, "", 0).prefs {
+	for _, e := range s.profileEntries(true, profileFor{}, 0).prefs {
 		if e.Key == "missionSyncAuto" {
 			t.Fatal("tool preference leaked into the enrollment profile")
 		}

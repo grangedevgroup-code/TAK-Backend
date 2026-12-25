@@ -48,7 +48,7 @@ type Hub struct {
 	cacheLimit  int
 	OnIdentify  func(c *Client)
 	OnCoT       func(m *Message)
-	OnMissions  func(m *Message, missions []string)
+	OnMissions  func(m *Message, missions []cot.Dest)
 	Inject      func(m *Message)
 	Filter      func(m *Message) bool
 	OnOffline   func(dest cot.Dest, m *Message)
@@ -465,10 +465,10 @@ func (h *Hub) Publish(m *Message) {
 		}
 	}
 	var explicit []cot.Dest
-	var missions []string
+	var missions []cot.Dest
 	for _, d := range e.Dests() {
-		if d.Mission != "" {
-			missions = append(missions, d.Mission)
+		if d.ToMission() {
+			missions = append(missions, d)
 		}
 		if toPerson(d) {
 			explicit = append(explicit, d)

@@ -55,11 +55,15 @@ type Event struct {
 }
 
 type Dest struct {
-	UID      string
-	Callsign string
-	Mission  string
-	Group    string
+	UID         string
+	Callsign    string
+	Mission     string
+	MissionGUID string
+	Group       string
 }
+
+// ToMission reports whether the address is a mission.
+func (d Dest) ToMission() bool { return d.Mission != "" || d.MissionGUID != "" }
 
 type Link struct {
 	UID      string
@@ -375,12 +379,13 @@ func (e *Event) Dests() []Dest {
 	for _, m := range e.Detail.All("marti") {
 		for _, d := range m.All("dest") {
 			x := Dest{
-				UID:      d.Attr("uid"),
-				Callsign: d.Attr("callsign"),
-				Mission:  d.Attr("mission"),
-				Group:    d.Attr("group"),
+				UID:         d.Attr("uid"),
+				Callsign:    d.Attr("callsign"),
+				Mission:     d.Attr("mission"),
+				MissionGUID: d.Attr("mission-guid"),
+				Group:       d.Attr("group"),
 			}
-			if x.UID != "" || x.Callsign != "" || x.Mission != "" || x.Group != "" {
+			if x != (Dest{}) {
 				out = append(out, x)
 			}
 		}
@@ -423,6 +428,9 @@ func (e *Event) SetDests(dests []Dest) {
 		}
 		if d.Mission != "" {
 			n.SetAttr("mission", d.Mission)
+		}
+		if d.MissionGUID != "" {
+			n.SetAttr("mission-guid", d.MissionGUID)
 		}
 		if d.Group != "" {
 			n.SetAttr("group", d.Group)

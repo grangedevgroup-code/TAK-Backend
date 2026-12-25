@@ -263,14 +263,14 @@ func TestPluginRepositoryPages(t *testing.T) {
 			t.Errorf("%q became %q", class, got)
 		}
 	}
-	if bundle := s.profileEntries(false, "", 0); len(bundle.files) != 1 || bundle.files[0].Name != "tracker.apk" {
+	if bundle := s.profileEntries(false, profileFor{}, 0); len(bundle.files) != 1 || bundle.files[0].Name != "tracker.apk" {
 		t.Errorf("a connecting device gets %d files", len(bundle.files))
 	}
 	s.profiles.plugins.Update("1", func(p Plugin, _ bool) (Plugin, bool, error) {
 		p.Updated = time.Now().Add(-time.Hour)
 		return p, true, nil
 	})
-	if bundle := s.profileEntries(false, "", 60); len(bundle.files) != 0 {
+	if bundle := s.profileEntries(false, profileFor{}, 60); len(bundle.files) != 0 {
 		t.Error("a device that is up to date gets old files again")
 	}
 }

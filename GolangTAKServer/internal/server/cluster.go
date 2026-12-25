@@ -33,7 +33,6 @@ const (
 	clusterCodePrefix = "golangtakserver-cluster:"
 
 	clusterQueueWait     = 30 * time.Second
-	clusterHelloTimeout  = 20 * time.Second
 	clusterWriteTimeout  = 30 * time.Second
 	clusterPingInterval  = 20 * time.Second
 	clusterDialTimeout   = 20 * time.Second
@@ -532,9 +531,9 @@ func (s *Server) apiClusterSocket(w http.ResponseWriter, r *http.Request) {
 func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL string) {
 	defer conn.CloseNow()
 	conn.MaxMessage = 64 << 20
+	conn.WriteTimeout = clusterWriteTimeout
 	cfg := s.Config()
 	hello, _ := json.Marshal(clusterMsg{T: "hello", Node: cfg.NodeID, Name: cfg.Name, URL: s.nodeURL()})
-	conn.SetWriteDeadline(time.Now().Add(clusterHelloTimeout))
 	if err := conn.WriteText(string(hello)); err != nil {
 		return
 	}
@@ -622,7 +621,6 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 		}
 	}()
 	write := func(b []byte) bool {
-		conn.SetWriteDeadline(time.Now().Add(clusterWriteTimeout))
 		return conn.WriteText(string(b)) == nil
 	}
 	ping := time.NewTicker(clusterPingInterval)

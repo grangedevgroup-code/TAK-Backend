@@ -386,6 +386,7 @@ func (s *Server) apiTokenDelete(w http.ResponseWriter, r *http.Request) {
 	for _, t := range s.dir.Tokens() {
 		if t.ID == tid && (id.Admin || t.User == id.Name) {
 			err := s.dir.DeleteToken(tid)
+			s.endTokenConnections(tid)
 			if s.saveFailed(w, "token", err) {
 				return
 			}

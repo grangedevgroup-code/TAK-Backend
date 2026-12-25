@@ -819,11 +819,11 @@ func (s *Server) apiDeleteEvent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiStream(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
-	conn, err := websocket.Accept(w, r, nil)
+	conn, closeSocket, err := s.acceptUserSocket(w, r, wsWriteTimeout)
 	if err != nil {
 		return
 	}
-	defer conn.CloseNow()
+	defer closeSocket()
 	format := r.URL.Query().Get("format")
 	sub := s.hub.Subscribe(1024, func(m *Message) bool {
 		return s.messageVisible(id, m)
@@ -852,7 +852,6 @@ func (s *Server) apiStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case m := <-sub.C:
-			conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			var err error
 			if format == "xml" {
 				err = conn.WriteText(string(m.XML()))
@@ -876,11 +875,11 @@ func (s *Server) apiLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiLogStream(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, nil)
+	conn, closeSocket, err := s.acceptUserSocket(w, r, wsWriteTimeout)
 	if err != nil {
 		return
 	}
-	defer conn.CloseNow()
+	defer closeSocket()
 	ch, cancel := s.logs.Subscribe()
 	defer cancel()
 	done := make(chan struct{})
@@ -899,7 +898,6 @@ func (s *Server) apiLogStream(w http.ResponseWriter, r *http.Request) {
 		case <-s.ctx.Done():
 			return
 		case line := <-ch:
-			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if conn.WriteText(line) != nil {
 				return
 			}

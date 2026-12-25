@@ -99,6 +99,7 @@ func (s *Server) initSubsystems() error {
 	s.restart = make(chan struct{}, 1)
 	s.upd.exit = make(chan struct{})
 	s.calls = newCallHub()
+	s.webSockets = newWebSockets()
 	s.peers = newPeerManager(s)
 	s.fed = newFederation(s)
 	s.ensureExCheckTemplates()

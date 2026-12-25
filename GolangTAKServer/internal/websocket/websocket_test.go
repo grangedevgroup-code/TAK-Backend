@@ -127,3 +127,49 @@ func TestLimitAndBadHandshake(t *testing.T) {
 		t.Fatal("bad scheme accepted")
 	}
 }
+
+func TestAQuietConnectionStillAnswersPings(t *testing.T) {
+	accepted := make(chan *Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := Accept(w, r, nil)
+		if err == nil {
+			accepted <- c
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client, _, err := Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseNow()
+	server := <-accepted
+	defer server.CloseNow()
+	const writeTimeout = 200 * time.Millisecond
+	client.WriteTimeout, server.WriteTimeout = writeTimeout, writeTimeout
+	if err := errors.Join(client.WriteText("hello"), server.WriteText("welcome")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * writeTimeout)
+	if err := client.Ping([]byte("still there")); err != nil {
+		t.Fatalf("a ping after a quiet time failed: %v", err)
+	}
+	go func() {
+		for {
+			if _, _, err := server.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(2 * writeTimeout)
+	if err := client.Ping([]byte("and now")); err != nil {
+		t.Fatalf("a second ping failed: %v", err)
+	}
+	client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, text, err := client.ReadMessage(); err != nil || string(text) != "welcome" {
+		t.Fatalf("got %q, %v", text, err)
+	}
+	pong, err := client.readFrame(client.MaxMessage)
+	if err != nil || pong.op != OpPong || string(pong.payload) != "still there" {
+		t.Fatalf("the ping was answered with %+v, %v", pong, err)
+	}
+}

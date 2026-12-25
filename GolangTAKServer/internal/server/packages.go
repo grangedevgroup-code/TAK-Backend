@@ -220,7 +220,7 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 	return data, file + ".zip", nil
 }
 
-func (s *Server) buildProfile(r *http.Request, enrollment bool, clientUID string, secago int64) ([]byte, error) {
+func (s *Server) buildProfile(r *http.Request, enrollment bool, secago int64) ([]byte, error) {
 	cfg := s.Config()
 	host := s.hostOf(r)
 	trust, err := s.pki.TrustStore()
@@ -242,7 +242,7 @@ func (s *Server) buildProfile(r *http.Request, enrollment bool, clientUID string
 		prefString("updateServerCaLocation", "/storage/emulated/0/atak/cert/"+trustPath[len(folder)+1:]),
 		prefString("updateServerCaPassword", cfg.Certificates.Password),
 	}
-	profiles := s.profileEntries(enrollment, clientUID, secago)
+	profiles := s.profileEntries(enrollment, s.profileCaller(r), secago)
 	if !enrollment && len(profiles.prefs) == 0 && len(profiles.files) == 0 {
 		return nil, nil
 	}

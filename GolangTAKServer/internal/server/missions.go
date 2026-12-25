@@ -2030,14 +2030,22 @@ func (s *Server) deliverToSubscribers(m Mission, msg *Message, exceptUID string)
 func (s *Server) relayMayWrite(m Mission, msg *Message) bool {
 	switch msg.Source.Kind {
 	case KindFederation:
-		return s.acceptsFederated(m, s.dir.Names(msg.Groups))
+		return msg.Source.fedPol().missionAllowed(m.Name) && s.acceptsFederated(m, s.dir.Names(msg.Groups))
 	case KindPeer:
 		return s.groupsOverlap(m.Groups, s.dir.Names(msg.Groups))
 	}
 	return !m.protected() && s.groupsOverlap(m.Groups, s.dir.Names(msg.Groups))
 }
 
-func (s *Server) onMissionCoT(msg *Message, names []string) {
+// missionAt finds the mission an event is addressed to, by name first and then by its ID.
+func (s *Server) missionAt(to cot.Dest) (Mission, bool) {
+	if to.Mission != "" {
+		return s.missions.Get(to.Mission)
+	}
+	return s.missions.ByGUID(to.MissionGUID)
+}
+
+func (s *Server) onMissionCoT(msg *Message, missions []cot.Dest) {
 	if fromCluster(msg) {
 		return
 	}
@@ -2046,8 +2054,8 @@ func (s *Server) onMissionCoT(msg *Message, names []string) {
 	if msg.Source != nil {
 		sender = msg.Source.UID()
 	}
-	for _, name := range names {
-		m, ok := s.missions.Get(name)
+	for _, to := range missions {
+		m, ok := s.missionAt(to)
 		if !ok {
 			continue
 		}

@@ -86,7 +86,6 @@ func (i *interceptor) call(m *Message) (interceptVerdict, bool) {
 		},
 	)
 	i.wmu.Lock()
-	i.conn.SetWriteDeadline(time.Now().Add(i.timeout))
 	err := i.conn.WriteText(string(payload))
 	i.wmu.Unlock()
 	if err != nil {
@@ -144,11 +143,11 @@ func (s *Server) apiPluginIntercept(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.Atoi(q.Get("timeoutMs")); err == nil && n > 0 && n <= maxInterceptTimeoutMs {
 		timeout = time.Duration(n) * time.Millisecond
 	}
-	conn, err := websocket.Accept(w, r, nil)
+	conn, closeSocket, err := s.acceptUserSocket(w, r, timeout)
 	if err != nil {
 		return
 	}
-	defer conn.CloseNow()
+	defer closeSocket()
 	i := &interceptor{
 		name:    id.Name,
 		types:   splitList(q.Get("types")),

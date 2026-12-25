@@ -128,7 +128,24 @@ func javaClass(c string) string {
 	return "class java.lang.String"
 }
 
-func (s *Server) profileEntries(enrollment bool, clientUID string, secago int64) profileBundle {
+// profileFor is who asks for a profile and from which device.
+type profileFor struct {
+	id     *Identity
+	groups []string
+	device string
+}
+
+// profileCaller finds who asks for a profile, leaving out a device that belongs to someone else.
+func (s *Server) profileCaller(r *http.Request) profileFor {
+	id, uid := identityOf(r), r.URL.Query().Get("clientUid")
+	owner := s.deviceUser(uid)
+	if owner != "" && !signedInAs(id, owner) && (id == nil || !id.Admin) {
+		uid = ""
+	}
+	return profileFor{id: id, groups: s.clientGroups(r, uid), device: uid}
+}
+
+func (s *Server) profileEntries(enrollment bool, caller profileFor, secago int64) profileBundle {
 	var b profileBundle
 	if s.profiles == nil {
 		return b
@@ -137,20 +154,14 @@ func (s *Server) profileEntries(enrollment bool, clientUID string, secago int64)
 	if secago > 0 {
 		cut = time.Now().Add(-time.Duration(secago) * time.Second)
 	}
-	var groups []string
-	if clientUID != "" {
-		if c := s.hub.ByUID(clientUID); c != nil {
-			groups = s.dir.Names(c.OutMask())
-		}
-	}
 	for _, it := range s.profiles.Items() {
 		if it.Tool != "" || (enrollment && !it.Enrollment) || (!enrollment && !it.Connection) {
 			continue
 		}
-		if it.ClientUID != "" && it.ClientUID != clientUID {
+		if it.ClientUID != "" && it.ClientUID != caller.device {
 			continue
 		}
-		if it.Group != "" && !containsFold(groups, it.Group) {
+		if it.Group != "" && !containsFold(caller.groups, it.Group) {
 			continue
 		}
 		if !cut.IsZero() && it.Updated.Before(cut) {
@@ -165,7 +176,7 @@ func (s *Server) profileEntries(enrollment bool, clientUID string, secago int64)
 			b.prefs = append(b.prefs, prefEntry{Key: it.Key, Class: javaClass(it.Class), Value: it.Value})
 		}
 	}
-	b.files = append(b.files, s.namedProfileFiles(enrollment, "", groups, cut)...)
+	b.files = append(b.files, s.namedProfileFiles(enrollment, "", caller.groups, cut)...)
 	for _, pl := range s.profiles.Plugins() {
 		if (enrollment && !pl.Enrollment) || (!enrollment && !pl.Connection) {
 			continue
@@ -178,7 +189,8 @@ func (s *Server) profileEntries(enrollment bool, clientUID string, secago int64)
 		}
 	}
 	for _, res := range s.res.All() {
-		if (enrollment && res.Enrollment) || (!enrollment && res.Connection) {
+		isWanted := (enrollment && res.Enrollment) || (!enrollment && res.Connection)
+		if isWanted && s.resourceVisible(caller.id, res) {
 			if !cut.IsZero() && res.Submitted.Before(cut) {
 				continue
 			}

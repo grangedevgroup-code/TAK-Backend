@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,10 +27,30 @@ import (
 )
 
 const (
-	peerPingInterval       = 30 * time.Second
-	peerWriteTimeout       = 30 * time.Second
-	peerStreamPingInterval = 20 * time.Second
+	streamWriteTimeout = 60 * time.Second
+	linkReadTimeout    = 5 * time.Minute
+	linkKeepAlive      = 30 * time.Second
+	linkConnectTimeout = 15 * time.Second
+	linkBufferBytes    = 64 << 10
+	invalidLinkAddress = "(invalid address)"
 )
+
+// linkTimes holds how often links send pings and presence and how long they wait before connecting again.
+type linkTimes struct {
+	streamPing    time.Duration
+	webSocketPing time.Duration
+	presence      time.Duration
+	firstRetry    time.Duration
+	lastRetry     time.Duration
+}
+
+// linkTransport sends, pings and reads over one kind of open server link.
+type linkTransport struct {
+	write     func([]byte) error
+	ping      func() error
+	read      func(*Client) error
+	pingEvery time.Duration
+}
 
 type PeerStatus struct {
 	Name      string    `json:"name"`
@@ -60,19 +81,23 @@ type PeerManager struct {
 	s     *Server
 	mu    sync.Mutex
 	links map[string]*peerLink
+	times linkTimes
 }
 
 func newPeerManager(s *Server) *PeerManager {
-	return &PeerManager{s: s, links: map[string]*peerLink{}}
+	return &PeerManager{s: s, links: map[string]*peerLink{}, times: linkTimes{
+		streamPing:    30 * time.Second,
+		webSocketPing: 20 * time.Second,
+		presence:      time.Minute,
+		firstRetry:    time.Second,
+		lastRetry:     time.Minute,
+	}}
 }
 
+// peerKey covers every setting of a link, so that a changed one starts the link again.
 func peerKey(p PeerConfig) string {
-	return p.Name + "\x00" + p.URL + "\x00" + p.Direction + "\x00" + strings.Join(
-		p.Groups,
-		",",
-	) + "\x00" + p.Username + "\x00" + p.Password + "\x00" + p.CertFile + "\x00" + p.TrustFile + "\x00" + fmt.Sprint(
-		p.Insecure,
-	) + "\x00" + p.Protocol
+	key, _ := json.Marshal(p)
+	return string(key)
 }
 
 func (pm *PeerManager) Reload(cfgs []PeerConfig) {
@@ -140,7 +165,10 @@ func (pm *PeerManager) Status() []PeerStatus {
 
 func redactURL(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
+	if err != nil {
+		return invalidLinkAddress
+	}
+	if u.User == nil {
 		return raw
 	}
 	u.User = url.User(u.User.Username())
@@ -159,7 +187,7 @@ func (l *peerLink) set(state, err string) {
 func (pm *PeerManager) run(ctx context.Context, l *peerLink) {
 	defer pm.s.wg.Done()
 	defer close(l.done)
-	backoff := time.Second
+	backoff := pm.times.firstRetry
 	for ctx.Err() == nil {
 		l.mu.Lock()
 		l.attempts++
@@ -176,17 +204,15 @@ func (pm *PeerManager) run(ctx context.Context, l *peerLink) {
 		}
 		l.set("waiting", msg)
 		pm.s.log.Warn("peer link down", "peer", l.cfg.Name, "url", redactURL(l.cfg.URL), "err", msg)
-		if time.Since(start) > time.Minute {
-			backoff = time.Second
+		if time.Since(start) > pm.times.lastRetry {
+			backoff = pm.times.firstRetry
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
 		}
-		if backoff < time.Minute {
-			backoff *= 2
-		}
+		backoff = min(backoff*2, pm.times.lastRetry)
 	}
 }
 
@@ -326,7 +352,7 @@ func (s *Server) outbound(m *Message) []byte {
 func (pm *PeerManager) connect(ctx context.Context, l *peerLink) error {
 	u, err := url.Parse(strings.TrimSpace(l.cfg.URL))
 	if err != nil {
-		return err
+		return errors.New("invalid link address, use a form like tls://host:8089")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
@@ -345,29 +371,21 @@ func (pm *PeerManager) connect(ctx context.Context, l *peerLink) error {
 			u.Scheme,
 		)
 	}
-	host := u.Hostname()
-	port := u.Port()
-	if port == "" {
-		if scheme == "tcp" || scheme == "stcp" {
-			port = strconv.Itoa(defaultTCPPort)
-		} else {
-			port = strconv.Itoa(defaultTLSPort)
-		}
-	}
-	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	address := linkAddress(u)
+	d := &net.Dialer{Timeout: linkConnectTimeout, KeepAlive: linkKeepAlive}
 	var conn net.Conn
 	if scheme == "tls" || scheme == "ssl" {
-		tcfg, err := pm.tlsConfig(l.cfg, host)
+		tcfg, err := pm.tlsConfig(l.cfg, u.Hostname())
 		if err != nil {
 			return err
 		}
 		td := &tls.Dialer{NetDialer: d, Config: tcfg}
-		conn, err = td.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+		conn, err = td.DialContext(ctx, "tcp", address)
 		if err != nil {
 			return err
 		}
 	} else {
-		conn, err = d.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+		conn, err = d.DialContext(ctx, "tcp", address)
 		if err != nil {
 			return err
 		}
@@ -375,102 +393,118 @@ func (pm *PeerManager) connect(ctx context.Context, l *peerLink) error {
 	defer conn.Close()
 	c := pm.newPeerClient(l, conn.RemoteAddr().String())
 	c.onClose = func() { conn.Close() }
-	pm.s.hub.Add(c)
-	l.mu.Lock()
-	l.client = c
-	l.mu.Unlock()
-	defer func() {
-		pm.s.hub.Remove(c)
-		l.mu.Lock()
-		l.client = nil
-		l.mu.Unlock()
-	}()
-	l.set("connected", "")
-	pm.s.log.Info("peer link connected", "peer", l.cfg.Name, "url", redactURL(l.cfg.URL))
-	user, pass := l.cfg.Username, l.cfg.Password
-	if u.User != nil {
-		user = u.User.Username()
-		pass, _ = u.User.Password()
-	}
-	bw := bufio.NewWriterSize(conn, 64<<10)
-	var wmu sync.Mutex
-	writeRaw := func(b []byte) error {
-		wmu.Lock()
-		defer wmu.Unlock()
-		conn.SetWriteDeadline(time.Now().Add(60 * time.Second))
+	bw := bufio.NewWriterSize(conn, linkBufferBytes)
+	write := func(b []byte) error {
+		conn.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 		if _, err := bw.Write(b); err != nil {
 			return err
 		}
 		return bw.Flush()
 	}
+	user, pass := l.cfg.Username, l.cfg.Password
+	if u.User != nil {
+		user = u.User.Username()
+		pass, _ = u.User.Password()
+	}
 	if user != "" {
 		auth := xmltree.New("auth")
 		auth.AddNew("cot", "username", user, "password", pass, "uid", pm.s.UID())
-		if err := writeRaw([]byte(auth.String())); err != nil {
+		if err := write([]byte(auth.String())); err != nil {
 			return err
 		}
 	}
-	presence := !l.cfg.NoPresence
-	if presence {
-		if err := writeRaw(pm.s.peerPresence(l.cfg.Name).XML()); err != nil {
-			return err
-		}
-	}
-	errc := make(chan error, 2)
-	go func() {
-		ping := time.NewTicker(peerPingInterval)
-		pres := time.NewTicker(60 * time.Second)
-		defer ping.Stop()
-		defer pres.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				errc <- ctx.Err()
-				return
-			case <-c.closed:
-				errc <- errors.New("link closed")
-				return
-			case <-ping.C:
-				if err := writeRaw(cot.Ping(pm.s.UID() + "-ping").XML()); err != nil {
-					errc <- err
-					return
+	return pm.carry(ctx, l, c, linkTransport{
+		write:     write,
+		ping:      func() error { return write(cot.Ping(pm.s.UID() + "-ping").XML()) },
+		pingEvery: pm.times.streamPing,
+		read: func(c *Client) error {
+			r := takproto.NewReader(conn, pm.s.Config().Limits.MaxMessageBytes)
+			for {
+				conn.SetReadDeadline(time.Now().Add(linkReadTimeout))
+				f, err := r.Next()
+				if err != nil {
+					return err
 				}
-			case <-pres.C:
-				if presence {
-					if err := writeRaw(pm.s.peerPresence(l.cfg.Name).XML()); err != nil {
-						errc <- err
-						return
-					}
-				}
-			case m := <-c.out:
-				if m.ForceXML || m.SwitchProto {
-					continue
-				}
-				if err := writeRaw(pm.s.outbound(m)); err != nil {
-					errc <- err
-					return
-				}
-				c.Sent()
+				pm.s.peerFrame(c, f)
 			}
+		},
+	})
+}
+
+// linkAddress is the host and port of a stream link, with the usual port when the address names none.
+func linkAddress(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = strconv.Itoa(defaultTLSPort)
+		if strings.HasSuffix(strings.ToLower(u.Scheme), "tcp") {
+			port = strconv.Itoa(defaultTCPPort)
 		}
-	}()
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
+// attach adds a link's client to the hub and returns the function that takes it out again.
+func (pm *PeerManager) attach(l *peerLink, c *Client) func() {
+	pm.s.hub.Add(c)
+	l.mu.Lock()
+	l.client = c
+	l.mu.Unlock()
+	return func() {
+		pm.s.hub.Remove(c)
+		l.mu.Lock()
+		l.client = nil
+		l.mu.Unlock()
+	}
+}
+
+// carry passes events both ways over an open link until it closes.
+func (pm *PeerManager) carry(ctx context.Context, l *peerLink, c *Client, t linkTransport) error {
+	defer pm.attach(l, c)()
+	l.set("connected", "")
+	pm.s.log.Info("peer link connected", "peer", l.cfg.Name, "url", redactURL(l.cfg.URL))
 	pm.s.hub.Replay(c, "sa", pm.s.Config().Limits.ReplayLimit)
-	go func() {
-		r := takproto.NewReader(conn, pm.s.Config().Limits.MaxMessageBytes)
-		for {
-			conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
-			f, err := r.Next()
-			if err != nil {
-				errc <- err
-				return
-			}
-			pm.s.peerFrame(c, f)
-		}
-	}()
-	err = <-errc
+	ended := make(chan error, 2)
+	go func() { ended <- pm.sendEvents(ctx, l, c, t) }()
+	go func() { ended <- t.read(c) }()
+	err := <-ended
 	c.Close()
 	if err == io.EOF {
 		return errors.New("remote closed the connection")
+	}
+	return err
+}
+
+// sendEvents writes a link's events, pings and presence until the link closes.
+func (pm *PeerManager) sendEvents(ctx context.Context, l *peerLink, c *Client, t linkTransport) error {
+	ping := time.NewTicker(t.pingEvery)
+	presence := time.NewTicker(pm.times.presence)
+	defer ping.Stop()
+	defer presence.Stop()
+	announce := func() error {
+		if l.cfg.NoPresence {
+			return nil
+		}
+		return t.write(pm.s.peerPresence(l.cfg.Name).XML())
+	}
+	err := announce()
+	for err == nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.closed:
+			return errors.New("link closed")
+		case <-ping.C:
+			err = t.ping()
+		case <-presence.C:
+			err = announce()
+		case m := <-c.out:
+			if m.ForceXML || m.SwitchProto {
+				continue
+			}
+			if err = t.write(pm.s.outbound(m)); err == nil {
+				c.Sent()
+			}
+		}
 	}
 	return err
 }
@@ -528,94 +562,24 @@ func (pm *PeerManager) connectWS(ctx context.Context, l *peerLink, u *url.URL) e
 	conn.MaxMessage = int64(pm.s.Config().Limits.MaxMessageBytes)
 	c := pm.newPeerClient(l, u.Host)
 	c.onClose = func() { conn.CloseNow() }
-	pm.s.hub.Add(c)
-	l.mu.Lock()
-	l.client = c
-	l.mu.Unlock()
-	defer func() {
-		pm.s.hub.Remove(c)
-		l.mu.Lock()
-		l.client = nil
-		l.mu.Unlock()
-	}()
-	l.set("connected", "")
-	pm.s.log.Info("peer link connected", "peer", l.cfg.Name, "url", redactURL(l.cfg.URL))
-	var wmu sync.Mutex
-	write := func(b []byte) error {
-		wmu.Lock()
-		defer wmu.Unlock()
-		conn.SetWriteDeadline(time.Now().Add(peerWriteTimeout))
-		return conn.WriteBinary(b)
-	}
-	presence := !l.cfg.NoPresence
-	if presence {
-		if err := write(pm.s.peerPresence(l.cfg.Name).XML()); err != nil {
-			return err
-		}
-	}
-	errc := make(chan error, 2)
-	go func() {
-		ping := time.NewTicker(peerStreamPingInterval)
-		pres := time.NewTicker(60 * time.Second)
-		defer ping.Stop()
-		defer pres.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				errc <- ctx.Err()
-				return
-			case <-c.closed:
-				errc <- errors.New("link closed")
-				return
-			case <-ping.C:
-				wmu.Lock()
-				err := conn.Ping(nil)
-				wmu.Unlock()
-				if err != nil {
-					errc <- err
-					return
-				}
-			case <-pres.C:
-				if presence {
-					if err := write(pm.s.peerPresence(l.cfg.Name).XML()); err != nil {
-						errc <- err
-						return
-					}
-				}
-			case m := <-c.out:
-				if m.ForceXML || m.SwitchProto {
-					continue
-				}
-				if err := write(pm.s.outbound(m)); err != nil {
-					errc <- err
-					return
-				}
-				c.Sent()
-			}
-		}
-	}()
-	pm.s.hub.Replay(c, "sa", pm.s.Config().Limits.ReplayLimit)
-	go func() {
-		for {
-			conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
-			_, data, err := conn.ReadMessage()
-			if err != nil {
-				errc <- err
-				return
-			}
-			r := takproto.NewReader(bytes.NewReader(data), pm.s.Config().Limits.MaxMessageBytes)
+	return pm.carry(ctx, l, c, linkTransport{
+		write:     conn.WriteBinary,
+		ping:      func() error { return conn.Ping(nil) },
+		pingEvery: pm.times.webSocketPing,
+		read: func(c *Client) error {
 			for {
-				f, err := r.Next()
+				conn.SetReadDeadline(time.Now().Add(linkReadTimeout))
+				_, data, err := conn.ReadMessage()
 				if err != nil {
-					break
+					return err
 				}
-				pm.s.peerFrame(c, f)
+				r := takproto.NewReader(bytes.NewReader(data), pm.s.Config().Limits.MaxMessageBytes)
+				for f, err := r.Next(); err == nil; f, err = r.Next() {
+					pm.s.peerFrame(c, f)
+				}
 			}
-		}
-	}()
-	err = <-errc
-	c.Close()
-	return err
+		},
+	})
 }
 
 func (pm *PeerManager) connectUDP(ctx context.Context, l *peerLink, u *url.URL) error {
@@ -629,16 +593,7 @@ func (pm *PeerManager) connectUDP(ctx context.Context, l *peerLink, u *url.URL) 
 	}
 	defer conn.Close()
 	c := pm.newPeerClient(l, addr.String())
-	pm.s.hub.Add(c)
-	l.mu.Lock()
-	l.client = c
-	l.mu.Unlock()
-	defer func() {
-		pm.s.hub.Remove(c)
-		l.mu.Lock()
-		l.client = nil
-		l.mu.Unlock()
-	}()
+	defer pm.attach(l, c)()
 	l.set("sending", "")
 	proto := strings.EqualFold(l.cfg.Protocol, "protobuf")
 	for {

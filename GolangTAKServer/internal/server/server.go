@@ -107,6 +107,7 @@ type Server struct {
 	props       *store.Collection[uidProps]
 	seq         sequences
 	calls       *callHub
+	webSockets  *webSockets
 	cluster     *clusterState
 	live        *liveVideo
 	voice       *mumble.Server
@@ -257,6 +258,7 @@ func (s *Server) UID() string { return "GolangTAKServer-" + s.Config().NodeID }
 
 func (s *Server) refreshUser(name string) {
 	s.refreshVoiceUser(name)
+	s.refreshSockets(name)
 	for _, c := range s.hub.Clients() {
 		id := c.Identity()
 		if id == nil || id.Name != name || id.Anon {
@@ -271,13 +273,19 @@ func (s *Server) refreshUser(name string) {
 	}
 }
 
-// refreshed is a signed-in user's identity after a change to the account, or an error when the account is gone.
+var errPasswordChanged = errors.New("the password changed, sign in again")
+
+// refreshed is a signed-in user's identity after a change to the account, or an error when the sign-in no longer counts.
 func (s *Server) refreshed(id *Identity) (*Identity, error) {
 	next, err := s.dir.Identity(id.Name, id.Via)
 	if err != nil {
 		return nil, err
 	}
 	next.Cert, next.TokenID = id.Cert, id.TokenID
+	usedPassword := id.Cert == nil && id.TokenID == ""
+	if usedPassword && next.passwordStamp != id.passwordStamp {
+		return nil, errPasswordChanged
+	}
 	if id.Cert != nil && s.certSkippedSecondStep(id.Name, id.Cert) {
 		next.requireSecondStep()
 	}

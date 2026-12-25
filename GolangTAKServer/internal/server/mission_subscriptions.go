@@ -62,8 +62,9 @@ func (s *Server) missionSetSubscriptionRoles(w http.ResponseWriter, r *http.Requ
 		} else {
 			json.Unmarshal(sub.Role, &role)
 		}
+		isMissing := strings.TrimSpace(role) == ""
 		role = normalizeRole(role)
-		if role == "" {
+		if isMissing || role == "" {
 			writeJSON(
 				w,
 				http.StatusBadRequest,

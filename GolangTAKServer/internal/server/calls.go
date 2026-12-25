@@ -323,7 +323,7 @@ func (s *Server) callMessage(c *callConn, raw []byte) {
 			}
 		}
 	case "decline":
-		if room := h.rooms[msg.Room]; room != nil {
+		if room := h.rooms[msg.Room]; room != nil && room.invited[c.user] {
 			for o := range room.members {
 				h.sendLocked(o, map[string]any{"t": "declined", "room": msg.Room, "user": c.user})
 			}
@@ -339,11 +339,11 @@ func (s *Server) apiCallsSocket(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, errCallsOff)
 		return
 	}
-	conn, err := websocket.Accept(w, r, nil)
+	conn, closeSocket, err := s.acceptUserSocket(w, r, callWriteTimeout)
 	if err != nil {
 		return
 	}
-	defer conn.CloseNow()
+	defer closeSocket()
 	conn.MaxMessage = 64 << 10
 	c := &callConn{
 		id:     NewSecret(9),
@@ -391,7 +391,6 @@ func (s *Server) apiCallsSocket(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case b := <-c.out:
-			conn.SetWriteDeadline(time.Now().Add(callWriteTimeout))
 			if conn.WriteText(string(b)) != nil {
 				return
 			}

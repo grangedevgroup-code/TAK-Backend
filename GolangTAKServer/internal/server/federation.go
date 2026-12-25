@@ -475,15 +475,10 @@ func (s *Server) fedOutEvent(c *Client, m *Message) (takproto.FedEvent, bool) {
 			}
 		}
 	}
-	if s.missions != nil {
-		for _, d := range e.Dests() {
-			if d.Mission == "" {
-				continue
-			}
-			if ms, ok := s.missions.Get(d.Mission); ok && ms.GUID != "" {
-				f.MissionGUIDs = append(f.MissionGUIDs, ms.GUID)
-			}
-		}
+	if guids, ok := s.missionsFor(c, e); ok {
+		f.MissionGUIDs = guids
+	} else {
+		return takproto.FedEvent{}, false
 	}
 	if f.CurrentHops > f.MaxHops {
 		return takproto.FedEvent{}, false
@@ -499,6 +494,47 @@ func intersectNames(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+// missionsFor takes the missions a federate is kept from off an event's addresses and returns the IDs of the others.
+// It reports false when no address is left.
+func (s *Server) missionsFor(c *Client, e *cot.Event) ([]string, bool) {
+	var guids []string
+	var kept []cot.Dest
+	dests := e.Dests()
+	for _, d := range dests {
+		if d.ToMission() {
+			m, ok := s.missionAt(d)
+			if ok && !c.fedPol().missionAllowed(m.Name) {
+				continue
+			}
+			if ok && m.GUID != "" {
+				guids = append(guids, m.GUID)
+			}
+		}
+		kept = append(kept, d)
+	}
+	if len(kept) == len(dests) {
+		return guids, true
+	}
+	e.SetDests(kept)
+	return guids, len(kept) > 0
+}
+
+// addressToMissions addresses an event to the missions its sender marked it for, so it does not go to everyone.
+func (s *Server) addressToMissions(e *cot.Event, guids []string) {
+	dests := e.Dests()
+	if len(guids) == 0 || slices.ContainsFunc(dests, cot.Dest.ToMission) {
+		return
+	}
+	for _, guid := range guids {
+		to := cot.Dest{MissionGUID: guid}
+		if m, ok := s.missions.ByGUID(guid); ok {
+			to.Mission = m.Name
+		}
+		dests = append(dests, to)
+	}
+	e.SetDests(dests)
 }
 
 func (s *Server) federatedIn(c *Client, f *takproto.FedEvent) {
@@ -533,21 +569,7 @@ func (s *Server) federatedIn(c *Client, f *takproto.FedEvent) {
 		if e.FlowTag(s.FlowKey()) != "" || e.UID == s.UID() {
 			return
 		}
-		if s.missions != nil && len(f.MissionGUIDs) > 0 {
-			has := false
-			for _, d := range e.Dests() {
-				has = has || d.Mission != ""
-			}
-			if !has {
-				dests := e.Dests()
-				for _, g := range f.MissionGUIDs {
-					if ms, ok := s.missions.ByGUID(g); ok && s.acceptsFederated(ms, s.dir.Names(mask)) {
-						dests = append(dests, cot.Dest{Mission: ms.Name})
-					}
-				}
-				e.SetDests(dests)
-			}
-		}
+		s.addressToMissions(e, f.MissionGUIDs)
 		m := NewMessage(e, c, mask)
 		m.Hops = f.CurrentHops
 		if f.FeedUID != "" {

@@ -109,6 +109,7 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request, proto bo
 		return
 	}
 	conn.MaxMessage = int64(s.Config().Limits.MaxMessageBytes)
+	conn.WriteTimeout = wsCoTWriteTimeout
 	c := s.hub.NewClient(KindWebSocket, remote, id)
 	c.authed.Store(true)
 	c.SetProto(proto)
@@ -169,7 +170,6 @@ func (s *Server) wsWriter(c *Client, conn *websocket.Conn, proto bool) {
 		case <-c.closed:
 			return
 		case <-ping.C:
-			conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			if err := conn.Ping(nil); err != nil {
 				c.Close()
 				return
@@ -178,7 +178,6 @@ func (s *Server) wsWriter(c *Client, conn *websocket.Conn, proto bool) {
 			if m.SwitchProto || (proto && m.ForceXML) {
 				continue
 			}
-			conn.SetWriteDeadline(time.Now().Add(wsCoTWriteTimeout))
 			b := m.XML()
 			if proto {
 				b = m.StreamFrame()

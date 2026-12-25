@@ -345,7 +345,9 @@ func TestMissionObjectsArriveFromDevices(t *testing.T) {
 	s := newTestServer(t, nil)
 	red, _ := opsMission(t, s)
 	device := signedInDevice(t, s, "ruth", "R", "Ruth")
-	send := func(e *cot.Event) { s.onMissionCoT(NewMessage(e, device, device.InMask()), []string{"missing", "ops"}) }
+	send := func(e *cot.Event) {
+		s.onMissionCoT(NewMessage(e, device, device.InMask()), []cot.Dest{{Mission: "missing"}, {MissionGUID: "missing"}, {Mission: "ops"}})
+	}
 	marker := cot.New("marker", "a-h-G", "h-e", time.Hour)
 	marker.Point = cot.Point{Lat: 1, Lon: 2}
 	send(marker)

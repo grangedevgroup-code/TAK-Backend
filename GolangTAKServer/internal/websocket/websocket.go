@@ -42,6 +42,9 @@ const (
 
 	// A close frame holds at most 125 bytes, 2 of them the status code.
 	maxCloseReason = 120
+
+	defaultWriteTimeout = 30 * time.Second
+	closeTimeout        = 3 * time.Second
 )
 
 const (
@@ -75,14 +78,16 @@ func (e *CloseError) Error() string {
 }
 
 type Conn struct {
-	conn        net.Conn
-	br          *bufio.Reader
-	client      bool
-	wmu         sync.Mutex
-	MaxMessage  int64
-	subprotocol string
-	closeOnce   sync.Once
-	sentClose   bool
+	conn       net.Conn
+	br         *bufio.Reader
+	client     bool
+	wmu        sync.Mutex
+	MaxMessage int64
+	// WriteTimeout is how long sending one message, ping or pong may take.
+	WriteTimeout time.Duration
+	subprotocol  string
+	closeOnce    sync.Once
+	sentClose    bool
 }
 
 func acceptKey(key string) string {
@@ -155,9 +160,8 @@ func Accept(w http.ResponseWriter, r *http.Request, subprotocols []string) (*Con
 		conn.Close()
 		return nil, err
 	}
-	conn.SetWriteDeadline(time.Time{})
 	conn.SetDeadline(time.Time{})
-	return &Conn{conn: conn, br: brw.Reader, MaxMessage: 16 << 20, subprotocol: chosen}, nil
+	return &Conn{conn: conn, br: brw.Reader, MaxMessage: 16 << 20, WriteTimeout: defaultWriteTimeout, subprotocol: chosen}, nil
 }
 
 type DialOptions struct {
@@ -259,11 +263,12 @@ func Dial(ctx context.Context, rawURL string, opts *DialOptions) (*Conn, *http.R
 	}
 	conn.SetDeadline(time.Time{})
 	return &Conn{
-		conn:        conn,
-		br:          br,
-		client:      true,
-		MaxMessage:  16 << 20,
-		subprotocol: resp.Header.Get("Sec-Websocket-Protocol"),
+		conn:         conn,
+		br:           br,
+		client:       true,
+		MaxMessage:   16 << 20,
+		WriteTimeout: defaultWriteTimeout,
+		subprotocol:  resp.Header.Get("Sec-Websocket-Protocol"),
 	}, resp, nil
 }
 
@@ -277,17 +282,18 @@ func (c *Conn) NetConn() net.Conn { return c.conn }
 
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
 
-func (c *Conn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
-
 func (c *Conn) writeFrame(op int, payload []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	if c.sentClose {
 		return ErrClosed
 	}
+	timeout := c.WriteTimeout
 	if op == OpClose {
 		c.sentClose = true
+		timeout = closeTimeout
 	}
+	c.conn.SetWriteDeadline(time.Now().Add(timeout))
 	hdr := make([]byte, 0, maxHeaderBytes)
 	hdr = append(hdr, 0x80|byte(op))
 	mask := byte(0)
@@ -338,7 +344,7 @@ func (c *Conn) Close(code int, reason string) error {
 		reason = textcut.Bytes(reason, maxCloseReason)
 		payload := binary.BigEndian.AppendUint16(nil, uint16(code))
 		payload = append(payload, reason...)
-		c.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		c.conn.SetWriteDeadline(time.Now().Add(closeTimeout))
 		c.writeFrame(OpClose, payload)
 		err = c.conn.Close()
 	})
@@ -354,7 +360,7 @@ func (c *Conn) CloseNow() error {
 func (c *Conn) fail(code int, reason string) {
 	payload := binary.BigEndian.AppendUint16(nil, uint16(code))
 	payload = append(payload, reason...)
-	c.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	c.conn.SetWriteDeadline(time.Now().Add(closeTimeout))
 	c.writeFrame(OpClose, payload)
 	if tc, ok := c.conn.(interface{ CloseWrite() error }); ok {
 		tc.CloseWrite()

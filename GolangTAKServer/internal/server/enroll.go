@@ -170,7 +170,7 @@ func (s *Server) martiMakeKeyStore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) martiEnrollmentProfile(w http.ResponseWriter, r *http.Request) {
-	data, err := s.buildProfile(r, true, r.URL.Query().Get("clientUid"), 0)
+	data, err := s.buildProfile(r, true, 0)
 	if err != nil {
 		writeText(w, http.StatusInternalServerError, "could not build enrollment profile")
 		return
@@ -190,7 +190,7 @@ func (s *Server) martiConnectionProfile(w http.ResponseWriter, r *http.Request) 
 			secago = n
 		}
 	}
-	data, err := s.buildProfile(r, false, r.URL.Query().Get("clientUid"), secago)
+	data, err := s.buildProfile(r, false, secago)
 	if err != nil {
 		writeText(w, http.StatusInternalServerError, "could not build connection profile")
 		return
@@ -205,18 +205,16 @@ func (s *Server) martiConnectionProfile(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) martiToolProfile(w http.ResponseWriter, r *http.Request) {
 	tool := strings.TrimSpace(r.PathValue("tool"))
-	q := r.URL.Query()
-	clientUID := q.Get("clientUid")
+	caller := s.profileCaller(r)
 	var cut time.Time
-	if n, err := parseInt64(q.Get("syncSecago")); err == nil && n > 0 {
+	if n, err := parseInt64(r.URL.Query().Get("syncSecago")); err == nil && n > 0 {
 		cut = time.Now().Add(-time.Duration(n) * time.Second)
 	}
-	groups := s.clientGroups(r, clientUID)
 	var prefs []prefEntry
 	var files []zipEntry
 	for _, it := range s.profiles.Items() {
-		forClient := it.ClientUID == "" || it.ClientUID == clientUID
-		forGroup := it.Group == "" || containsFold(groups, it.Group)
+		forClient := it.ClientUID == "" || it.ClientUID == caller.device
+		forGroup := it.Group == "" || containsFold(caller.groups, it.Group)
 		changed := cut.IsZero() || !it.Updated.Before(cut)
 		if !strings.EqualFold(it.Tool, tool) || !forClient || !forGroup || !changed {
 			continue
@@ -229,7 +227,7 @@ func (s *Server) martiToolProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		prefs = append(prefs, prefEntry{Key: it.Key, Class: javaClass(it.Class), Value: it.Value})
 	}
-	files = append(files, s.namedProfileFiles(false, tool, groups, cut)...)
+	files = append(files, s.namedProfileFiles(false, tool, caller.groups, cut)...)
 	if len(prefs) == 0 && len(files) == 0 {
 		w.WriteHeader(http.StatusNoContent)
 		return
