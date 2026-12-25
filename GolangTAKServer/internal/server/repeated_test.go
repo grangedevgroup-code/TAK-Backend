@@ -63,3 +63,66 @@ func TestRepeatedMessages(t *testing.T) {
 		t.Fatalf("deleting twice returned %d", st)
 	}
 }
+
+func TestAnAlertToOnePersonIsRepeatedOnlyToThem(t *testing.T) {
+	s := newTestServer(t, nil)
+	for _, name := range []string{"alice", "bob", "carol"} {
+		addMember(t, s, name, "Blue")
+	}
+	source := signedInDevice(t, s, "alice", "A", "Medic")
+	bob := signedInDevice(t, s, "bob", "B", "Bravo")
+	carol := signedInDevice(t, s, "carol", "C", "Charlie")
+	alert := func(uid string, address ...string) {
+		e := cot.New(uid, "b-a-o-tbl", "h-e", time.Minute)
+		e.Detail.AddNew("emergency", "type", "911 Alert").Text = "Medic"
+		if len(address) > 0 {
+			e.Detail.AddNew("marti").AddNew("dest", address...)
+		}
+		s.hub.Publish(NewMessage(e, source, source.InMask()))
+	}
+	alert("for-all")
+	alert("for-bob", "callsign", "Bravo")
+	alert("for-mission", "mission", "search")
+	drain(bob, 100*time.Millisecond)
+	drain(carol, 100*time.Millisecond)
+
+	s.hub.RepeatEmergencies()
+	if got := drain(bob, 200*time.Millisecond); len(got) != 2 || !got["for-all"] || !got["for-bob"] {
+		t.Errorf("Bravo was sent %v again", got)
+	}
+	if got := drain(carol, 200*time.Millisecond); len(got) != 1 || !got["for-all"] {
+		t.Errorf("Charlie was sent %v again", got)
+	}
+}
+
+func TestARepeatedObjectWithoutGroupsStaysHidden(t *testing.T) {
+	s := newTestServer(t, nil)
+	addMember(t, s, "bob", "Blue")
+	bob := signedInDevice(t, s, "bob", "B", "Bravo")
+	add := func(uid string, groups GroupMask, everyone bool) {
+		m := NewMessage(cot.New(uid, "b-m-p-s-m", "h-e", time.Minute), nil, groups)
+		m.Everyone = everyone
+		if _, err := s.addRepeated(m, "chief"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("for-nobody", s.dir.Mask(nil), false)
+	add("for-blue", s.dir.Mask([]string{"Blue"}), false)
+	add("for-all", s.dir.Mask(nil), true)
+	want := func(what string) {
+		t.Helper()
+		if got := drain(bob, 200*time.Millisecond); len(got) != 2 || !got["for-blue"] || !got["for-all"] {
+			t.Errorf("%s sent %v", what, got)
+		}
+	}
+	s.sendRepeated(bob)
+	want("connecting")
+	s.repeatAll()
+	want("the next repeat")
+	if found, err := s.removeRepeated("for-nobody"); !found || err != nil {
+		t.Fatal(found, err)
+	}
+	if got := drain(bob, 200*time.Millisecond); len(got) != 0 {
+		t.Errorf("a device was told about an object it could not see: %v", got)
+	}
+}

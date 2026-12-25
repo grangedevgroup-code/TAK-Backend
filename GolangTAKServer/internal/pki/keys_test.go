@@ -11,8 +11,10 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -217,6 +219,29 @@ func TestFilesThatBelongTogetherAreReplacedTogether(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || string(got) != want {
 			t.Errorf("%s holds %q, %v after a failed change", path, got, err)
 		}
+	}
+	fresh := filepath.Join(dir, "new.key")
+	inTheWay := filepath.Join(dir, "folder.pem")
+	if err := os.MkdirAll(filepath.Join(inTheWay, "inside"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if WriteFilesAtomic(File{fresh, []byte("new"), 0o600}, File{key, []byte("new key"), 0o644}, File{inTheWay, []byte("new cert"), 0o644}) == nil {
+		t.Error("a folder was replaced by a file")
+	}
+	if got, err := os.ReadFile(key); err != nil || string(got) != "old key" {
+		t.Errorf("the key holds %q, %v although its certificate could not be replaced", got, err)
+	}
+	if info, err := os.Stat(key); err != nil || info.Mode().Perm()&0o077 != 0 && runtime.GOOS != "windows" {
+		t.Errorf("the key that was put back is open to others: %v %v", info.Mode(), err)
+	}
+	if _, err := os.Stat(fresh); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a new file stayed without the others: %v", err)
+	}
+	if WriteFilesAtomic(File{inTheWay, []byte("new key"), 0o600}, File{cert, []byte("new cert"), 0o644}) == nil {
+		t.Error("a folder was replaced by a file")
+	}
+	if got, err := os.ReadFile(cert); err != nil || string(got) != "old cert" {
+		t.Errorf("the certificate holds %q, %v although its key could not be replaced", got, err)
 	}
 	if left, err := filepath.Glob(filepath.Join(dir, ".tmp-*")); err != nil || len(left) != 0 {
 		t.Errorf("temporary files stayed: %v %v", left, err)

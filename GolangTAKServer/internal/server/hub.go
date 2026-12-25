@@ -464,16 +464,7 @@ func (h *Hub) Publish(m *Message) {
 			h.emu.Unlock()
 		}
 	}
-	var explicit []cot.Dest
-	var missions []cot.Dest
-	for _, d := range e.Dests() {
-		if d.ToMission() {
-			missions = append(missions, d)
-		}
-		if toPerson(d) {
-			explicit = append(explicit, d)
-		}
-	}
+	explicit, missions := recipients(e)
 	if len(missions) > 0 && h.OnMissions != nil {
 		h.OnMissions(m, missions)
 	}
@@ -490,6 +481,19 @@ func (h *Hub) Publish(m *Message) {
 		return
 	}
 	h.broadcast(m)
+}
+
+// recipients returns the people and the missions an event is addressed to.
+func recipients(e *cot.Event) (people, missions []cot.Dest) {
+	for _, d := range e.Dests() {
+		if d.ToMission() {
+			missions = append(missions, d)
+		}
+		if toPerson(d) {
+			people = append(people, d)
+		}
+	}
+	return people, missions
 }
 
 // mayClear reports whether a message reaches a group that receives the stored event it names.
@@ -684,7 +688,12 @@ func (h *Hub) RepeatEmergencies() {
 	}
 	h.emu.Unlock()
 	for _, m := range list {
-		h.broadcast(m)
+		people, missions := recipients(m.Event)
+		if len(people) > 0 {
+			h.deliverExplicit(m, people)
+		} else if len(missions) == 0 {
+			h.broadcast(m)
+		}
 	}
 }
 

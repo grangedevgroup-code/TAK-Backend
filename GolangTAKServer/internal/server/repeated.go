@@ -69,7 +69,7 @@ func (s *Server) repeatedMessage(rm RepeatedMessage) *Message {
 	now := time.Now().UTC()
 	e.Time, e.Start, e.Stale = now, now, now.Add(time.Duration(rm.Lifetime)*time.Second)
 	m := NewMessage(e, nil, s.dir.Mask(rm.Groups))
-	m.Everyone = rm.Everyone || len(rm.Groups) == 0
+	m.Everyone = rm.Everyone
 	return m
 }
 
@@ -111,7 +111,7 @@ func (s *Server) removeRepeated(uid string) (bool, error) {
 		return true, err
 	}
 	m := NewMessage(cot.DeleteFor(uid, rm.Type), nil, s.dir.Mask(rm.Groups))
-	m.Everyone = rm.Everyone || len(rm.Groups) == 0
+	m.Everyone = rm.Everyone
 	m.NoReplay = true
 	s.hub.Publish(m)
 	s.log.Info("message no longer repeated", "uid", uid)

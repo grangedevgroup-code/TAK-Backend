@@ -45,7 +45,12 @@ type Problem struct {
 	Detail string `json:"detail"`
 }
 
-func (p *Problem) Error() string { return fmt.Sprintf("acme: %s (%s)", p.Detail, p.Type) }
+func (p *Problem) Error() string {
+	if p.Detail == "" {
+		return fmt.Sprintf("acme: the certificate authority answered HTTP %d", p.Status)
+	}
+	return fmt.Sprintf("acme: %s (%s)", p.Detail, p.Type)
+}
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
@@ -78,7 +83,10 @@ func (c *Client) init(ctx context.Context) error {
 	if c.dir.NewNonce != "" {
 		return nil
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.Directory, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Directory, nil)
+	if err != nil {
+		return err
+	}
 	resp, err := c.client().Do(req)
 	if err != nil {
 		return err
@@ -87,11 +95,20 @@ func (c *Client) init(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("acme directory: HTTP %d", resp.StatusCode)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&c.dir)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&c.dir); err != nil {
+		return fmt.Errorf("acme directory: %w", err)
+	}
+	if c.dir.NewNonce == "" {
+		return errors.New("acme directory: it lists no addresses")
+	}
+	return nil
 }
 
 func (c *Client) fetchNonce(ctx context.Context) error {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodHead, c.dir.NewNonce, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, c.dir.NewNonce, nil)
+	if err != nil {
+		return err
+	}
 	resp, err := c.client().Do(req)
 	if err != nil {
 		return err
@@ -132,7 +149,10 @@ func (c *Client) post(ctx context.Context, url string, payload any, out any) (*h
 		jws, _ := json.Marshal(
 			map[string]string{"protected": b64(pb), "payload": body, "signature": b64(append(pad32(r), pad32(s)...))},
 		)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jws))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jws))
+		if err != nil {
+			return nil, nil, err
+		}
 		req.Header.Set("Content-Type", "application/jose+json")
 		resp, err := c.client().Do(req)
 		if err != nil {

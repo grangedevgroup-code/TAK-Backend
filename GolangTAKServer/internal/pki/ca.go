@@ -458,22 +458,62 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return WriteFilesAtomic(File{Path: path, Data: data, Perm: perm})
 }
 
-// WriteFilesAtomic replaces files that belong together, such as a key and its certificate, once all of their new content is on disk.
+// WriteFilesAtomic replaces files that belong together, such as a key and its certificate, or leaves all of them as they were.
 func WriteFilesAtomic(files ...File) error {
 	ready := make([]string, 0, len(files))
-	for _, f := range files {
+	old := make([]File, 0, len(files))
+	for i, f := range files {
 		name, err := prepareFile(f)
-		if err != nil {
-			for _, other := range ready {
-				os.Remove(other)
+		if err == nil {
+			ready = append(ready, name)
+			if i < len(files)-1 {
+				var before File
+				before, err = readOldFile(f.Path)
+				old = append(old, before)
 			}
+		}
+		if err != nil {
+			removeFiles(ready)
 			return err
 		}
-		ready = append(ready, name)
 	}
-	var failed error
 	for i, f := range files {
-		failed = errors.Join(failed, replaceFile(ready[i], f.Path))
+		if err := replaceFile(ready[i], f.Path); err != nil {
+			removeFiles(ready[i+1:])
+			return errors.Join(err, putBack(old[:i]))
+		}
+	}
+	return nil
+}
+
+func removeFiles(names []string) {
+	for _, name := range names {
+		os.Remove(name)
+	}
+}
+
+// readOldFile returns a file as it is now, with no data when it does not exist.
+func readOldFile(path string) (File, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return File{Path: path}, nil
+	}
+	if err != nil {
+		return File{}, err
+	}
+	data, err := os.ReadFile(path)
+	return File{Path: path, Data: data, Perm: info.Mode().Perm()}, err
+}
+
+// putBack restores files that were replaced before a later one failed, and removes those that did not exist.
+func putBack(files []File) error {
+	var failed error
+	for _, f := range files {
+		if f.Data == nil {
+			failed = errors.Join(failed, os.Remove(f.Path))
+		} else {
+			failed = errors.Join(failed, WriteFileAtomic(f.Path, f.Data, f.Perm))
+		}
 	}
 	return failed
 }
