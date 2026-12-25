@@ -105,8 +105,6 @@ func NewReader(r io.Reader, max int) *Reader {
 	return &Reader{r: r, buf: make([]byte, size), max: max}
 }
 
-func (r *Reader) Buffered() []byte { return r.buf[r.start:r.end] }
-
 func (r *Reader) fill() error {
 	if r.err != nil {
 		return r.err

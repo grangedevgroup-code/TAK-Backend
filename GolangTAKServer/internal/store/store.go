@@ -152,6 +152,11 @@ func (c *Collection[T]) load() error {
 				} else {
 					c.raw[rec.K] = append([]byte(nil), rec.V...)
 				}
+				if !complete {
+					// A whole record without its line break stays, and the next write starts by rewriting the file.
+					good = offset
+					c.behind = true
+				}
 			}
 		}
 		if complete {

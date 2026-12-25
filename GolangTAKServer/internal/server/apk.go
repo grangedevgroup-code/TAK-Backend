@@ -8,6 +8,9 @@ import (
 	"unicode/utf16"
 )
 
+// axmlEntryBytes is the size of one entry in a list of text positions.
+const axmlEntryBytes = 4
+
 type apkMeta struct {
 	Package string
 	Version string
@@ -59,7 +62,7 @@ func parseAXML(b []byte, meta *apkMeta) {
 	if len(b) < 8 || u16(0) != 0x0003 {
 		return
 	}
-	var strs []string
+	var strs axmlStrings
 	off := u16(2)
 	for off+8 <= len(b) {
 		typ, hsize, size := u16(off), u16(off+2), u32(off+4)
@@ -68,16 +71,12 @@ func parseAXML(b []byte, meta *apkMeta) {
 		}
 		switch typ {
 		case 0x0001:
-			count := u32(off + 8)
-			flags := u32(off + 16)
-			strStart := u32(off + 20)
-			utf8 := flags&0x100 != 0
-			if count > 100000 {
-				return
-			}
-			for i := 0; i < count; i++ {
-				so := off + strStart + u32(off+hsize+i*4)
-				strs = append(strs, readAXMLString(b, so, utf8))
+			strs = axmlStrings{
+				file:    b,
+				entries: off + hsize,
+				texts:   off + u32(off+20),
+				count:   min(u32(off+8), (size-hsize)/axmlEntryBytes),
+				utf8:    u32(off+16)&0x100 != 0,
 			}
 		case 0x0102:
 			name := u32(off + 20)
@@ -87,10 +86,7 @@ func parseAXML(b []byte, meta *apkMeta) {
 			if attrSize == 0 {
 				attrSize = 20
 			}
-			el := ""
-			if name >= 0 && name < len(strs) {
-				el = strs[name]
-			}
+			el := strs.get(name)
 			for i := 0; i < attrCount; i++ {
 				a := off + 16 + attrStart + i*attrSize
 				if a+20 > len(b) {
@@ -100,18 +96,15 @@ func parseAXML(b []byte, meta *apkMeta) {
 				raw := u32(a + 8)
 				dtype := int(b[a+15])
 				data := u32(a + 16)
-				attr := ""
-				if an >= 0 && an < len(strs) {
-					attr = strs[an]
-				}
+				attr := strs.get(an)
 				val := ""
 				switch {
-				case raw >= 0 && raw < len(strs) && uint32(raw) != 0xffffffff:
-					val = strs[raw]
+				case raw >= 0 && raw < strs.count:
+					val = strs.get(raw)
 				case dtype == 0x10 || dtype == 0x11:
 					val = strconv.Itoa(int(int32(uint32(data))))
-				case dtype == 0x03 && data >= 0 && data < len(strs):
-					val = strs[data]
+				case dtype == 0x03:
+					val = strs.get(data)
 				}
 				switch {
 				case el == "manifest" && attr == "package":
@@ -129,6 +122,21 @@ func parseAXML(b []byte, meta *apkMeta) {
 		}
 		off += size
 	}
+}
+
+// axmlStrings reads each text only when asked, since many entries may share one long text.
+type axmlStrings struct {
+	file                  []byte
+	entries, texts, count int
+	utf8                  bool
+}
+
+func (s axmlStrings) get(i int) string {
+	if i < 0 || i >= s.count {
+		return ""
+	}
+	start := binary.LittleEndian.Uint32(s.file[s.entries+i*axmlEntryBytes:])
+	return readAXMLString(s.file, s.texts+int(start), s.utf8)
 }
 
 func readAXMLString(b []byte, off int, utf8 bool) string {
@@ -169,7 +177,7 @@ func readAXMLString(b []byte, off int, utf8 bool) string {
 		l = (l&0x7fff)<<16 | int(binary.LittleEndian.Uint16(b[off+2:]))
 		i = off + 4
 	}
-	if i+l*2 > len(b) {
+	if l > (len(b)-i)/2 {
 		return ""
 	}
 	u := make([]uint16, l)

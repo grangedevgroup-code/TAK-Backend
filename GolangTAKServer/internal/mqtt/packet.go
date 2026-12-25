@@ -28,6 +28,9 @@ const (
 	lengthDigitBase = 128
 
 	maxStringBytes = 65535
+
+	// subscriptionRefused answers a topic filter in a subscribe request that the broker does not accept.
+	subscriptionRefused = 0x80
 )
 
 var (

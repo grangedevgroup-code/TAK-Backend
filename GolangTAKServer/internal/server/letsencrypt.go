@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/acme"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 )
 
 const (
@@ -257,10 +258,11 @@ func (s *Server) renewACME(force bool) error {
 		return s.acmeFail(err)
 	}
 	der, _ := x509.MarshalECPrivateKey(certKey)
-	if err := writeFileAtomic(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		return s.acmeFail(err)
-	}
-	if err := writeFileAtomic(certFile, chain, 0o644); err != nil {
+	err = pki.WriteFilesAtomic(
+		pki.File{Path: keyFile, Data: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), Perm: 0o600},
+		pki.File{Path: certFile, Data: chain, Perm: 0o644},
+	)
+	if err != nil {
 		return s.acmeFail(err)
 	}
 	s.loadACMECert()

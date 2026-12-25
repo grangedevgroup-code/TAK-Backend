@@ -125,7 +125,7 @@ func parseHeader(b []byte, shortCIDLen int) (header, error) {
 	}
 	if h.typ == ptInitial {
 		tl, n := readVarint(b[p:])
-		if n == 0 || len(b) < p+n+int(tl) {
+		if n == 0 || tl > uint64(len(b)-p-n) {
 			return h, errShort
 		}
 		p += n
@@ -137,7 +137,7 @@ func parseHeader(b []byte, shortCIDLen int) (header, error) {
 		return h, errShort
 	}
 	p += n
-	if len(b) < p+int(length) {
+	if length > uint64(len(b)-p) {
 		return h, errShort
 	}
 	h.pnOffset = p

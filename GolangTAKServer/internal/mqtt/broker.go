@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ const (
 	writeTimeout     = 20 * time.Second
 	connectTimeout   = 20 * time.Second
 	sessionQueue     = 512
+	maxSubscriptions = 256
 )
 
 type Message struct {
@@ -133,6 +135,20 @@ func (s *session) subscribed(topic string) bool {
 		}
 	}
 	return false
+}
+
+// subscribe adds a topic filter and returns the code that answers the request.
+func (s *session) subscribe(filter string) byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.Contains(s.subs, filter) {
+		return 0
+	}
+	if !validFilter(filter) || len(s.subs) >= maxSubscriptions {
+		return subscriptionRefused
+	}
+	s.subs = append(s.subs, filter)
+	return 0
 }
 
 func (s *session) close() {
@@ -284,29 +300,15 @@ func (b *Broker) handle(c net.Conn) {
 				if rd.err != nil {
 					break
 				}
-				if !validFilter(f) {
-					codes = append(codes, 0x80)
-					continue
+				code := s.subscribe(f)
+				if code != subscriptionRefused {
+					added = append(added, f)
 				}
-				added = append(added, f)
-				codes = append(codes, 0)
+				codes = append(codes, code)
 			}
 			if rd.err != nil || len(codes) == 0 {
 				return
 			}
-			s.mu.Lock()
-			for _, f := range added {
-				dup := false
-				for _, x := range s.subs {
-					if x == f {
-						dup = true
-					}
-				}
-				if !dup {
-					s.subs = append(s.subs, f)
-				}
-			}
-			s.mu.Unlock()
 			s.send(encode(typeSuback, 0, u16(id), codes))
 			if len(added) > 0 {
 				b.logger().Debug("mqtt subscribe", "client", clientID, "topics", strings.Join(added, " "))

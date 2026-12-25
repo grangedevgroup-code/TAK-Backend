@@ -106,17 +106,10 @@ func (s *Server) martiSubscriptionFilterPut(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the filter has no geospatialFilter"})
 		return
 	}
-	g := &geoFilter{allTAK: strings.EqualFold(gf.Attr("filterTAKClients"), "false")}
-	for _, b := range gf.All("boundingBox") {
-		g.boxes = append(
-			g.boxes,
-			bbox{
-				minLat: parseF(b.Attr("minLatitude")),
-				minLon: parseF(b.Attr("minLongitude")),
-				maxLat: parseF(b.Attr("maxLatitude")),
-				maxLon: parseF(b.Attr("maxLongitude")),
-			},
-		)
+	g, err := readGeoFilter(gf)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, err)
+		return
 	}
 	if len(g.boxes) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the filter has no boundingBox"})

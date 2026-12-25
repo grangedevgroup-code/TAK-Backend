@@ -492,10 +492,6 @@ func Ping(uid string) *Event {
 	return e
 }
 
-func Pong() *Event {
-	return New("takPong", "t-x-c-t-r", "h-g-i-g-o", ControlStale)
-}
-
 func DeleteFor(uid, typ string) *Event {
 	e := New(NewUID(), "t-x-d-d", "h-g-i-g-o", ControlStale)
 	l := e.Detail.AddNew("link", "uid", uid, "relation", "p-p")

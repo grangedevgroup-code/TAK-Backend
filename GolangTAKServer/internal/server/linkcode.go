@@ -181,10 +181,11 @@ func (s *Server) JoinLink(code, name string, groups []string) (PeerConfig, error
 	}
 	certFile := filepath.Join(dir, peerName+".pem")
 	caFile := filepath.Join(dir, peerName+"-ca.pem")
-	if err := writeFileAtomic(certFile, []byte(lc.Cert), 0o600); err != nil {
-		return PeerConfig{}, err
-	}
-	if err := writeFileAtomic(caFile, []byte(lc.CA), 0o644); err != nil {
+	err = pki.WriteFilesAtomic(
+		pki.File{Path: certFile, Data: []byte(lc.Cert), Perm: 0o600},
+		pki.File{Path: caFile, Data: []byte(lc.CA), Perm: 0o644},
+	)
+	if err != nil {
 		return PeerConfig{}, err
 	}
 	p := PeerConfig{

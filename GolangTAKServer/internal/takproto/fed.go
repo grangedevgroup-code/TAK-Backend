@@ -59,10 +59,6 @@ func appendRepeated(b []byte, field int, vals []string) []byte {
 	return b
 }
 
-func MarshalGeoEvent(e *cot.Event) []byte {
-	return marshalGeo(e, "", nil)
-}
-
 func marshalGeo(e *cot.Event, feedUID string, missionGUIDs []string) []byte {
 	var b []byte
 	b = appendInt(b, geoSendTime, int64(millis(e.Time)))

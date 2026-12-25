@@ -158,14 +158,14 @@ var teams = []string{
 var roles = []string{"", "Team Member", "Team Lead", "HQ", "Sniper", "Medic", "Forward Observer", "RTO", "K9"}
 
 func TeamName(n uint32) string {
-	if int(n) < len(teams) && n > 0 {
+	if n > 0 && n < uint32(len(teams)) {
 		return teams[n]
 	}
 	return "Cyan"
 }
 
 func RoleName(n uint32) string {
-	if int(n) < len(roles) && n > 0 {
+	if n > 0 && n < uint32(len(roles)) {
 		return roles[n]
 	}
 	return "Team Member"

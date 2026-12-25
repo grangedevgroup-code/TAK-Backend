@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"unicode/utf16"
 )
@@ -96,5 +98,25 @@ func TestPluginPackageDetails(t *testing.T) {
 	}
 	if got := apkInfo(filepath.Join(t.TempDir(), "none.apk")); got != (apkMeta{}) {
 		t.Errorf("a missing file gave %+v", got)
+	}
+}
+
+func TestManyEntriesThatShareOneTextCostNothing(t *testing.T) {
+	const entries, headerSize, maxGrowthBytes = 99_000, 28, 64 << 20
+	text := bytes.Repeat([]byte("manifest"), 4000)
+	size := []byte{byte(len(text)>>8) | 0x80, byte(len(text))}
+	body := append(words(entries, 0, 0x100, headerSize+entries*axmlEntryBytes, 0), make([]byte, entries*axmlEntryBytes)...)
+	body = append(append(append(body, size...), size...), text...)
+	file := chunk(0x0003, 8, append(chunk(0x0001, headerSize, body), element(0, axmlAttribute{1, 2, 3, 2})...))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var meta apkMeta
+	parseAXML(file, &meta)
+	runtime.ReadMemStats(&after)
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > maxGrowthBytes {
+		t.Errorf("reading a %d byte file used %d bytes of memory", len(file), grown)
+	}
+	if meta != (apkMeta{}) {
+		t.Errorf("details from a file without names: %+v", meta)
 	}
 }

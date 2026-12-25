@@ -58,19 +58,21 @@ type MissionFeed struct {
 }
 
 type dataFeedState struct {
-	uuid   string
-	mu     sync.Mutex
-	count  int64
-	bytes  int64
-	first  time.Time
-	last   time.Time
-	minLat float64
-	minLon float64
-	maxLat float64
-	maxLon float64
-	types  map[string]bool
-	latest map[string]*Message
-	err    string
+	uuid  string
+	mu    sync.Mutex
+	count int64
+	bytes int64
+	first time.Time
+	last  time.Time
+	// hasArea is false until an event with a position arrives.
+	hasArea bool
+	minLat  float64
+	minLon  float64
+	maxLat  float64
+	maxLon  float64
+	types   map[string]bool
+	latest  map[string]*Message
+	err     string
 }
 
 type missionFeedRef struct {
@@ -114,12 +116,15 @@ func (st *dataFeedState) record(m *Message, sync bool, retention time.Duration) 
 	defer st.mu.Unlock()
 	if st.count == 0 {
 		st.first = now
-		st.minLat, st.maxLat, st.minLon, st.maxLon = e.Point.Lat, e.Point.Lat, e.Point.Lon, e.Point.Lon
 	}
 	st.count++
 	st.bytes += int64(len(m.XML()))
 	st.last = now
 	if e.Point.Lat != 0 || e.Point.Lon != 0 {
+		if !st.hasArea {
+			st.hasArea = true
+			st.minLat, st.maxLat, st.minLon, st.maxLon = e.Point.Lat, e.Point.Lat, e.Point.Lon, e.Point.Lon
+		}
 		st.minLat, st.maxLat = min(st.minLat, e.Point.Lat), max(st.maxLat, e.Point.Lat)
 		st.minLon, st.maxLon = min(st.minLon, e.Point.Lon), max(st.maxLon, e.Point.Lon)
 	}

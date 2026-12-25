@@ -494,6 +494,7 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 		}
 		return false
 	}
+	var children []Mission
 	for _, mission := range s.missions.All() {
 		if !s.missionFederates(mission) || (t.node != "" && mission.Origin == t.node) {
 			continue
@@ -568,17 +569,14 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 				return
 			}
 		}
-		if mission.Parent != "" &&
-			!push(
-				takproto.ROL{
-					Program: rolProgram(
-						"assign",
-						"mission",
-						rolHierarchy{MissionName: mission.Name, ParentMissionName: mission.Parent},
-					),
-				},
-				mission,
-			) {
+		if mission.Parent != "" {
+			children = append(children, mission)
+		}
+	}
+	// Parents go last because the other server needs both missions first.
+	for _, mission := range children {
+		link := rolHierarchy{MissionName: mission.Name, ParentMissionName: mission.Parent}
+		if !push(takproto.ROL{Program: rolProgram("assign", "mission", link)}, mission) {
 			return
 		}
 	}
@@ -691,11 +689,7 @@ func (s *Server) rolMission(src *Client, op string, params []byte, groups []stri
 			if !s.mayShorten(m.Expiration, me.MissionExpiration) {
 				return false
 			}
-			s.missions.Update(m.Name, func(x *Mission) error {
-				x.Expiration = me.MissionExpiration
-				return nil
-			})
-			return true
+			return s.changeFederatedMission(src, m.Name, func(x *Mission) { x.Expiration = me.MissionExpiration })
 		}
 		var mh rolHierarchy
 		if json.Unmarshal(params, &mh) != nil || mh.MissionName == "" {
@@ -713,14 +707,19 @@ func (s *Server) rolMission(src *Client, op string, params []byte, groups []stri
 			}
 			parent = p.Name
 		}
-		s.missions.Update(m.Name, func(x *Mission) error {
-			x.Parent = parent
-			return nil
-		})
-		return true
+		return s.changeFederatedMission(src, m.Name, func(x *Mission) { x.Parent = parent })
 	}
 	s.log.Debug("federated mission ROL not handled", "from", src.Name, "op", op)
 	return false
+}
+
+// changeFederatedMission saves a federate's change and reports whether it was kept.
+func (s *Server) changeFederatedMission(src *Client, name string, change func(*Mission)) bool {
+	_, err := s.missions.Update(name, func(m *Mission) error { change(m); return nil })
+	if err != nil {
+		s.log.Error("could not save a federate's change to a mission", "mission", name, "from", src.Name, "err", err)
+	}
+	return err == nil
 }
 
 // acceptsFederated reports whether a federate whose traffic lands in these groups may change the mission.

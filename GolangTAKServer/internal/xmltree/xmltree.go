@@ -219,19 +219,6 @@ func (n *Node) AppendXML(dst []byte) []byte {
 	return append(dst, '>')
 }
 
-func AppendChildren(dst []byte, n *Node) []byte {
-	if n == nil {
-		return dst
-	}
-	if n.Text != "" {
-		dst = EscapeText(dst, n.Text)
-	}
-	for _, c := range n.Children {
-		dst = c.AppendXML(dst)
-	}
-	return dst
-}
-
 func validXMLRune(r rune) bool {
 	return r == 0x09 || r == 0x0A || r == 0x0D ||
 		(r >= 0x20 && r <= 0xD7FF) ||
@@ -324,8 +311,6 @@ func Sanitize(s string) string {
 func EscapeAttr(dst []byte, s string) []byte { return escape(dst, s, true) }
 
 func EscapeText(dst []byte, s string) []byte { return escape(dst, s, false) }
-
-func EscapeString(s string) string { return string(escape(nil, s, true)) }
 
 type parser struct {
 	data  []byte
@@ -599,8 +584,8 @@ func appendUnescaped(dst, b []byte) []byte {
 		}
 		dst = append(dst, b[:i]...)
 		b = b[i:]
-		semi := bytes.IndexByte(b, ';')
-		if semi < 0 || semi > maxEntityChars {
+		semi := bytes.IndexByte(b[:min(len(b), maxEntityChars+1)], ';')
+		if semi < 0 {
 			dst = append(dst, '&')
 			b = b[1:]
 			continue

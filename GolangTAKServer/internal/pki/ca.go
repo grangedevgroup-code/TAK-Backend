@@ -407,25 +407,6 @@ func (ca *CA) IssueClient(
 	return ca.sign(tmpl, pub)
 }
 
-func (ca *CA) IssueSubordinate(cn string, key crypto.Signer, validity time.Duration) (*x509.Certificate, error) {
-	now := time.Now()
-	tmpl := &x509.Certificate{
-		SerialNumber: NewSerial(),
-		Subject: pkix.Name{
-			CommonName:         cn,
-			Organization:       ca.Cert.Subject.Organization,
-			OrganizationalUnit: ca.Cert.Subject.OrganizationalUnit,
-		},
-		NotBefore:             now.Add(-24 * time.Hour),
-		NotAfter:              now.Add(validity),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-		MaxPathLenZero:        true,
-	}
-	return ca.sign(tmpl, key.Public())
-}
-
 func ParseCSR(body []byte) (*x509.CertificateRequest, error) {
 	if csr, err := x509.ParseCertificateRequest(body); err == nil {
 		return checkCSR(csr, nil)
@@ -465,41 +446,74 @@ func checkCSR(csr *x509.CertificateRequest, err error) (*x509.CertificateRequest
 	return csr, nil
 }
 
+// File is one file to write with WriteFilesAtomic.
+type File struct {
+	Path string
+	Data []byte
+	Perm os.FileMode
+}
+
+// WriteFileAtomic replaces a file, which stays as it was when the new content cannot be written.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(name)
-		return err
-	}
-	if err := os.Chmod(name, perm); err != nil {
-		os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		if rerr := os.Remove(path); rerr == nil {
-			if err2 := os.Rename(name, path); err2 == nil {
-				return nil
+	return WriteFilesAtomic(File{Path: path, Data: data, Perm: perm})
+}
+
+// WriteFilesAtomic replaces files that belong together, such as a key and its certificate, once all of their new content is on disk.
+func WriteFilesAtomic(files ...File) error {
+	ready := make([]string, 0, len(files))
+	for _, f := range files {
+		name, err := prepareFile(f)
+		if err != nil {
+			for _, other := range ready {
+				os.Remove(other)
 			}
+			return err
 		}
-		os.Remove(name)
-		return err
+		ready = append(ready, name)
 	}
-	return nil
+	var failed error
+	for i, f := range files {
+		failed = errors.Join(failed, replaceFile(ready[i], f.Path))
+	}
+	return failed
+}
+
+// prepareFile writes the content to a temporary file next to its final place and returns the temporary name.
+func prepareFile(f File) (string, error) {
+	dir := filepath.Dir(f.Path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	_, err = tmp.Write(f.Data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closed := tmp.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), f.Perm)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
+}
+
+func replaceFile(name, path string) error {
+	err := os.Rename(name, path)
+	if err == nil {
+		return nil
+	}
+	if os.Remove(path) == nil {
+		// The new file is the only copy left now, so it stays even when this rename fails too.
+		return os.Rename(name, path)
+	}
+	os.Remove(name)
+	return err
 }

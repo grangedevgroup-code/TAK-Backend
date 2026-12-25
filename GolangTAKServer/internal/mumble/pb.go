@@ -3,7 +3,6 @@ package mumble
 import (
 	"encoding/binary"
 	"errors"
-	"math"
 )
 
 // The most values kept from one repeated field.
@@ -161,7 +160,3 @@ func (b pbBuf) Bytes(num int, v []byte) pbBuf {
 }
 
 func (b pbBuf) Str(num int, v string) pbBuf { return b.Bytes(num, []byte(v)) }
-
-func (b pbBuf) Float(num int, v float32) pbBuf {
-	return binary.LittleEndian.AppendUint32(b.key(num, 5), math.Float32bits(v))
-}

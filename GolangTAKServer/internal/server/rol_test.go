@@ -277,3 +277,22 @@ func TestSnapshotsCoverTheTimeAway(t *testing.T) {
 		t.Errorf("an unlimited mission starts at %v, want %v", got, seen)
 	}
 }
+
+func TestAParentIsSentAfterBothMissions(t *testing.T) {
+	near, fed := sharedServer(t)
+	target, out := partnerLink(t, near, fed)
+	for _, name := range []string{"Alpha", "Zulu"} {
+		testMission(t, near, name, "public", "Blue")
+	}
+	if _, err := near.missions.Update("Alpha", func(m *Mission) error { m.Parent = "Zulu"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	far, link := sharedServer(t)
+	near.rolSnapshot(t.Context(), target)
+	for len(out) > 0 {
+		far.handleROL(link, <-out, "partner-node")
+	}
+	if m := sharedMission(t, far, "Alpha"); m.Parent != "Zulu" {
+		t.Errorf("the other server has the parent %q", m.Parent)
+	}
+}

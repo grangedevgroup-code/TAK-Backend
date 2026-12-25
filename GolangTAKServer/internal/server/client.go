@@ -1,12 +1,17 @@
 package server
 
 import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
 
 const (
@@ -141,6 +146,30 @@ func (b bbox) contains(lat, lon float64) bool {
 type geoFilter struct {
 	boxes  []bbox
 	allTAK bool
+}
+
+// readGeoFilter reads the areas in a geospatialFilter element, which has none when it is nil.
+func readGeoFilter(filter *xmltree.Node) (*geoFilter, error) {
+	g := &geoFilter{}
+	if filter == nil {
+		return g, nil
+	}
+	g.allTAK = strings.EqualFold(filter.Attr("filterTAKClients"), "false")
+	for _, b := range filter.All("boundingBox") {
+		var area bbox
+		for _, side := range []struct {
+			name string
+			to   *float64
+		}{{"minLatitude", &area.minLat}, {"minLongitude", &area.minLon}, {"maxLatitude", &area.maxLat}, {"maxLongitude", &area.maxLon}} {
+			degrees, err := strconv.ParseFloat(strings.TrimSpace(b.Attr(side.name)), 64)
+			if err != nil || math.IsNaN(degrees) || math.IsInf(degrees, 0) {
+				return nil, fmt.Errorf("%s %q of a boundingBox is not a number", side.name, b.Attr(side.name))
+			}
+			*side.to = degrees
+		}
+		g.boxes = append(g.boxes, area)
+	}
+	return g, nil
 }
 
 func (g *geoFilter) passes(m *Message) bool {

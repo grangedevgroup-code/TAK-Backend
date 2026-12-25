@@ -892,10 +892,7 @@ func (s *Server) ClusterJoin(code string) error {
 		return fmt.Errorf("the cluster code's certificate authority is not valid: %w", err)
 	}
 	dir := certDir(s.DataDir)
-	if err := writeFileAtomic(filepath.Join(dir, "ca.key"), []byte(cc.CAKey), 0o600); err != nil {
-		return err
-	}
-	if err := writeFileAtomic(filepath.Join(dir, "ca.pem"), []byte(cc.CA), 0o644); err != nil {
+	if err := writeCA(dir, []byte(cc.CA), []byte(cc.CAKey)); err != nil {
 		return err
 	}
 	for _, f := range []string{"server.pem", "server.key", "selftest.pem", "selftest.key", "truststore.p12"} {

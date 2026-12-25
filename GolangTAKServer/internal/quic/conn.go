@@ -36,6 +36,7 @@ const (
 	handshakeTimeout    = 10 * time.Second
 	maxStreamGaps       = 1024
 	maxCryptoGaps       = 64
+	maxPathResponses    = 256
 
 	// Round trip estimates used before the first sample, and the peer's assumed ack delay.
 	initialRTT     = 333 * time.Millisecond
@@ -298,8 +299,6 @@ func (c *Conn) handleTLSEvents() error {
 			if p.maxIdleTimeoutMs > 0 && (c.idle == 0 || time.Duration(p.maxIdleTimeoutMs)*time.Millisecond < c.idle) {
 				c.idle = time.Duration(p.maxIdleTimeoutMs) * time.Millisecond
 			}
-		case tls.QUICTransportParametersRequired:
-			c.tls.SetTransportParameters(c.params.encode())
 		case tls.QUICHandshakeDone:
 			c.handshakeDone = true
 			c.state = c.tls.ConnectionState()
@@ -488,7 +487,9 @@ func (c *Conn) handleFrame(sp int, f frame) error {
 			st.signal()
 		}
 	case frPathChallenge:
-		c.pathResponse = append(c.pathResponse, f.pathData)
+		if len(c.pathResponse) < maxPathResponses {
+			c.pathResponse = append(c.pathResponse, f.pathData)
+		}
 	case frConnClose, frConnCloseApp:
 		c.sentClose = true
 		c.closing = true
@@ -850,7 +851,7 @@ func (c *Conn) buildPayload(sp int, room int) ([]byte, *sentPacket) {
 			p.hsDone = true
 			elicit()
 		}
-		for len(c.pathResponse) > 0 {
+		for len(c.pathResponse) > 0 && room-len(b) > minFrameRoom {
 			b = appendVarint(b, frPathResponse)
 			b = append(b, c.pathResponse[0][:]...)
 			c.pathResponse = c.pathResponse[1:]

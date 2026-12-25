@@ -43,7 +43,7 @@ type Client struct {
 func Dial(ctx context.Context, rawURL string, o ClientOptions) (*Client, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("mqtt: invalid broker URL %q", rawURL)
+		return nil, errors.New("mqtt: the broker address must look like mqtt://host:1883")
 	}
 	if o.Timeout <= 0 {
 		o.Timeout = 15 * time.Second
@@ -215,7 +215,7 @@ func (c *Client) Subscribe(filters ...string) error {
 		return err
 	}
 	for i, code := range codes {
-		if code == 0x80 {
+		if code == subscriptionRefused {
 			return fmt.Errorf("mqtt: subscription to %q refused", filters[min(i, len(filters)-1)])
 		}
 	}

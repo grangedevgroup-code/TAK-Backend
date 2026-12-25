@@ -75,10 +75,7 @@ func OpenPKI(dataDir string, cfg Config) (*PKI, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := writeFileAtomic(filepath.Join(dir, "ca.key"), kp, 0o600); err != nil {
-			return nil, err
-		}
-		if err := writeFileAtomic(filepath.Join(dir, "ca.pem"), ca.CertPEM, 0o644); err != nil {
+		if err := writeCA(dir, ca.CertPEM, kp); err != nil {
 			return nil, err
 		}
 		p.CA = ca
@@ -92,6 +89,14 @@ func OpenPKI(dataDir string, cfg Config) (*PKI, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// writeCA replaces the certificate authority's certificate and key together.
+func writeCA(dir string, certPEM, keyPEM []byte) error {
+	return pki.WriteFilesAtomic(
+		pki.File{Path: filepath.Join(dir, "ca.key"), Data: keyPEM, Perm: 0o600},
+		pki.File{Path: filepath.Join(dir, "ca.pem"), Data: certPEM, Perm: 0o644},
+	)
 }
 
 func safeCN(s string) string {
@@ -180,10 +185,11 @@ func (p *PKI) EnsureServer(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(filepath.Join(p.dir, "server.key"), kp, 0o600); err != nil {
-		return err
-	}
-	if err := writeFileAtomic(filepath.Join(p.dir, "server.pem"), pki.CertPEM(leaf), 0o644); err != nil {
+	err = pki.WriteFilesAtomic(
+		pki.File{Path: filepath.Join(p.dir, "server.key"), Data: kp, Perm: 0o600},
+		pki.File{Path: filepath.Join(p.dir, "server.pem"), Data: pki.CertPEM(leaf), Perm: 0o644},
+	)
+	if err != nil {
 		return err
 	}
 	p.setServer(leaf, key)
@@ -281,10 +287,7 @@ func (p *PKI) SelfTestCert() (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	if err := writeFileAtomic(kp, keyPEM, 0o600); err != nil {
-		return tls.Certificate{}, err
-	}
-	if err := writeFileAtomic(cp, certPEM, 0o644); err != nil {
+	if err := pki.WriteFilesAtomic(pki.File{Path: kp, Data: keyPEM, Perm: 0o600}, pki.File{Path: cp, Data: certPEM, Perm: 0o644}); err != nil {
 		return tls.Certificate{}, err
 	}
 	return tls.X509KeyPair(certPEM, keyPEM)
@@ -305,10 +308,7 @@ func ImportCA(dataDir string, certPEM, keyPEM []byte, password string) (*x509.Ce
 	if err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(filepath.Join(dir, "ca.key"), kp, 0o600); err != nil {
-		return nil, err
-	}
-	if err := writeFileAtomic(filepath.Join(dir, "ca.pem"), ca.CertPEM, 0o644); err != nil {
+	if err := writeCA(dir, ca.CertPEM, kp); err != nil {
 		return nil, err
 	}
 	for _, f := range []string{"server.pem", "server.key", "selftest.pem", "selftest.key"} {

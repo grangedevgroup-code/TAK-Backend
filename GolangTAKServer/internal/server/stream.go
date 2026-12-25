@@ -424,15 +424,10 @@ func (s *Server) handleEvent(c *Client, st *clientState, e *cot.Event) error {
 		}
 		return nil
 	case "t-x-c-f":
-		g := &geoFilter{}
-		if gf := e.D("subscription", "geospatialFilter"); gf != nil {
-			g.allTAK = strings.EqualFold(gf.Attr("filterTAKClients"), "false")
-			for _, b := range gf.All("boundingBox") {
-				g.boxes = append(g.boxes, bbox{
-					minLat: parseF(b.Attr("minLatitude")), minLon: parseF(b.Attr("minLongitude")),
-					maxLat: parseF(b.Attr("maxLatitude")), maxLon: parseF(b.Attr("maxLongitude")),
-				})
-			}
+		g, err := readGeoFilter(e.D("subscription", "geospatialFilter"))
+		if err != nil {
+			s.log.Warn("ignored an area filter", "remote", c.Remote, "err", err)
+			return nil
 		}
 		if len(g.boxes) == 0 {
 			g = nil

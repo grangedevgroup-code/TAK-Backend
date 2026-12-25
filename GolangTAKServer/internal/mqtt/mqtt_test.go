@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -195,5 +196,37 @@ func TestPublishHookPanicClosesOnlyThatConnection(t *testing.T) {
 			t.Fatalf("clients %d, want 1", b.Clients())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestAClientHasALimitedNumberOfSubscriptions(t *testing.T) {
+	c, err := Dial(context.Background(), startBroker(t, &Broker{}), ClientOptions{ClientID: "many"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	topic := func(n int) string { return "topic/" + strconv.Itoa(n) }
+	for i := range maxSubscriptions {
+		if err := c.Subscribe(topic(i)); err != nil {
+			t.Fatalf("subscription %d: %v", i, err)
+		}
+	}
+	if err := c.Subscribe(topic(0)); err != nil {
+		t.Errorf("asking again for a topic failed: %v", err)
+	}
+	if err := c.Subscribe(topic(maxSubscriptions)); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Errorf("one subscription too many gave %v", err)
+	}
+	if err := c.Subscribe("bad#filter"); err == nil {
+		t.Error("a filter with a misplaced wildcard was accepted")
+	}
+}
+
+func TestAMistypedAddressKeepsItsPasswordOutOfTheError(t *testing.T) {
+	for _, address := range []string{"node:secret@broker:1883", "mqtt://node:secret@broker:port", "http://node:secret@broker", "://node:secret@"} {
+		_, err := Dial(context.Background(), address, ClientOptions{})
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s gave %v", address, err)
+		}
 	}
 }
