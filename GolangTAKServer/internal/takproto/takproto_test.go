@@ -201,6 +201,42 @@ func TestReaderLimit(t *testing.T) {
 	}
 }
 
+func TestReaderAcceptsEveryMessageWithinTheLimit(t *testing.T) {
+	const limit = 1000
+	const rounds = 50
+	var stream []byte
+	var want []Frame
+	for range rounds {
+		for _, size := range []int{400, 900, limit, 120} {
+			text := "<e>" + strings.Repeat("x", size-len("<e></e>")) + "</e>"
+			stream = append(stream, text...)
+			payload := bytes.Repeat([]byte{'<'}, size)
+			stream = AppendStreamFrame(stream, payload)
+			want = append(want, Frame{Data: []byte(text)}, Frame{Proto: true, Data: payload})
+		}
+	}
+	inputs := map[string]io.Reader{
+		"at once":      bytes.NewReader(stream),
+		"in halves":    iotest.HalfReader(bytes.NewReader(stream)),
+		"byte by byte": iotest.OneByteReader(bytes.NewReader(stream)),
+	}
+	for name, input := range inputs {
+		r := NewReader(input, limit)
+		for i, w := range want {
+			got, err := r.Next()
+			if err != nil {
+				t.Fatalf("%s: message %d of %d bytes was refused: %v", name, i, len(w.Data), err)
+			}
+			if got.Proto != w.Proto || !bytes.Equal(got.Data, w.Data) {
+				t.Fatalf("%s: message %d of %d bytes arrived as %d bytes", name, i, len(w.Data), len(got.Data))
+			}
+		}
+		if _, err := r.Next(); err != io.EOF {
+			t.Errorf("%s: got %v after the last message, want the end", name, err)
+		}
+	}
+}
+
 func BenchmarkMarshal(b *testing.B) {
 	e, _ := cot.Parse([]byte(sa))
 	b.ReportAllocs()

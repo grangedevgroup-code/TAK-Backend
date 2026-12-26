@@ -93,8 +93,10 @@ type Reader struct {
 	start int
 	end   int
 	max   int
-	scan  scanState
-	err   error
+	// largestBuffer has room for a message of the largest size and its header.
+	largestBuffer int
+	scan          scanState
+	err           error
 }
 
 func NewReader(r io.Reader, max int) *Reader {
@@ -104,28 +106,25 @@ func NewReader(r io.Reader, max int) *Reader {
 	if max > largestMessageBytes {
 		max = largestMessageBytes
 	}
-	return &Reader{r: r, buf: make([]byte, min(max, firstBufferBytes)), max: max}
+	return &Reader{r: r, buf: make([]byte, min(max, firstBufferBytes)), max: max, largestBuffer: max + readAheadBytes}
 }
 
 func (r *Reader) fill() error {
 	if r.err != nil {
 		return r.err
 	}
-	if r.start > 0 && (r.start == r.end || r.start > len(r.buf)/2) {
-		copy(r.buf, r.buf[r.start:r.end])
-		r.end -= r.start
+	isFull := r.end == len(r.buf)
+	if r.start > 0 && (isFull || r.start == r.end || r.start > len(r.buf)/2) {
+		r.end = copy(r.buf, r.buf[r.start:r.end])
 		r.start = 0
 	}
 	if r.end == len(r.buf) {
-		most := r.max + readAheadBytes
-		if len(r.buf) >= most {
+		if len(r.buf) >= r.largestBuffer {
 			return ErrTooLarge
 		}
-		nb := make([]byte, min(len(r.buf)*2, most))
-		copy(nb, r.buf[r.start:r.end])
-		r.end -= r.start
-		r.start = 0
-		r.buf = nb
+		larger := make([]byte, min(len(r.buf)*2, r.largestBuffer))
+		copy(larger, r.buf)
+		r.buf = larger
 	}
 	n, err := r.r.Read(r.buf[r.end:])
 	r.end += n
