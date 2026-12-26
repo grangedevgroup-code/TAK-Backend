@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -194,5 +195,61 @@ func TestCasevacAndImage(t *testing.T) {
 	st, _ = doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/cot/ANDROID-medic/image"), nil, auth)
 	if st != http.StatusNotFound {
 		t.Fatalf("missing image returned %d", st)
+	}
+}
+
+func TestDrawingsWithMissingOrTooManyPartsAreHandled(t *testing.T) {
+	shape := func(typ, detail string) *shapeView { return shapeOf(parseEvent(t, shapeXML("s", typ, "38", detail))) }
+	for name, view := range map[string]*shapeView{
+		"a range line without a range":  shape("u-rb-a", `<bearing value="10"/>`),
+		"a range line of length 0":      shape("u-rb-a", `<range value="0"/><bearing value="10"/>`),
+		"a circle without a size":       shape("u-d-c-c", `<shape/>`),
+		"a circle with a negative size": shape("u-d-c-c", `<shape><ellipse major="-5" minor="5"/></shape>`),
+		"a line with one point":         shape("u-d-f", `<link point="1,2"/>`),
+		"a line with unreadable points": shape("u-d-f", `<link point="1"/><link point="x,2"/><link point="95,2"/>`),
+		"a freehand drawing of nothing": shape("u-d-f-m", `<link line="not xml"/><link line="&lt;event/&gt;"/>`),
+		"a type the map does not draw":  shape("b-m-p-s-m", ""),
+		"a drawing without any details": shapeOf(&cot.Event{Type: "u-d-f"}),
+	} {
+		if view != nil {
+			t.Errorf("%s was drawn as %+v", name, view)
+		}
+	}
+	var points strings.Builder
+	for i := range maxShapePoints + 5 {
+		fmt.Fprintf(&points, `<link type="b-m-p-w" callsign="P%d" point="1,%f"/>`, i, float64(i)/1000)
+	}
+	if route := shape("b-m-r", points.String()+`<link_attr color="-65536"/>`); len(route.Points) != maxShapePoints || len(route.Names) != maxShapePoints || route.Stroke != "rgba(255,0,0,1.00)" {
+		t.Errorf("a long route has %d points, %d names and the color %s", len(route.Points), len(route.Names), route.Stroke)
+	}
+	const line = `<link point="1,2"/><link point="1,3"/>`
+	if closed := shape("u-d-f", line+`<shape><polyline closed="true"/></shape>`); closed.Kind != shapePolygon || !closed.Closed {
+		t.Errorf("a closed line became %+v", closed)
+	}
+	if odd := shape("u-d-f", line+`<strokeColor value="red"/><strokeStyle value="dotted"/>`); odd.Stroke != "" || odd.Dash != "dotted" || odd.Kind != shapeLine {
+		t.Errorf("a line in an unknown color became %+v", odd)
+	}
+	for _, bad := range []string{"fff", "zzzzzzzz"} {
+		if got := kmlColor(bad); got != "" {
+			t.Errorf("the color %q became %s", bad, got)
+		}
+	}
+	if got := kmlColor("80ff0000"); got != "rgba(255,0,0,0.50)" {
+		t.Errorf("the color became %s", got)
+	}
+	if got := normalizeDegrees(-10); got != 350 {
+		t.Errorf("-10 degrees became %v", got)
+	}
+}
+
+func TestCasualtyDetailsAreRead(t *testing.T) {
+	e := parseEvent(t, shapeXML("m", "b-r-f-h-c", "38", `<_medevac_ title="Medevac 1" urgent="2" empty=" "><zMistsMap>`+
+		`<zMist title="Casualty" z="A1" m="" i="leg"/><zMist z="B2"/></zMistsMap></_medevac_>`))
+	want := map[string]string{"title": "Medevac 1", "urgent": "2", "zmist1_title": "Casualty", "zmist1_z": "A1", "zmist1_i": "leg", "zmist2_z": "B2"}
+	if got := medevacOf(e); !maps.Equal(got, want) {
+		t.Errorf("the casualty report is %v, want %v", got, want)
+	}
+	if got := medevacOf(parseEvent(t, shapeXML("m", "a-f-G", "38", ""))); got != nil {
+		t.Errorf("an event without a report gave %v", got)
 	}
 }

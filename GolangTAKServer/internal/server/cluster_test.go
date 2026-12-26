@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
 func joinedNode(t *testing.T, code string) *Server {
@@ -234,3 +236,25 @@ func TestARevokedCertificateEndsConnectionsOnEveryNode(t *testing.T) {
 		t.Error("the connection stayed open")
 	}
 }
+
+func TestOtherNodesHandleAFederatedMessageTheSameWay(t *testing.T) {
+	a, b := newTestServer(t, nil), newTestServer(t, nil)
+	partner := testFederate(t, b, "Blue")
+	link := &clusterLink{client: b.relayClient(KindCluster, "cluster-a", "192.0.2.1:1", nil)}
+	if _, err := a.dir.EnsureGroup("Blue", "", false); err != nil {
+		t.Fatal(err)
+	}
+	sent := NewMessage(testEvent(t, "RELAYED", "Relayed"), nil, a.dir.Mask([]string{"Blue"}))
+	sent.Hops, sent.NoHistory, sent.passed = 2, true, []takproto.Provenance{{ServerID: "first", ServerName: "First"}, {ServerID: "second"}}
+	b.clusterReceive(link, a.clusterEvent(sent))
+	select {
+	case got := <-partner.Out():
+		if got.Hops != sent.Hops || !got.NoHistory || !slices.Equal(got.passed, sent.passed) {
+			t.Errorf("the other node has it after %d hops through %v, kept out of history: %v", got.Hops, got.passed, got.NoHistory)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the other node did not pass the message on")
+	}
+}
+
+func (s *Server) clusterHas(uid string) bool { return s.clusterHasDest(cot.Dest{UID: uid}) }

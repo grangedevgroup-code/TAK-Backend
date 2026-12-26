@@ -772,20 +772,28 @@ func (s *Server) excheckStop(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePermission(w, r, m, "MISSION_DELETE") {
 		return
 	}
-	err := s.missions.db.Delete(m.Name)
+	err := s.deleteChecklist(identityOf(r), m, r.URL.Query().Get("clientUid"))
 	if s.saveFailed(w, "checklist", err) {
 		return
 	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// deleteChecklist removes a checklist with the files only it uses and tells its members.
+func (s *Server) deleteChecklist(id *Identity, m Mission, clientUID string) error {
+	if err := s.missions.db.Delete(m.Name); err != nil {
+		return err
+	}
 	for _, c := range m.Contents {
-		if !s.missionUsesHash(c.Hash) {
-			err := s.deleteChecklistFile(identityOf(r), m, c.UID)
-			if s.saveFailed(w, "checklist content", err) {
-				return
-			}
+		if s.missionUsesHash(c.Hash) {
+			continue
+		}
+		if err := s.deleteChecklistFile(id, m, c.UID); err != nil {
+			return err
 		}
 	}
-	s.notifyMissionAll(m, "t-x-m-d", "DELETE", r.URL.Query().Get("clientUid"))
-	w.WriteHeader(http.StatusOK)
+	s.notifyMissionAll(m, "t-x-m-d", "DELETE", clientUID)
+	return nil
 }
 
 func (s *Server) excheckTask(w http.ResponseWriter, r *http.Request) {

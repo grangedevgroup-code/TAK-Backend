@@ -114,29 +114,6 @@ func Crypt(key []byte, packetID, from uint32, data []byte) ([]byte, error) {
 
 func NodeID(n uint32) string { return fmt.Sprintf("!%08x", n) }
 
-func ParseNodeID(s string) (uint32, bool) {
-	s = strings.TrimPrefix(strings.TrimSpace(s), "!")
-	if len(s) == 0 || len(s) > 8 {
-		return 0, false
-	}
-	var v uint32
-	for _, c := range s {
-		var d uint32
-		switch {
-		case c >= '0' && c <= '9':
-			d = uint32(c - '0')
-		case c >= 'a' && c <= 'f':
-			d = uint32(c-'a') + 10
-		case c >= 'A' && c <= 'F':
-			d = uint32(c-'A') + 10
-		default:
-			return 0, false
-		}
-		v = v<<4 | d
-	}
-	return v, true
-}
-
 var teams = []string{
 	"",
 	"White",

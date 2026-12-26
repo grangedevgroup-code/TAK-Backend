@@ -44,14 +44,13 @@ func (s *Server) ftsExCheckTable(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, c := range ftsList(eb, "Checklists") {
 			m, ok := s.missions.Get(c.str("uid"))
-			if !ok || m.Tool != exTool || !s.missionVisible(id, m) {
+			if !ok || m.Tool != exTool || !s.missionVisible(id, m) || !s.callerMay(r, m, "MISSION_DELETE") {
 				continue
 			}
-			err := s.missions.db.Delete(m.Name)
+			err := s.deleteChecklist(id, m, "")
 			if s.saveFailed(w, "checklist", err) {
 				return
 			}
-			s.notifyMissionAll(m, "t-x-m-d", "DELETE", "")
 		}
 		writeText(w, http.StatusOK, "deleted")
 		return

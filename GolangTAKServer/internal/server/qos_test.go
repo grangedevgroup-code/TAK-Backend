@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,4 +51,66 @@ func TestQoSLimiters(t *testing.T) {
 	if !strings.Contains(string(b), `"readRateLimiter":{"enabled":true`) {
 		t.Fatalf("qos conf: %s", b)
 	}
+}
+
+func TestAFloodingDeviceIsCutBack(t *testing.T) {
+	s := newTestServer(t, nil)
+	admin := adminHeaders(t, s)
+	const qos = "/Marti/api/qos/"
+	runCalls(t, s, admin, []apiCall{
+		{"GET", qos + "ratelimit/dos/active", "", 200, `"data":-1`},
+		{"GET", qos + "ratelimit/read/active", "", 200, `"data":-1`},
+		{"PUT", qos + "dos/enable", "yes", 400, "send true or false"},
+		{"PUT", qos + "read/set", "[]", 400, "send a list"},
+		{"PUT", qos + "read/set", `[{"clientThresholdCount":-1}]`, 400, "cannot be negative"},
+		{"PUT", qos + "read/set", `[{"clientThresholdCount":5,"reportingRateLimitSeconds":9},{"clientThresholdCount":0,"reportingRateLimitSeconds":3}]`, 200, ""},
+		{"PUT", qos + "read/enable", "true", 200, ""},
+		{"GET", qos + "ratelimit/read/active", "", 200, `"data":3`},
+		{"PUT", qos + "read/enable", "false", 200, ""},
+		{"PUT", qos + "dos/enable", "true", 200, ""},
+		{"GET", qos + "ratelimit/dos/active", "", 200, `"data":6000`},
+	})
+	if _, err := s.UpdateConfig(func(c *Config) error { c.QoS.DOSRules = []DOSRule{{0, 3}, {100, 1}}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	addMember(t, s, "alice", "Blue")
+	c := signedInDevice(t, s, "alice", "A", "Alpha")
+	allowed := func() int {
+		n := 0
+		for range 6 {
+			if s.hub.qosAllowRead(c, NewMessage(cot.New("marker", "b-m-p", "h-e", time.Minute), c, c.InMask())) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := allowed(); n != 3 {
+		t.Errorf("%d of 6 messages were let through, want 3", n)
+	}
+	c.qos.dosStart = time.Now().Add(-time.Hour)
+	if n := allowed(); n != 3 {
+		t.Errorf("%d of 6 messages were let through in the next interval, want 3", n)
+	}
+	if !s.hub.qosAllowRead(c, NewMessage(cot.New("chat", "b-t-f", "h-e", time.Minute), c, c.InMask())) {
+		t.Error("a chat message was held back")
+	}
+	if _, err := s.UpdateConfig(func(c *Config) error {
+		c.QoS = QoSConfig{DeliveryEnabled: true, DeliveryRules: []QoSRule{{0, 1}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	c.qos.delivered = map[string]time.Time{}
+	for i := range maxTrackedUIDs {
+		c.qos.delivered[strconv.Itoa(i)] = old
+	}
+	if !s.hub.qosAllowDelivery(c, NewMessage(testEvent(t, "new", "NEW"), nil, c.InMask())) || len(c.qos.delivered) != 1 {
+		t.Errorf("%d objects are remembered after a cleanup", len(c.qos.delivered))
+	}
+	breakStorage(t, s)
+	runCalls(t, s, admin, []apiCall{
+		{"PUT", qos + "read/enable", "true", 500, "error"},
+		{"PUT", qos + "delivery/set", `[{"clientThresholdCount":0,"reportingRateLimitSeconds":60}]`, 500, "error"},
+	})
 }

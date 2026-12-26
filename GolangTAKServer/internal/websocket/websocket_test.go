@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -172,4 +173,180 @@ func TestAQuietConnectionStillAnswersPings(t *testing.T) {
 	if err != nil || pong.op != OpPong || string(pong.payload) != "still there" {
 		t.Fatalf("the ping was answered with %+v, %v", pong, err)
 	}
+}
+
+// rawConn upgrades a connection by hand and sends bytes as they are.
+func rawConn(t *testing.T, srv *httptest.Server) *Conn {
+	t.Helper()
+	c, _, err := Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseNow() })
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	return c
+}
+
+func (c *Conn) wantClose(t *testing.T, name string, code int) {
+	t.Helper()
+	_, _, err := c.ReadMessage()
+	var ce *CloseError
+	if !errors.As(err, &ce) || ce.Code != code {
+		t.Errorf("%s: got %v, want close code %d", name, err, code)
+	}
+}
+
+func TestAMessageInPiecesStaysWithinTheLimit(t *testing.T) {
+	const limit = 100
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		c.MaxMessage = limit
+		for {
+			op, msg, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			c.WriteMessage(op, msg)
+		}
+	}))
+	defer srv.Close()
+	full := bytes.Repeat([]byte("x"), limit)
+	c := rawConn(t, srv)
+	c.writeFrameRaw(t, OpBinary, false, full)
+	c.writeFrameRaw(t, OpContinuation, true, nil)
+	if _, got, err := c.ReadMessage(); err != nil || !bytes.Equal(got, full) {
+		t.Fatalf("a message as long as the limit gave %d bytes, %v", len(got), err)
+	}
+	c.writeFrameRaw(t, OpBinary, false, full)
+	c.writeFrameRaw(t, OpContinuation, true, []byte("y"))
+	c.wantClose(t, "one byte more", CloseTooBig)
+
+	huge := rawConn(t, srv)
+	huge.writeFrameRaw(t, OpBinary, false, full)
+	huge.conn.Write([]byte{0x80 | OpContinuation, 0x80 | 127, 0x40, 0, 0, 0, 0, 0, 0, 0})
+	huge.wantClose(t, "a huge piece", CloseTooBig)
+}
+
+func TestFramesThatBreakTheRulesCloseTheConnection(t *testing.T) {
+	srv := echoServer(t)
+	for name, c := range map[string]struct {
+		code   int
+		frames [][]byte
+	}{
+		"a reserved bit":               {CloseProtocolError, [][]byte{{0xc0 | OpText, 0x80, 0, 0, 0, 0}}},
+		"no mask":                      {CloseProtocolError, [][]byte{{0x80 | OpText, 0}}},
+		"an unknown kind":              {CloseProtocolError, [][]byte{{0x80 | 3, 0x80, 0, 0, 0, 0}}},
+		"a ping in pieces":             {CloseProtocolError, [][]byte{{OpPing, 0x80, 0, 0, 0, 0}}},
+		"a long ping":                  {CloseProtocolError, [][]byte{{0x80 | OpPing, 0x80 | 126, 0, 126}}},
+		"an impossible length":         {CloseProtocolError, [][]byte{{0x80 | OpText, 0x80 | 127, 0xff, 0, 0, 0, 0, 0, 0, 0}}},
+		"a piece without a start":      {CloseProtocolError, [][]byte{{0x80, 0x80, 0, 0, 0, 0}}},
+		"a second start":               {CloseProtocolError, [][]byte{{OpText, 0x80, 0, 0, 0, 0}, {OpText, 0x80, 0, 0, 0, 0}}},
+		"text that is not UTF-8":       {CloseInvalidPayload, [][]byte{{0x80 | OpText, 0x81, 0, 0, 0, 0, 0xff}}},
+		"a close frame without a code": {CloseNormal, [][]byte{{0x80 | OpPong, 0x80, 0, 0, 0, 0}, {0x80 | OpClose, 0x80, 0, 0, 0, 0}}},
+	} {
+		raw := rawConn(t, srv)
+		for _, f := range c.frames {
+			raw.conn.Write(f)
+		}
+		raw.wantClose(t, name, c.code)
+	}
+	for name, cut := range map[string][]byte{
+		"a short length": {0x80 | OpText, 0x80 | 126, 0},
+		"a long length":  {0x80 | OpText, 0x80 | 127, 0},
+		"the mask":       {0x80 | OpText, 0x81, 0},
+		"the text":       {0x80 | OpText, 0x82, 0, 0, 0, 0, 'x'},
+	} {
+		raw := rawConn(t, srv)
+		raw.NetConn().Write(cut)
+		raw.NetConn().(*net.TCPConn).CloseWrite()
+		if _, _, err := raw.ReadMessage(); err == nil {
+			t.Errorf("a frame cut off in %s was answered", name)
+		}
+	}
+	if raw := rawConn(t, srv); raw.LocalAddr().String() == raw.RemoteAddr().String() {
+		t.Error("both ends have the same address")
+	}
+	if text := (&CloseError{Code: CloseTooBig, Reason: "too long"}).Error(); !strings.Contains(text, "1009 too long") {
+		t.Errorf("the close error reads %q", text)
+	}
+}
+
+func TestBadUpgradeRequestsAreRefused(t *testing.T) {
+	upgrade := func(change func(h http.Header)) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		for k, v := range map[string]string{"Connection": "Upgrade", "Upgrade": "websocket",
+			"Sec-Websocket-Version": "13", "Sec-Websocket-Key": "AAAAAAAAAAAAAAAAAAAAAA=="} {
+			r.Header.Set(k, v)
+		}
+		if change != nil {
+			change(r.Header)
+		}
+		return r
+	}
+	for name, c := range map[string]struct {
+		request *http.Request
+		status  int
+	}{
+		"an old version":                {upgrade(func(h http.Header) { h.Set("Sec-Websocket-Version", "8") }), http.StatusUpgradeRequired},
+		"a short key":                   {upgrade(func(h http.Header) { h.Set("Sec-Websocket-Key", "AAAA") }), http.StatusBadRequest},
+		"a connection that cannot turn": {upgrade(nil), http.StatusInternalServerError},
+	} {
+		w := httptest.NewRecorder()
+		if _, err := Accept(w, c.request, nil); !errors.Is(err, ErrBadHandshake) || w.Code != c.status {
+			t.Errorf("%s: got status %d, %v, want %d", name, w.Code, err, c.status)
+		}
+	}
+}
+
+func TestDialReportsServersThatDoNotAnswerProperly(t *testing.T) {
+	plain := httptest.NewServer(http.NotFoundHandler())
+	defer plain.Close()
+	if _, resp, err := Dial(t.Context(), plain.URL, nil); !errors.Is(err, ErrBadHandshake) || resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a web page gave %v, %v", resp, err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	short, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, _, err := Dial(short, "ws://"+ln.Addr().String(), nil); err == nil {
+		t.Error("a server that hangs up was accepted")
+	}
+	if _, _, err := Dial(short, "ws://%zz", nil); err == nil {
+		t.Error("a broken address was accepted")
+	}
+	ended, stop := context.WithCancel(t.Context())
+	stop()
+	for _, address := range []string{"ws://127.0.0.1", "wss://127.0.0.1"} {
+		if _, _, err := Dial(ended, address, nil); err == nil {
+			t.Errorf("%s was reached after the caller gave up", address)
+		}
+	}
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c, err := Accept(w, r, nil); err == nil {
+			c.Close(CloseNormal, "")
+		}
+	}))
+	defer secure.Close()
+	roots := secure.Client().Transport.(*http.Transport).TLSClientConfig
+	c, _, err := Dial(t.Context(), "wss"+strings.TrimPrefix(secure.URL, "https"), &DialOptions{TLS: roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.wantClose(t, "over TLS", CloseNormal)
 }

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,7 +63,10 @@ const (
 	nmeaMinSentenceChars = 10
 	nmeaMaxFragments     = 9
 	nmeaFragmentTimeout  = 10 * time.Second
+	nmeaMaxUnfinished    = 1000
 	aisMaxVessels        = 20000
+	aisVesselMemory      = time.Hour
+	aisCleanInterval     = time.Minute
 )
 
 var (
@@ -189,6 +194,7 @@ type aisDecoder struct {
 	pending map[string]*aisPart
 	vessels map[int64]map[string]any
 	seen    map[int64]time.Time
+	cleaned time.Time
 }
 
 func newAISDecoder() *aisDecoder {
@@ -223,6 +229,9 @@ func (d *aisDecoder) Line(line string) map[string]any {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if time.Since(d.cleaned) > aisCleanInterval {
+		d.forgetOld(aisVesselMemory)
+	}
 	payload := f[5]
 	if total > 1 {
 		key := f[3] + "/" + f[4]
@@ -231,6 +240,9 @@ func (d *aisDecoder) Line(line string) map[string]any {
 			if num != 1 {
 				delete(d.pending, key)
 				return nil
+			}
+			if len(d.pending) >= nmeaMaxUnfinished {
+				clear(d.pending)
 			}
 			p = &aisPart{at: time.Now()}
 			d.pending[key] = p
@@ -249,29 +261,41 @@ func (d *aisDecoder) Line(line string) map[string]any {
 	return d.decode(bits)
 }
 
+// vessel returns what is known about a ship and notes that it was heard.
 func (d *aisDecoder) vessel(mmsi int64) map[string]any {
 	v := d.vessels[mmsi]
 	if v == nil {
-		if len(d.vessels) > aisMaxVessels {
-			d.expire(0)
+		if len(d.vessels) >= aisMaxVessels {
+			d.forgetOld(d.medianAge())
 		}
 		v = map[string]any{"MMSI": float64(mmsi)}
 		d.vessels[mmsi] = v
 	}
+	d.seen[mmsi] = time.Now()
 	return v
 }
 
-func (d *aisDecoder) expire(age time.Duration) {
-	cut := time.Now().Add(-age)
-	for k, t := range d.seen {
-		if age == 0 || t.Before(cut) {
-			delete(d.seen, k)
-			delete(d.vessels, k)
-		}
-	}
+// medianAge is how long ago the middle ship was heard, with as many ships heard before it as after it.
+func (d *aisDecoder) medianAge() time.Duration {
+	heard := slices.SortedFunc(maps.Values(d.seen), time.Time.Compare)
+	return time.Since(heard[len(heard)/2])
 }
 
-func (d *aisDecoder) position(v map[string]any, mmsi int64, lon, lat int64, sog, cog, hdg uint64) map[string]any {
+// forgetOld drops ships not heard for longer than the age and messages whose other parts never came.
+func (d *aisDecoder) forgetOld(age time.Duration) {
+	now := time.Now()
+	d.cleaned = now
+	maps.DeleteFunc(d.seen, func(mmsi int64, heard time.Time) bool {
+		old := now.Sub(heard) >= age
+		if old {
+			delete(d.vessels, mmsi)
+		}
+		return old
+	})
+	maps.DeleteFunc(d.pending, func(_ string, p *aisPart) bool { return now.Sub(p.at) > nmeaFragmentTimeout })
+}
+
+func (d *aisDecoder) position(v map[string]any, lon, lat int64, sog, cog, hdg uint64) map[string]any {
 	la, lo := float64(lat)/aisUnitsPerDegree, float64(lon)/aisUnitsPerDegree
 	if !onGlobe(la, lo) {
 		return nil
@@ -292,12 +316,7 @@ func (d *aisDecoder) position(v map[string]any, mmsi int64, lon, lat int64, sog,
 	} else {
 		delete(v, "HEADING")
 	}
-	d.seen[mmsi] = time.Now()
-	out := make(map[string]any, len(v))
-	for k, x := range v {
-		out[k] = x
-	}
-	return out
+	return maps.Clone(v)
 }
 
 func (d *aisDecoder) decode(b aisBits) map[string]any {
@@ -308,9 +327,9 @@ func (d *aisDecoder) decode(b aisBits) map[string]any {
 	}
 	switch typ {
 	case aisPositionScheduled, aisPositionAssigned, aisPositionInterrogated:
-		return d.positionReport(b, d.vessel(mmsi), mmsi, aisClassAPosition)
+		return d.positionReport(b, d.vessel(mmsi), aisClassAPosition)
 	case aisClassBPositionReport:
-		return d.positionReport(b, d.vessel(mmsi), mmsi, aisClassBPosition)
+		return d.positionReport(b, d.vessel(mmsi), aisClassBPosition)
 	case aisClassBExtendedReport:
 		if len(b) < aisClassBExtendedBits {
 			return nil
@@ -320,7 +339,7 @@ func (d *aisDecoder) decode(b aisBits) map[string]any {
 			v["NAME"] = n
 		}
 		v["TYPE"] = float64(b.field(aisClassBExtendedShipType))
-		return d.positionReport(b, v, mmsi, aisClassBPosition)
+		return d.positionReport(b, v, aisClassBPosition)
 	case aisStaticAndVoyage:
 		if len(b) < aisStaticAndVoyageBits {
 			return nil
@@ -359,13 +378,12 @@ func (d *aisDecoder) decode(b aisBits) map[string]any {
 	return nil
 }
 
-func (d *aisDecoder) positionReport(b aisBits, v map[string]any, mmsi int64, l aisPositionLayout) map[string]any {
+func (d *aisDecoder) positionReport(b aisBits, v map[string]any, l aisPositionLayout) map[string]any {
 	if len(b) < l.minBits {
 		return nil
 	}
 	return d.position(
 		v,
-		mmsi,
 		b.signed(l.longitude),
 		b.signed(l.latitude),
 		b.field(l.speed),

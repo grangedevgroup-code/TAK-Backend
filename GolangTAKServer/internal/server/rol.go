@@ -620,7 +620,7 @@ func (s *Server) handleROL(src *Client, rol takproto.ROL, node string) {
 	case "data_feed":
 		applied = s.rolDataFeed(op, params, groups)
 	case "package":
-		s.rolPackageAnnounce(src, op, params, rol.Payload, groups)
+		s.rolPackageAnnounce(src, op, params, rol, groups)
 	default:
 		s.log.Debug("federated ROL not handled", "from", src.Name, "op", op, "resource", resource)
 	}
@@ -1252,14 +1252,14 @@ func (s *Server) rolMapLayer(params []byte, groups []string) bool {
 		if validMapLayer(&mu.MapLayer) != "" {
 			return false
 		}
-		_, _, ok := s.putMissionMapLayer(m.Name, mu.MapLayer, mu.CreatorUID, false)
-		return ok
+		_, _, err := s.putMissionMapLayer(m.Name, mu.MapLayer, mu.CreatorUID, false)
+		return err == nil
 	case "REMOVE_MAPLAYER_FROM_MISSION":
 		if !s.Config().Federation.AllowDelete {
 			return false
 		}
-		_, _, ok := s.removeMissionMapLayer(m.Name, mu.MapLayer.UID, mu.CreatorUID)
-		return ok
+		_, _, err := s.removeMissionMapLayer(m.Name, mu.MapLayer.UID, mu.CreatorUID)
+		return err == nil
 	}
 	return false
 }

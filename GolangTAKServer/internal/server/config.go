@@ -61,6 +61,7 @@ const maxSettingDays = 36500
 const maxMulticastHops = 255
 
 type RetentionConfig struct {
+	SaveHistory    bool                 `json:"saveHistory"`
 	HistoryDays    int                  `json:"historyDays"`
 	ChatDays       int                  `json:"chatDays"`
 	FileDays       int                  `json:"fileDays"`
@@ -299,6 +300,7 @@ func DefaultConfig() Config {
 		RateLimits: defaultRateLimits(),
 		Updates:    UpdatesConfig{Hour: 4},
 		Retention: RetentionConfig{
+			SaveHistory: true,
 			HistoryDays: 30,
 			ChatDays:    7,
 			FileDays:    0,

@@ -511,6 +511,7 @@ func (s *Server) serveFeedConn(f DataFeedConfig, c *Client, conn net.Conn, secur
 	defer conn.Close()
 	defer safe.Recover(s.log, "data feed connection", conn)
 	remote := conn.RemoteAddr().String()
+	var id *Identity
 	if secure {
 		tc := conn.(*tls.Conn)
 		tc.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
@@ -522,7 +523,8 @@ func (s *Server) serveFeedConn(f DataFeedConfig, c *Client, conn net.Conn, secur
 		if len(pc) == 0 {
 			return
 		}
-		if _, err := s.identityFromCert(pc[0]); err != nil {
+		var err error
+		if id, err = s.identityFromCert(pc[0]); err != nil {
 			s.log.Warn("data feed certificate rejected", "feed", f.Name, "remote", remote, "err", err)
 			return
 		}
@@ -535,6 +537,13 @@ func (s *Server) serveFeedConn(f DataFeedConfig, c *Client, conn net.Conn, secur
 		fr, err := r.Next()
 		if err != nil {
 			return
+		}
+		// Every sender shares the feed's client, so closing a user's own connections does not end this one.
+		if id != nil {
+			if err := s.certStillCounts(id); err != nil {
+				s.log.Warn("data feed sender disconnected", "feed", f.Name, "remote", remote, "err", err)
+				return
+			}
 		}
 		e := frameEvent(fr)
 		if e == nil {

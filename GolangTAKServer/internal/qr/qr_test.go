@@ -105,3 +105,19 @@ func TestDumpCodesForExternalVerification(t *testing.T) {
 		}
 	}
 }
+
+func (c *Code) ASCII(border int, indent string) string {
+	var b strings.Builder
+	for y := -border; y < c.Size+border; y++ {
+		b.WriteString(indent)
+		for x := -border; x < c.Size+border; x++ {
+			if c.Black(x, y) {
+				b.WriteString("##")
+			} else {
+				b.WriteString("  ")
+			}
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}

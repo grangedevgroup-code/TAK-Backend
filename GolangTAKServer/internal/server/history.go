@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,6 +40,7 @@ type track struct {
 	groups   []string
 	all      bool
 	points   []TrackPoint
+	heard    time.Time
 }
 
 type historyLine struct {
@@ -79,6 +83,7 @@ type History struct {
 	day     string
 	f       *os.File
 	w       *bufio.Writer
+	failing bool
 	tmu     sync.RWMutex
 	tracks  map[string]*track
 	Dropped atomic.Uint64
@@ -99,6 +104,7 @@ func OpenHistory(dir string) (*History, error) {
 		ch:     make(chan *Message, historyQueue),
 		tracks: map[string]*track{},
 		done:   make(chan struct{}),
+		log:    slog.Default(),
 	}, nil
 }
 
@@ -157,11 +163,10 @@ func (h *History) write(m *Message) {
 	defer h.mu.Unlock()
 	if day != h.day || h.f == nil {
 		h.closeLocked()
-		f, err := os.OpenFile(filepath.Join(h.dir, day+".jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
-		if err != nil {
+		if err := h.openDay(day); err != nil {
+			h.writeFailed(err)
 			return
 		}
-		h.f, h.w, h.day = f, bufio.NewWriterSize(f, 128<<10), day
 	}
 	line, err := json.Marshal(
 		historyLine{T: cot.FormatTime(m.Received), U: e.UID, Y: e.Type, G: groups, A: m.Everyone, D: m.direct, R: m.readers, X: string(m.XML())},
@@ -169,9 +174,45 @@ func (h *History) write(m *Message) {
 	if err != nil {
 		return
 	}
-	h.w.Write(line)
-	h.w.WriteByte('\n')
+	if _, err := h.w.Write(append(line, '\n')); err != nil {
+		h.writeFailed(err)
+		return
+	}
 	h.Written.Add(1)
+}
+
+// openDay opens the file of a day and ends a line that an earlier failure cut off.
+func (h *History) openDay(day string) error {
+	f, err := os.OpenFile(filepath.Join(h.dir, day+".jsonl"), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o640)
+	if err != nil {
+		return err
+	}
+	h.f, h.w, h.day = f, bufio.NewWriterSize(f, 128<<10), day
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil || size == 0 {
+		return err
+	}
+	var last [1]byte
+	if _, err := f.ReadAt(last[:], size-1); err != nil {
+		return err
+	}
+	if last[0] != '\n' {
+		return h.w.WriteByte('\n')
+	}
+	return nil
+}
+
+// writeFailed closes the file after an error, so the next event opens it again.
+func (h *History) writeFailed(err error) {
+	h.Dropped.Add(1)
+	if !h.failing {
+		h.log.Error("history could not be saved, free some disk space or check the data folder", "err", err)
+	}
+	h.failing = true
+	if h.f != nil {
+		h.f.Close()
+	}
+	h.f, h.w, h.day = nil, nil, ""
 }
 
 func (h *History) addPoint(e *cot.Event, groups []string, all bool) {
@@ -195,7 +236,7 @@ func (h *History) addPoint(e *cot.Event, groups []string, all bool) {
 		t.callsign = cs
 	}
 	t.typ = e.Type
-	t.groups, t.all = groups, all
+	t.groups, t.all, t.heard = groups, all, time.Now()
 	if n := len(t.points); n > 0 {
 		last := t.points[n-1]
 		if last.Lat == p.Lat && last.Lon == p.Lon && p.Time.Sub(last.Time) < time.Minute {
@@ -228,19 +269,25 @@ func (h *History) Track(uid string, since time.Time, can historyFilter) (string,
 
 func (h *History) flush() {
 	h.mu.Lock()
-	if h.w != nil {
-		h.w.Flush()
+	defer h.mu.Unlock()
+	if h.w == nil {
+		return
 	}
-	h.mu.Unlock()
+	if err := h.w.Flush(); err != nil {
+		h.writeFailed(err)
+		return
+	}
+	if h.failing {
+		h.log.Info("history is being saved again")
+	}
+	h.failing = false
 }
 
 func (h *History) closeLocked() {
-	if h.w != nil {
-		h.w.Flush()
-	}
 	if h.f != nil {
-		h.f.Sync()
-		h.f.Close()
+		if err := errors.Join(h.w.Flush(), h.f.Sync(), h.f.Close()); err != nil {
+			h.log.Error("the last events of a history file could not be saved", "file", h.day, "err", err)
+		}
 	}
 	h.f, h.w, h.day = nil, nil, ""
 }
@@ -287,70 +334,99 @@ type historyQuery struct {
 	Limit  int
 	Latest bool
 	Can    historyFilter
+	Want   func(*cot.Event) bool
 }
 
+// Query returns stored events in the order they arrived, or the newest event of each object, up to the limit.
 func (h *History) Query(q historyQuery) []*cot.Event {
-	uid, start, end, limit, latestOnly, can := q.UID, q.Start, q.End, q.Limit, q.Latest, q.Can
 	h.flush()
-	files := h.days(start, end)
-	if latestOnly {
-		for i, j := 0, len(files)-1; i < j; i, j = i+1, j-1 {
-			files[i], files[j] = files[j], files[i]
-		}
+	files := h.days(q.Start, q.End)
+	if q.Latest {
+		return h.newestOfEach(files, q)
 	}
-	needle := []byte(`"u":` + mustJSON(uid))
 	var out []*cot.Event
 	for _, name := range files {
-		f, err := os.Open(filepath.Join(h.dir, name))
-		if err != nil {
-			continue
+		h.readDay(name, q, func(e *cot.Event) {
+			out = append(out, e)
+			if q.Limit > 0 && len(out) >= 2*q.Limit {
+				out = lastEvents(out, q.Limit)
+			}
+		})
+	}
+	return lastEvents(out, q.Limit)
+}
+
+func (h *History) newestOfEach(files []string, q historyQuery) []*cot.Event {
+	found := map[string]*cot.Event{}
+	for _, name := range slices.Backward(files) {
+		day := map[string]*cot.Event{}
+		h.readDay(name, q, func(e *cot.Event) { day[e.UID] = e })
+		for uid, e := range day {
+			if found[uid] == nil {
+				found[uid] = e
+			}
 		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 64<<10), 16<<20)
-		var dayEvents []*cot.Event
-		for sc.Scan() {
-			line := sc.Bytes()
-			if uid != "" && !bytes.Contains(line, needle) {
-				continue
-			}
-			var hl historyLine
-			if json.Unmarshal(line, &hl) != nil {
-				continue
-			}
-			if uid != "" && hl.U != uid {
-				continue
-			}
-			if q.Type != "" && !strings.HasPrefix(hl.Y, q.Type) {
-				continue
-			}
-			t, _ := cot.ParseTime(hl.T)
-			if (!start.IsZero() && t.Before(start)) || (!end.IsZero() && t.After(end)) {
-				continue
-			}
-			e, err := cot.Parse([]byte(hl.X))
-			if err != nil {
-				continue
-			}
-			direct := hl.D || slices.ContainsFunc(e.Dests(), toPerson)
-			if can != nil && !can(historyAudience{groups: hl.G, everyone: hl.A, direct: direct, readers: hl.R}) {
-				continue
-			}
-			dayEvents = append(dayEvents, e)
-		}
-		if err := sc.Err(); err != nil && h.log != nil {
-			h.log.Warn("a history file could not be read to the end, so results from that day may be missing",
-				"file", name, "err", err)
-		}
-		f.Close()
-		if latestOnly && len(dayEvents) > 0 {
-			return dayEvents[len(dayEvents)-1:]
-		}
-		out = append(out, dayEvents...)
-		if limit > 0 && len(out) > limit {
-			out = out[len(out)-limit:]
+		if q.UID != "" && len(found) > 0 {
+			break
 		}
 	}
-	return out
+	out := slices.SortedFunc(maps.Values(found), func(a, b *cot.Event) int { return a.Time.Compare(b.Time) })
+	return lastEvents(out, q.Limit)
+}
+
+// lastEvents returns the end of a list, or all of it when the limit is 0.
+func lastEvents(events []*cot.Event, limit int) []*cot.Event {
+	if limit <= 0 || len(events) <= limit {
+		return events
+	}
+	return slices.Delete(events, 0, len(events)-limit)
+}
+
+// readDay passes on the events of one history file that answer the query.
+func (h *History) readDay(name string, q historyQuery, visit func(*cot.Event)) {
+	f, err := os.Open(filepath.Join(h.dir, name))
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	needle := []byte(`"u":` + mustJSON(q.UID))
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), 16<<20)
+	for sc.Scan() {
+		if q.UID != "" && !bytes.Contains(sc.Bytes(), needle) {
+			continue
+		}
+		if e := q.match(sc.Bytes()); e != nil {
+			visit(e)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		h.log.Warn("a history file could not be read to the end, so results from that day may be missing", "file", name, "err", err)
+	}
+}
+
+// match returns the event of a stored line, or nil when the line does not answer the query.
+func (q historyQuery) match(line []byte) *cot.Event {
+	var hl historyLine
+	if json.Unmarshal(line, &hl) != nil || (q.UID != "" && hl.U != q.UID) || !strings.HasPrefix(hl.Y, q.Type) {
+		return nil
+	}
+	t, _ := cot.ParseTime(hl.T)
+	if (!q.Start.IsZero() && t.Before(q.Start)) || (!q.End.IsZero() && t.After(q.End)) {
+		return nil
+	}
+	e, err := cot.Parse([]byte(hl.X))
+	if err != nil {
+		return nil
+	}
+	direct := hl.D || slices.ContainsFunc(e.Dests(), toPerson)
+	if q.Can != nil && !q.Can(historyAudience{groups: hl.G, everyone: hl.A, direct: direct, readers: hl.R}) {
+		return nil
+	}
+	if q.Want != nil && !q.Want(e) {
+		return nil
+	}
+	return e
 }
 
 func mustJSON(s string) string {
@@ -358,28 +434,37 @@ func mustJSON(s string) string {
 	return string(b)
 }
 
+// isOlderDay reports whether every event in the file of a day arrived more than the given number of days ago.
+func isOlderDay(name string, days int) bool {
+	day, err := time.Parse(time.DateOnly, strings.TrimSuffix(name, ".jsonl"))
+	return err == nil && day.AddDate(0, 0, days+1).Before(time.Now())
+}
+
 func (h *History) Cleanup(days int) int {
 	if days <= 0 {
 		return 0
 	}
-	cut := time.Now().UTC().AddDate(0, 0, -days)
 	n := 0
 	for _, name := range h.days(time.Time{}, time.Time{}) {
-		d, err := time.Parse("2006-01-02", strings.TrimSuffix(name, ".jsonl"))
-		if err == nil && d.Before(cut) {
-			if os.Remove(filepath.Join(h.dir, name)) == nil {
-				n++
-			}
+		if !isOlderDay(name, days) {
+			continue
 		}
-	}
-	h.tmu.Lock()
-	for uid, t := range h.tracks {
-		if n := len(t.points); n == 0 || time.Since(t.points[n-1].Time) > 7*24*time.Hour {
-			delete(h.tracks, uid)
+		if err := os.Remove(filepath.Join(h.dir, name)); err != nil {
+			h.log.Warn("an old history file could not be deleted", "file", name, "err", err)
+			continue
 		}
+		n++
 	}
-	h.tmu.Unlock()
 	return n
+}
+
+// trackMemory is how long the track of a silent object is kept in memory.
+const trackMemory = 7 * 24 * time.Hour
+
+func (h *History) forgetOldTracks() {
+	h.tmu.Lock()
+	defer h.tmu.Unlock()
+	maps.DeleteFunc(h.tracks, func(_ string, t *track) bool { return time.Since(t.heard) > trackMemory })
 }
 
 func (h *History) Usage() (int64, int) {

@@ -78,10 +78,11 @@ func (e *CloseError) Error() string {
 }
 
 type Conn struct {
-	conn       net.Conn
-	br         *bufio.Reader
-	client     bool
-	wmu        sync.Mutex
+	conn   net.Conn
+	br     *bufio.Reader
+	client bool
+	wmu    sync.Mutex
+	// MaxMessage is the largest message to read, counting all its frames.
 	MaxMessage int64
 	// WriteTimeout is how long sending one message, ping or pong may take.
 	WriteTimeout time.Duration
@@ -412,7 +413,7 @@ func (c *Conn) readFrame(limit int64) (frame, error) {
 		if !f.fin || n > maxShortLength {
 			return f, ErrProtocol
 		}
-	} else if limit > 0 && n > limit {
+	} else if n > limit {
 		return f, ErrTooBig
 	}
 	var key [4]byte

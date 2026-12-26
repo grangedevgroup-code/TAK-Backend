@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -200,9 +201,8 @@ func (s *Server) missionMapLayerSave(w http.ResponseWriter, r *http.Request) {
 		l.UID = cot.NewUID()
 	}
 	l.CreatorUID = firstNonEmpty(l.CreatorUID, creator)
-	m, l, ok = s.putMissionMapLayer(m.Name, l, creator, update)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no map layer with that uid in the mission"})
+	m, l, err = s.putMissionMapLayer(m.Name, l, creator, update)
+	if s.mapLayerFailed(w, err) {
 		return
 	}
 	kind := "ADD_MAPLAYER_TO_MISSION"
@@ -213,13 +213,23 @@ func (s *Server) missionMapLayerSave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.envelope("MapLayer", l))
 }
 
-func (s *Server) putMissionMapLayer(name string, l MapLayer, creator string, update bool) (Mission, MapLayer, bool) {
+var errNoMapLayer = errors.New("no map layer with that uid in the mission")
+
+// mapLayerFailed answers a request whose map layer is missing or could not be saved.
+func (s *Server) mapLayerFailed(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, errNoMapLayer) || errors.Is(err, errMissionNotFound) {
+		apiError(w, http.StatusNotFound, err)
+		return true
+	}
+	return s.saveFailed(w, "map layer", err)
+}
+
+func (s *Server) putMissionMapLayer(name string, l MapLayer, creator string, update bool) (Mission, MapLayer, error) {
 	now := isoTime(time.Now())
-	found := false
 	m, err := s.missions.Update(name, func(x *Mission) error {
 		idx := slices.IndexFunc(x.MapLayers, func(o MapLayer) bool { return o.UID == l.UID })
 		if update && idx < 0 {
-			return nil
+			return errNoMapLayer
 		}
 		l.ModifiedTime = now
 		if idx >= 0 {
@@ -231,36 +241,33 @@ func (s *Server) putMissionMapLayer(name string, l MapLayer, creator string, upd
 		}
 		lc := l
 		x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: creator, ContentUID: l.UID, MapLayer: &lc})
-		found = true
 		return nil
 	})
-	if err != nil || !found {
-		return m, l, false
+	if err != nil {
+		return m, l, err
 	}
 	s.notifyMapLayerChange(m, "ADD_CONTENT", creator, l)
-	return m, l, true
+	return m, l, nil
 }
 
-func (s *Server) removeMissionMapLayer(name, uid, creator string) (Mission, MapLayer, bool) {
+func (s *Server) removeMissionMapLayer(name, uid, creator string) (Mission, MapLayer, error) {
 	var removed MapLayer
-	found := false
 	m, err := s.missions.Update(name, func(x *Mission) error {
 		idx := slices.IndexFunc(x.MapLayers, func(o MapLayer) bool { return o.UID == uid })
 		if idx < 0 {
-			return nil
+			return errNoMapLayer
 		}
 		removed = x.MapLayers[idx]
 		x.MapLayers = slices.Delete(x.MapLayers, idx, idx+1)
 		lc := removed
 		x.addChange(MissionChange{Type: "REMOVE_CONTENT", CreatorUID: creator, ContentUID: uid, MapLayer: &lc})
-		found = true
 		return nil
 	})
-	if err != nil || !found {
-		return m, removed, false
+	if err != nil {
+		return m, removed, err
 	}
 	s.notifyMapLayerChange(m, "REMOVE_CONTENT", creator, removed)
-	return m, removed, true
+	return m, removed, nil
 }
 
 func (s *Server) missionMapLayerDelete(w http.ResponseWriter, r *http.Request) {
@@ -269,9 +276,8 @@ func (s *Server) missionMapLayerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	creator := firstNonEmpty(r.URL.Query().Get("creatorUid"), s.callerUID(r))
-	m, removed, found := s.removeMissionMapLayer(m.Name, r.PathValue("uid"), creator)
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no map layer with that uid in the mission"})
+	m, removed, err := s.removeMissionMapLayer(m.Name, r.PathValue("uid"), creator)
+	if s.mapLayerFailed(w, err) {
 		return
 	}
 	s.rolMissionMapLayer(m, removed, creator, "REMOVE_MAPLAYER_FROM_MISSION")

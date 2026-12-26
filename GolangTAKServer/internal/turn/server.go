@@ -180,8 +180,11 @@ func (s *Server) serve() {
 	buf := make([]byte, maxUDPBytes)
 	for {
 		n, from, err := s.conn.ReadFromUDP(buf)
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return
+		}
+		if err != nil {
+			continue
 		}
 		s.packet(from, buf[:n])
 	}
@@ -570,8 +573,11 @@ func (s *Server) relayLoop(a *allocation) {
 	buf := make([]byte, maxUDPBytes)
 	for {
 		n, peer, err := a.relay.ReadFromUDP(buf)
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return
+		}
+		if err != nil {
+			continue
 		}
 		if !a.permitted(peer.IP) {
 			continue

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSettingsHideOAuthSecretAndPeerTokens(t *testing.T) {
@@ -141,5 +142,59 @@ func TestARemovedListEntryLeavesNothingBehind(t *testing.T) {
 	}
 	if len(c.Peers) != 1 || c.Peers[0].Name != "south" || c.Peers[0].Token != "" || c.Peers[0].Area != "" {
 		t.Errorf("the link that stayed is %+v", c.Peers)
+	}
+}
+
+func TestSavingSaysWhenARestartIsNeeded(t *testing.T) {
+	s := newTestServer(t, nil)
+	admin := adminHeaders(t, s)
+	save := func(body string, restart bool) {
+		t.Helper()
+		st, b := doReq(t, http.DefaultClient, "PUT", plainURL(s, "/api/settings"), strings.NewReader(body), admin)
+		if st != http.StatusOK || jsonMap(t, b)["restartRequired"] != restart {
+			t.Errorf("%s: %d %s, want a restart %v", body, st, b, restart)
+		}
+	}
+	save(`{"name":"Renamed","repeater":{"intervalSec":7}}`, false)
+	if got := s.repeatInterval(); got != 7*time.Second {
+		t.Errorf("alerts are repeated every %v", got)
+	}
+	save(`{"calls":{"turnPort":3490}}`, true)
+	save(`{"calls":{"turnPort":3490}}`, false)
+	save(`{"federation":{"tokenAuth":{"enabled":true,"port":9102}}}`, true)
+	save(`{"federation":{"httpsPort":9103}}`, true)
+	save(`{"voice":{"welcome":"Hello"}}`, true)
+	save(`{"cluster":{"dial":["https://node.example"]}}`, true)
+	save(`{"bind":"127.0.0.1"}`, s.Config().Bind != "127.0.0.1")
+}
+
+func TestScheduledWorkRuns(t *testing.T) {
+	s := newTestServer(t, func(c *Config) { c.Retention.Schedule, c.Retention.Archive.Schedule = "* * * * *", "* * * * *" })
+	ran := func(id string) bool {
+		s.jobs.mu.Lock()
+		defer s.jobs.mu.Unlock()
+		j := s.jobs.jobs[id]
+		return j != nil && j.runs > 0
+	}
+	s.everyMinute(time.Now())
+	for _, id := range []string{"cleanup", "missionarchive", "sync", "repeated"} {
+		if !ran(id) {
+			t.Errorf("%s did not run", id)
+		}
+	}
+	if _, err := s.UpdateConfig(func(c *Config) error { c.Retention.Schedule = ""; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	s.jobs.mu.Lock()
+	s.jobs.jobs["updates"].paused = true
+	s.jobs.mu.Unlock()
+	s.everyHour()
+	for _, id := range []string{"certificate", "cluster-files"} {
+		if !ran(id) {
+			t.Errorf("%s did not run", id)
+		}
+	}
+	if got := s.followAddresses("192.0.2.1", "192.0.2.2"); got != "192.0.2.2" {
+		t.Errorf("the address is remembered as %s", got)
 	}
 }

@@ -198,6 +198,7 @@ type xmppTransfer struct {
 type xmppStore struct {
 	db    *store.Collection[xmppTransfer]
 	blobs *store.Blobs
+	mu    sync.Mutex
 }
 
 func openXMPP(dataDir string) (*xmppStore, error) {
@@ -213,29 +214,56 @@ func openXMPP(dataDir string) (*xmppStore, error) {
 	return &xmppStore{db: db, blobs: blobs}, nil
 }
 
-func (x *xmppStore) expire(age time.Duration) {
-	cut := time.Now().Add(-age)
+// transferLife is how long a sent file waits to be fetched.
+const transferLife = 7 * 24 * time.Hour
+
+// expire deletes old transfers and the content nobody uses any more.
+func (x *xmppStore) expire(age time.Duration) error {
 	for _, t := range x.db.All() {
-		if t.Created.Before(cut) {
-			x.db.Delete(t.Key)
-			inUse := false
-			for _, o := range x.db.All() {
-				if o.Hash == t.Hash {
-					inUse = true
-				}
-			}
-			if !inUse {
-				x.blobs.Delete(t.Hash)
-			}
+		if time.Since(t.Created) <= age {
+			continue
+		}
+		if err := x.db.Delete(t.Key); err != nil {
+			return err
+		}
+		if err := x.dropUnused(t.Hash); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// dropUnused deletes file content that no transfer uses.
+func (x *xmppStore) dropUnused(hash string) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if slices.ContainsFunc(x.db.All(), func(t xmppTransfer) bool { return t.Hash == hash }) {
+		return nil
+	}
+	return x.blobs.Delete(hash)
+}
+
+// save records a transfer whose content was stored with PutHeld and returns the hash it replaced.
+func (x *xmppStore) save(t xmppTransfer) (string, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	defer x.blobs.Release(t.Hash)
+	replaced := ""
+	_, err := x.db.Update(t.Key, func(old xmppTransfer, exists bool) (xmppTransfer, bool, error) {
+		if exists && old.User != t.User {
+			return old, true, errNotYourTransfer
+		}
+		replaced = old.Hash
+		return t, true, nil
+	})
+	return replaced, err
 }
 
 var errNotYourTransfer = errors.New("another user already sent a file with this name")
 
 func (s *Server) xmppPut(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("uid") + "/" + safeFileName(r.PathValue("filename"))
-	hash, size, err := s.xmpp.blobs.Put(http.MaxBytesReader(w, r.Body, s.uploadLimit()), s.uploadLimit())
+	hash, size, err := s.xmpp.blobs.PutHeld(http.MaxBytesReader(w, r.Body, s.uploadLimit()), s.uploadLimit())
 	if err != nil {
 		writeText(w, http.StatusBadRequest, err.Error())
 		return
@@ -244,12 +272,10 @@ func (s *Server) xmppPut(w http.ResponseWriter, r *http.Request) {
 	if id := identityOf(r); id != nil {
 		user = id.Name
 	}
-	_, err = s.xmpp.db.Update(key, func(old xmppTransfer, exists bool) (xmppTransfer, bool, error) {
-		if exists && old.User != user {
-			return old, true, errNotYourTransfer
-		}
-		return xmppTransfer{Key: key, Hash: hash, Size: size, User: user, Created: time.Now().UTC()}, true, nil
-	})
+	replaced, err := s.xmpp.save(xmppTransfer{Key: key, Hash: hash, Size: size, User: user, Created: time.Now().UTC()})
+	if err := errors.Join(s.xmpp.dropUnused(hash), s.xmpp.dropUnused(replaced), s.xmpp.expire(transferLife)); err != nil {
+		s.log.Warn("old transferred files could not be deleted", "err", err)
+	}
 	if errors.Is(err, errNotYourTransfer) {
 		writeText(w, http.StatusForbidden, err.Error())
 		return
@@ -257,7 +283,6 @@ func (s *Server) xmppPut(w http.ResponseWriter, r *http.Request) {
 	if s.saveFailed(w, "file transfer", err) {
 		return
 	}
-	s.xmpp.expire(7 * 24 * time.Hour)
 	w.WriteHeader(http.StatusOK)
 }
 

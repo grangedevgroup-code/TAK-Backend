@@ -265,3 +265,23 @@ func TestInputsAreCheckedAndManaged(t *testing.T) {
 		{"DELETE", path + "/secure", "", 500, ""},
 	})
 }
+
+func SendUDP(target string, e *cot.Event, proto bool) error {
+	addr, err := net.ResolveUDPAddr("udp", target)
+	if err != nil {
+		return err
+	}
+	conn, err := net.DialUDP("udp", nil, addr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var b []byte
+	if proto {
+		b = takproto.MeshFrame(takproto.Marshal(e))
+	} else {
+		b = e.XML()
+	}
+	_, err = conn.Write(b)
+	return err
+}

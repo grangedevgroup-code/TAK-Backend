@@ -10289,6 +10289,7 @@
         "How long data is kept, and limits that protect the server.",
         subhead("Keep for (days, 0 keeps forever)"),
         field("History", numberInput("rhist", retention.historyDays)),
+        checkbox("rsave", retention.saveHistory, "Save new events to the history"),
         field("Offline chat", numberInput("rchat", retention.chatDays)),
         field("Files", numberInput("rfile", retention.fileDays)),
         field("Missions", numberInput("rmis", retention.missionDays)),
@@ -10630,6 +10631,7 @@
         }),
         repeater: { enabled: val(form, "rep"), intervalSec: num(form, "repint") },
         retention: {
+          saveHistory: val(form, "rsave"),
           historyDays: num(form, "rhist"),
           chatDays: num(form, "rchat"),
           fileDays: num(form, "rfile"),

@@ -45,6 +45,8 @@ const (
 	pluginMaxBackoff = time.Minute
 	pluginStableRun  = time.Minute
 	pluginStopWait   = 5 * time.Second
+	// This file in a plugin's folder says which process the plugin runs as.
+	pluginRunFile = ".running"
 )
 
 func ValidatePluginName(name string) error {
@@ -147,7 +149,27 @@ func (s *Server) startPlugins() {
 	s.lmu.Lock()
 	s.stoppers = append(s.stoppers, s.plugins.stopAll)
 	s.lmu.Unlock()
+	s.endLeftoverPlugins()
 	s.reloadPlugins()
+}
+
+// endLeftoverPlugins ends plugins that kept running because the server was killed before it could stop them. Without this
+// a second copy would start beside each of them.
+func (s *Server) endLeftoverPlugins() {
+	folders, err := os.ReadDir(filepath.Join(s.DataDir, "plugins"))
+	if err != nil {
+		return
+	}
+	for _, f := range folders {
+		mark := filepath.Join(s.pluginDir(f.Name()), pluginRunFile)
+		if _, err := os.Stat(mark); err != nil {
+			continue
+		}
+		if endLeftoverPlugin(mark) {
+			s.log.Warn("ended a plugin that was still running after the server stopped unexpectedly", "plugin", f.Name())
+		}
+		os.Remove(mark)
+	}
 }
 
 func (s *Server) reloadPlugins() {
@@ -335,8 +357,16 @@ func (m *pluginManager) runOnce(ctx context.Context, pr *pluginProc) error {
 		return err
 	}
 	pr.set(func() { pr.state = "starting" })
+	mark, err := newPluginMark(cmd, filepath.Join(dir, pluginRunFile))
+	if err != nil {
+		return fmt.Errorf("could not record the plugin's process: %w", err)
+	}
+	defer mark.remove()
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start: %w", err)
+	}
+	if err := mark.set(cmd.Process.Pid); err != nil {
+		s.log.Warn("could not record the plugin's process", "plugin", p.Name, "err", err)
 	}
 	now := time.Now()
 	pr.set(func() {

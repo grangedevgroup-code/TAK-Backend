@@ -215,3 +215,12 @@ func TestChangingAMissingLogEntryIsAnError(t *testing.T) {
 		t.Fatalf("changing a missing log entry: %d", st)
 	}
 }
+
+func (m *Mission) sub(clientUID string) *MissionSub {
+	for i := range m.Subs {
+		if m.Subs[i].ClientUID == clientUID {
+			return &m.Subs[i]
+		}
+	}
+	return nil
+}

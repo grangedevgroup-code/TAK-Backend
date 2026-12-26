@@ -278,23 +278,3 @@ func (s *Server) startMesh() error {
 	s.log.Info("mesh bridge listening", "groups", strings.Join(names, " "), "sending", cfg.Mesh.Send)
 	return nil
 }
-
-func SendUDP(target string, e *cot.Event, proto bool) error {
-	addr, err := net.ResolveUDPAddr("udp", target)
-	if err != nil {
-		return err
-	}
-	conn, err := net.DialUDP("udp", nil, addr)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	var b []byte
-	if proto {
-		b = takproto.MeshFrame(takproto.Marshal(e))
-	} else {
-		b = e.XML()
-	}
-	_, err = conn.Write(b)
-	return err
-}

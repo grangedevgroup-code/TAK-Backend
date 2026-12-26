@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/hex"
+	"math"
 	"net"
 	"strconv"
 	"testing"
@@ -126,5 +127,37 @@ func TestDroneVideoWithTelemetry(t *testing.T) {
 	})
 	if !got[0] || !got[1] {
 		t.Fatalf("RTSP viewer received tracks %v", got)
+	}
+}
+
+func TestEveryDroneValueReachesTheMap(t *testing.T) {
+	s := newTestServer(t, func(c *Config) { c.Video.RTSPPort = 0 })
+	u := &klv.UAS{
+		SensorLat: 10, SensorLon: 179.9, HasHAE: true, SensorHAE: 1200, HasAlt: true, SensorAlt: 1100,
+		HasHeading: true, Heading: 90, HasGroundSpeed: true, GroundSpeed: 31.5,
+		HasFOV: true, HFOV: 20, VFOV: 12, HasRelElev: true, SensorRelElev: -30, Pitch: 2, HasSlant: true, SlantRange: 2500, SensorRelRoll: 1, SensorName: "EO",
+		HasFrame: true, FrameLat: 10, FrameLon: -179.9, HasFrameElevation: true, FrameElev: 40,
+		Corners: []klv.Corner{{Lat: 11, Lon: 179}, {Lat: 11, Lon: -179}, {Lat: 9, Lon: -179}, {Lat: 9, Lon: 179}},
+	}
+	events := s.uasEvents("live/raven", u)
+	if len(events) != 3 {
+		t.Fatalf("got %d events, want the drone, its target and its footprint", len(events))
+	}
+	drone, target, area := events[0], events[1], events[2]
+	want := map[string]string{"elevation": "-28.0", "range": "2500", "roll": "1.0", "model": "EO", "azimuth": "90.0"}
+	for name, value := range want {
+		if got := drone.D("sensor").Attr(name); got != value {
+			t.Errorf("the sensor's %s is %q, want %q", name, got, value)
+		}
+	}
+	if drone.Point.Hae != 1200 || drone.D("track").Attr("speed") != "31.5" || drone.D("__video") != nil || target.Point.Hae != 40 {
+		t.Errorf("the drone is %s and its target %s", drone, target)
+	}
+	if area.Point.Lat != 10 || math.Abs(area.Point.Lon) != 180 || len(area.Detail.All("link")) != 5 {
+		t.Errorf("the footprint is %s", area)
+	}
+	u.HasHAE = false
+	if got := s.uasEvents("live/raven", u)[0].Point.Hae; got != 1100 {
+		t.Errorf("the height above sea level gave %v", got)
 	}
 }

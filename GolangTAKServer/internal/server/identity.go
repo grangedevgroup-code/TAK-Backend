@@ -162,23 +162,6 @@ func (m GroupMask) Intersects(o GroupMask) bool {
 	return false
 }
 
-func (m GroupMask) Empty() bool {
-	for _, w := range m {
-		if w != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func (m GroupMask) Count() int {
-	c := 0
-	for _, w := range m {
-		c += bits.OnesCount64(w)
-	}
-	return c
-}
-
 func (m GroupMask) Union(o GroupMask) GroupMask {
 	out := append(GroupMask(nil), m...)
 	for i, w := range o {
@@ -355,11 +338,14 @@ func (d *Directory) DeleteGroup(name string) error {
 	}
 	for _, u := range d.users.All() {
 		if slices.Contains(u.In, name) || slices.Contains(u.Out, name) {
-			d.UpdateUser(u.Name, func(x *User) error {
+			_, err := d.UpdateUser(u.Name, func(x *User) error {
 				x.In = slices.DeleteFunc(x.In, func(s string) bool { return s == name })
 				x.Out = slices.DeleteFunc(x.Out, func(s string) bool { return s == name })
 				return nil
 			})
+			if err != nil {
+				return fmt.Errorf("could not take %s out of the group: %w", u.Name, err)
+			}
 		}
 	}
 	d.mu.Lock()
@@ -681,9 +667,10 @@ func (d *Directory) RevokeCert(serial string) error {
 			}
 		}
 	}
-	var err error
+	// Revoked first, because changing the account makes the server check its open connections again.
+	err := d.revoke(serial, owner)
 	if owner != "" {
-		_, err = d.UpdateUser(owner, func(u *User) error {
+		_, updateErr := d.UpdateUser(owner, func(u *User) error {
 			for i := range u.Certs {
 				if strings.EqualFold(u.Certs[i].Serial, serial) && !u.Certs[i].Revoked {
 					u.Certs[i].Revoked = true
@@ -692,8 +679,9 @@ func (d *Directory) RevokeCert(serial string) error {
 			}
 			return nil
 		})
+		err = errors.Join(err, updateErr)
 	}
-	return errors.Join(err, d.revoke(serial, owner))
+	return err
 }
 
 func (d *Directory) RevokeAll(user string) (int, error) {

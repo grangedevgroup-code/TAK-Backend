@@ -45,8 +45,8 @@ func (s *Server) streamTLSConfig(requireCert bool) *tls.Config {
 				return s.pki.ServerCert(), nil
 			},
 			VerifyConnection: func(cs tls.ConnectionState) error {
-				if len(cs.PeerCertificates) > 0 && s.dir.IsRevoked(cs.PeerCertificates[0].SerialNumber.Text(16)) {
-					return errors.New("certificate has been revoked")
+				if len(cs.PeerCertificates) > 0 && s.dir.IsRevoked(pki.SerialHex(cs.PeerCertificates[0])) {
+					return errCertRevoked
 				}
 				return s.revocationErr(cs.VerifiedChains)
 			},
@@ -62,7 +62,13 @@ func (s *Server) streamTLSConfig(requireCert bool) *tls.Config {
 	return cfg
 }
 
+var errCertRevoked = errors.New("certificate has been revoked")
+
 func (s *Server) identityFromCert(cert *x509.Certificate) (*Identity, error) {
+	// The handshake checks this too, but a connection may stay open long after it.
+	if s.dir.IsRevoked(pki.SerialHex(cert)) {
+		return nil, errCertRevoked
+	}
 	cn := cert.Subject.CommonName
 	if cn == SelfTestUser {
 		id := s.dir.Anonymous()
@@ -91,6 +97,18 @@ func (s *Server) identityFromCert(cert *x509.Certificate) (*Identity, error) {
 		id.requireSecondStep()
 	}
 	return id, nil
+}
+
+// certStillCounts returns an error once the certificate behind an open connection is revoked or its account is closed.
+func (s *Server) certStillCounts(id *Identity) error {
+	if s.dir.IsRevoked(pki.SerialHex(id.Cert)) {
+		return errCertRevoked
+	}
+	if id.Name == SelfTestUser || !ValidUserName(id.Name) {
+		return nil
+	}
+	_, err := s.dir.Identity(id.Name, viaCert)
+	return err
 }
 
 // certSkippedSecondStep reports whether an account with two-step sign-in got this certificate for its password alone.
@@ -486,4 +504,6 @@ func (s *Server) handleEvent(c *Client, st *clientState, e *cot.Event) error {
 	return nil
 }
 
-func (s *Server) FlowKey() string { return "GolangTAKServer-" + s.Config().NodeID }
+func (s *Server) FlowKey() string { return flowKeyOf(s.Config().NodeID) }
+
+func flowKeyOf(node string) string { return "GolangTAKServer-" + node }

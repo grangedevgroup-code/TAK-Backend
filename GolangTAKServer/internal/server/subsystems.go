@@ -136,7 +136,7 @@ func (s *Server) initSubsystems() error {
 	}
 	s.hub.OnCoT = func(m *Message) {
 		if !m.NoHistory {
-			s.history.Record(m)
+			s.saveToHistory(m)
 		}
 		if m.Feed != "" {
 			s.onFeedMessage(m)
@@ -291,6 +291,7 @@ func (s *Server) housekeeping() {
 	s.expireMissions()
 	s.expireChats()
 	s.expireRecordings()
+	s.history.forgetOldTracks()
 	if n := s.history.Cleanup(cfg.Retention.HistoryDays); n > 0 {
 		s.log.Info("old history removed", "days", n)
 	}

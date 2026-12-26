@@ -288,8 +288,12 @@ func (s *Server) apiCertRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dropCertClients(serial string) {
+	usesCert := func(id *Identity) bool {
+		return id != nil && id.Cert != nil && strings.EqualFold(pki.SerialHex(id.Cert), serial)
+	}
+	s.webSockets.closeWhere(usesCert)
 	for _, c := range s.hub.Clients() {
-		if id := c.Identity(); id != nil && id.Cert != nil && strings.EqualFold(pki.SerialHex(id.Cert), serial) {
+		if usesCert(c.Identity()) {
 			c.Close()
 		}
 	}
@@ -918,25 +922,10 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fb, _ := json.Marshal(before.DataFeeds) // #nosec G117 -- compared, never sent
-	vb, _ := json.Marshal(before.Video)
-	ob, _ := json.Marshal(before.Voice)
 	ab, _ := json.Marshal(before.ACME)
 	an, _ := json.Marshal(next.ACME)
-	on, _ := json.Marshal(next.Voice)
-	vn, _ := json.Marshal(next.Video)
 	fn, _ := json.Marshal(next.DataFeeds) // #nosec G117 -- compared, never sent
-	mb, _ := json.Marshal(before.Meshtastic)
-	tb, _ := json.Marshal(before.Telegram)
-	tn, _ := json.Marshal(next.Telegram)
-	mn, _ := json.Marshal(next.Meshtastic)
-	restart := before.Ports != next.Ports || before.Bind != next.Bind ||
-		before.Mesh.Enabled != next.Mesh.Enabled || before.Mesh.Send != next.Mesh.Send ||
-		string(mb) != string(mn) ||
-		strings.Join(before.Mesh.Groups, ",") != strings.Join(next.Mesh.Groups, ",") ||
-		before.Federation.Enabled != next.Federation.Enabled ||
-		string(vb) != string(vn) ||
-		string(ob) != string(on) ||
-		string(tb) != string(tn)
+	restart := needsRestart(&before, &next)
 	if string(ab) != string(an) && next.ACME.Enabled && s.acme != nil {
 		select {
 		case s.acme.kick <- struct{}{}:
@@ -957,6 +946,19 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	s.reloadPeers()
 	s.log.Info("settings changed", "by", identityOf(r).Name, "restartRequired", restart)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restartRequired": restart})
+}
+
+// needsRestart reports whether a setting changed that the server only reads when it starts.
+func needsRestart(before, next *Config) bool {
+	readAtStart := func(c *Config) string {
+		parts := []any{
+			c.Ports, c.Bind, c.Mesh.Enabled, c.Mesh.Send, c.Mesh.Groups, c.Mesh.Interface, c.Mesh.TTL, c.Meshtastic, c.Telegram, c.Video, c.Voice, c.Calls, c.Cluster,
+			c.Federation.Enabled, c.Federation.Token, c.Federation.HTTPSPort,
+		}
+		b, _ := json.Marshal(parts) // #nosec G117 -- compared, never sent
+		return string(b)
+	}
+	return readAtStart(before) != readAtStart(next)
 }
 
 func validateConfig(c *Config) error {

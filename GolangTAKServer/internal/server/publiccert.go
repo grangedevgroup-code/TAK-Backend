@@ -19,8 +19,10 @@ type publicCert struct {
 	source string
 }
 
+// publicCertState holds the public certificate in use. The authorities it trusts are the computer's own unless roots is set.
 type publicCertState struct {
 	mu      sync.Mutex
+	roots   *x509.CertPool
 	current atomic.Pointer[publicCert]
 	checked time.Time
 }
@@ -90,7 +92,7 @@ func (s *Server) publicCertCandidates() [][3]string {
 	return out
 }
 
-func trustedLeaf(c *tls.Certificate) (*x509.Certificate, bool) {
+func trustedLeaf(c *tls.Certificate, roots *x509.CertPool) (*x509.Certificate, bool) {
 	if c == nil || len(c.Certificate) == 0 {
 		return nil, false
 	}
@@ -104,7 +106,7 @@ func trustedLeaf(c *tls.Certificate) (*x509.Certificate, bool) {
 			inter.AddCert(ic)
 		}
 	}
-	opts := x509.VerifyOptions{Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	opts := x509.VerifyOptions{Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	if _, err := leaf.Verify(opts); err != nil {
 		return nil, false
 	}
@@ -120,7 +122,7 @@ func (s *Server) findPublicCert() *publicCert {
 		if err != nil {
 			continue
 		}
-		leaf, ok := trustedLeaf(&pair)
+		leaf, ok := trustedLeaf(&pair, s.pubCert.roots)
 		if !ok || time.Until(leaf.NotAfter) < time.Hour {
 			continue
 		}

@@ -44,6 +44,7 @@ type Message struct {
 	Disconnect  bool
 	Announce    string
 	Hops        int64
+	passed      []takproto.Provenance
 	Feed        string
 	fedReady    bool
 	xmlOnce     sync.Once

@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,9 +20,21 @@ func TestPluginHelperProcess(t *testing.T) {
 	if mode == "" {
 		t.Skip("helper process for the plugin tests")
 	}
-	if mode == "web" {
+	switch mode {
+	case "web":
 		webHelper()
 		return
+	case "listen":
+		if _, err := net.Listen("tcp", os.Getenv("LISTEN")); err != nil {
+			fmt.Println("helper error", err)
+			os.Exit(2)
+		}
+		time.Sleep(time.Hour)
+	case "server":
+		newTestServerIn(t, os.Getenv("DATA"), func(c *Config) {
+			c.Plugins = []PluginConfig{pluginHelper(t, "lonely", "listen", "LISTEN", os.Getenv("LISTEN"))}
+		})
+		time.Sleep(time.Hour)
 	}
 	req, _ := http.NewRequest("GET", os.Getenv("GOLANGTAKSERVER_URL")+"/api/me", nil)
 	req.Header.Set("Authorization", "Bearer "+os.Getenv("GOLANGTAKSERVER_TOKEN"))
@@ -45,6 +60,82 @@ func TestPluginHelperProcess(t *testing.T) {
 	}
 	for {
 		time.Sleep(time.Hour)
+	}
+}
+
+// pluginHelper is a plugin that runs this test program in the given mode.
+func pluginHelper(t *testing.T, name, mode string, env ...string) PluginConfig {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{"GOLANGTAKSERVER_TEST_HELPER": mode}
+	for i := 0; i < len(env); i += 2 {
+		vars[env[i]] = env[i+1]
+	}
+	return PluginConfig{Name: name, Command: exe, Args: []string{"-test.run=^TestPluginHelperProcess$"}, Enabled: true, Env: vars}
+}
+
+func TestAPluginOfAKilledServerIsEnded(t *testing.T) {
+	dir, address := t.TempDir(), "127.0.0.1:"+strconv.Itoa(freePort(t))
+	runs := func() bool {
+		c, err := net.DialTimeout("tcp", address, time.Second)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	}
+	helper := pluginHelper(t, "", "server")
+	doomed := exec.Command(helper.Command, helper.Args...)
+	doomed.Env = append(os.Environ(), "GOLANGTAKSERVER_TEST_HELPER=server", "DATA="+dir, "LISTEN="+address)
+	if err := doomed.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the plugin to start", 30*time.Second, runs)
+	mark := filepath.Join(dir, "plugins", "lonely", pluginRunFile)
+	waitFor(t, "the plugin's process to be recorded", 5*time.Second, func() bool { b, _ := os.ReadFile(mark); return len(b) > len("0\n") })
+	if err := doomed.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	doomed.Wait()
+	if !runs() {
+		t.Fatal("the plugin ended with the server, so nothing was left to end")
+	}
+	newTestServerIn(t, dir, nil)
+	if runs() {
+		t.Error("the plugin of the killed server still runs")
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("the record of the plugin's process stayed")
+	}
+}
+
+func TestARecordOfAnotherProgramEndsNothing(t *testing.T) {
+	address := "127.0.0.1:" + strconv.Itoa(freePort(t))
+	helper := pluginHelper(t, "", "listen")
+	other := exec.Command(helper.Command, helper.Args...)
+	other.Env = append(os.Environ(), "GOLANGTAKSERVER_TEST_HELPER=listen", "LISTEN="+address)
+	pluginSysProcAttr(other)
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { other.Wait(); close(ended) }()
+	defer other.Process.Kill()
+	mark := filepath.Join(t.TempDir(), pluginRunFile)
+	for _, record := range []string{fmt.Sprintln(other.Process.Pid), fmt.Sprintln(other.Process.Pid, 1), "0\n", "", "damaged"} {
+		if err := os.WriteFile(mark, []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if endLeftoverPlugin(mark) {
+			t.Errorf("the record %q ended something", record)
+		}
+	}
+	select {
+	case <-ended:
+		t.Error("a program with a reused process number was ended")
+	case <-time.After(300 * time.Millisecond):
 	}
 }
 
@@ -217,4 +308,13 @@ func TestLinkCodeConnectsServers(t *testing.T) {
 		}
 		return false
 	})
+}
+
+func TestPluginsReachAServerThatOnlyHasASecurePort(t *testing.T) {
+	s := newTestServer(t, func(c *Config) { c.Ports.HTTP, c.Bind = 0, "127.0.0.1" })
+	env := strings.Join(s.pluginEnv(PluginConfig{Name: "x"}, "/data", "secret"), "\n")
+	want := "GOLANGTAKSERVER_URL=https://127.0.0.1:" + strconv.Itoa(s.Config().Ports.Enroll)
+	if !strings.Contains(env, want) || !strings.Contains(env, "GOLANGTAKSERVER_STREAM_URL=wss://") {
+		t.Errorf("the plugin is told\n%s", env)
+	}
 }

@@ -306,15 +306,11 @@ func (s *Server) purgeGeoChat(days int) int {
 	if days <= 0 || s.history == nil {
 		return 0
 	}
-	cut := time.Now().UTC().AddDate(0, 0, -days)
-	today := time.Now().UTC().Format("2006-01-02")
 	removed := 0
 	entries, _ := os.ReadDir(s.history.dir)
 	for _, de := range entries {
 		name := de.Name()
-		day := strings.TrimSuffix(name, ".jsonl")
-		d, err := time.Parse("2006-01-02", day)
-		if err != nil || day == today || !d.Before(cut) {
+		if !isOlderDay(name, days) {
 			continue
 		}
 		s.chatPurgeMu.Lock()

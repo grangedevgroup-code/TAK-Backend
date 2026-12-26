@@ -93,3 +93,48 @@ func TestSubscriptionAdminAPI(t *testing.T) {
 		t.Fatalf("anonymous add: %d", st)
 	}
 }
+
+func TestSubscriptionPagesRefuseBadRequests(t *testing.T) {
+	s := newTestServer(t, func(c *Config) { c.Retention.ChatDays = 0 })
+	addMember(t, s, "mia", "Red")
+	device := signedInDevice(t, s, "mia", "SUB-1", "MIA")
+	admin := adminHeaders(t, s)
+	const api = "/Marti/api"
+	number := strconv.FormatUint(device.ID, 10)
+	runCalls(t, s, admin, []apiCall{
+		{"GET", api + "/inputs/storeForwardChat/enabled", "", 200, `"data":false`},
+		{"PUT", api + "/inputs/storeForwardChat/enable", "", 200, `"data":true`},
+		{"PUT", api + "/inputs/storeForwardChat/enable", "", 200, `"data":true`},
+		{"GET", api + "/inputs/storeForwardChat/enabled", "", 200, `"data":true`},
+		{"PUT", api + "/inputs/storeForwardChat/disable", "", 200, `"data":false`},
+		{"GET", api + "/subscription/none", "", 404, ""},
+		{"GET", api + "/subscription/" + number, "", 200, "SUB-1"},
+		{"POST", api + "/subscriptions/incognito/none", "", 404, "no connected client"},
+		{"PUT", api + "/subscriptions/none/filter", "", 404, "no connected client"},
+		{"PUT", api + "/subscriptions/SUB-1/filter", "not xml", 400, "expected a filter XML"},
+		{"PUT", api + "/subscriptions/SUB-1/filter", "<filter/>", 400, "no geospatialFilter"},
+		{"PUT", api + "/subscriptions/SUB-1/filter", "<geospatialFilter/>", 400, "no boundingBox"},
+		{"PUT", api + "/subscriptions/SUB-1/filter", `<geospatialFilter><boundingBox minLatitude="north"/></geospatialFilter>`, 400, ""},
+		{"DELETE", api + "/subscriptions/none/filter", "", 404, "no connected client"},
+		{"DELETE", api + "/subscriptions/delete/none", "", 400, "Could not delete"},
+		{"DELETE", api + "/subscriptions/other/none", "", 404, ""},
+		{"POST", api + "/subscriptions/add", "[", 400, ""},
+		{"POST", api + "/subscriptions/add", `{"uid":"a","protocol":"udp","subaddr":"127.0.0.1","subport":"70000"}`, 400, ""},
+		{"POST", api + "/subscriptions/add", `{"uid":"a","protocol":"smtp","subaddr":"127.0.0.1","subport":"7000"}`, 400, ""},
+		{"POST", api + "/subscriptions/add", `{"uid":"a","protocol":"udp","subaddr":"127.0.0.1","subport":"7000","xpath":"/event"}`, 400, "xpath"},
+		{"POST", api + "/subscriptions/add", `{"uid":"a","protocol":"udp","subaddr":"127.0.0.1","subport":"7000","xpath":"*"}`, 201, ""},
+		{"POST", api + "/subscriptions/add", `{"uid":"a","protocol":"udp","subaddr":"127.0.0.1","subport":"7000"}`, 409, "already exists"},
+		{"DELETE", api + "/subscriptions/delete/" + number, "", 200, "Successfully deleted"},
+	})
+	if !device.IsClosed() {
+		t.Error("the deleted subscription is still connected")
+	}
+	addMember(t, s, "kai", "Blue")
+	signedInDevice(t, s, "mia", "SUB-2", "MIA-2")
+	runCalls(t, s, basicAuth("kai", "kai-password"), []apiCall{
+		{"GET", api + "/subscription/SUB-2", "", 404, ""},
+		{"DELETE", api + "/subscriptions/delete/SUB-2", "", 403, ""},
+	})
+	breakStorage(t, s)
+	runCalls(t, s, admin, []apiCall{{"PUT", api + "/inputs/storeForwardChat/enable", "", 500, ""}})
+}

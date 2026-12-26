@@ -285,7 +285,13 @@ func (s *Server) startInput(ctx context.Context, in *InputConfig, st *inputStats
 }
 
 func (s *Server) archiveOnly(c *Client, m *Message) {
-	if s.history != nil && !c.input.NoArchive {
+	if !c.input.NoArchive {
+		s.saveToHistory(m)
+	}
+}
+
+func (s *Server) saveToHistory(m *Message) {
+	if s.Config().Retention.SaveHistory {
 		s.history.Record(m)
 	}
 }
@@ -331,7 +337,7 @@ func (s *Server) inputMetrics(excludeFeeds bool) []map[string]any {
 					"protocol":    proto,
 					"port":        port,
 					"auth":        strings.ToUpper(auth),
-					"archive":     cfg.Retention.HistoryDays != 0,
+					"archive":     cfg.Retention.SaveHistory,
 					"anongroup":   cfg.AllowAnonymous,
 					"coreVersion": 2,
 					"filtergroup": []string{},
@@ -598,11 +604,7 @@ func (s *Server) martiInputsConfig(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if b.Archive != nil {
-				if *b.Archive && c.Retention.HistoryDays == 0 {
-					c.Retention.HistoryDays = DefaultConfig().Retention.HistoryDays
-				} else if !*b.Archive {
-					c.Retention.HistoryDays = 0
-				}
+				c.Retention.SaveHistory = *b.Archive
 			}
 			return nil
 		})
@@ -617,7 +619,7 @@ func (s *Server) martiInputsConfig(w http.ResponseWriter, r *http.Request) {
 		http.StatusOK,
 		map[string]any{
 			"latestSA":               cfg.Replay != "none",
-			"archive":                cfg.Retention.HistoryDays != 0,
+			"archive":                cfg.Retention.SaveHistory,
 			"numDbConnections":       0,
 			"numAutoDbConnections":   0,
 			"connectionPoolAutoSize": true,

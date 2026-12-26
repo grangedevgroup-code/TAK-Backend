@@ -170,15 +170,6 @@ func (m *Mission) addChange(c MissionChange) {
 	}
 }
 
-func (m *Mission) sub(clientUID string) *MissionSub {
-	for i := range m.Subs {
-		if m.Subs[i].ClientUID == clientUID {
-			return &m.Subs[i]
-		}
-	}
-	return nil
-}
-
 func (m *Mission) item(uid string) *MissionItem {
 	for i := range m.Items {
 		if m.Items[i].UID == uid {
@@ -511,13 +502,17 @@ func (s *Server) callerRole(r *http.Request, m Mission) string {
 	return normalizeRole(m.DefaultRole)
 }
 
+// callerMay reports whether the caller's role in a mission allows something.
+func (s *Server) callerMay(r *http.Request, m Mission, perm string) bool {
+	return slices.Contains(rolePermissions[s.callerRole(r, m)], perm)
+}
+
 func (s *Server) canWriteMission(r *http.Request, m Mission) bool {
-	return slices.Contains(rolePermissions[s.callerRole(r, m)], "MISSION_WRITE")
+	return s.callerMay(r, m, "MISSION_WRITE")
 }
 
 func (s *Server) requirePermission(w http.ResponseWriter, r *http.Request, m Mission, perm string) bool {
-	role := s.callerRole(r, m)
-	if role != "" && slices.Contains(rolePermissions[role], perm) {
+	if s.callerMay(r, m, perm) {
 		return true
 	}
 	writeJSON(w, http.StatusForbidden, map[string]string{"error": "your mission role does not allow " + perm})

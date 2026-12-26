@@ -25,6 +25,7 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
@@ -110,10 +111,28 @@ type clusterMsg struct {
 	X      string          `json:"x,omitempty"`
 	G      []string        `json:"g,omitempty"`
 	E      bool            `json:"e,omitempty"`
+	NH     bool            `json:"nh,omitempty"`
+	H      int64           `json:"h,omitempty"`
+	P      []fedServer     `json:"p,omitempty"`
 	M      string          `json:"m,omitempty"`
 	Except string          `json:"ex,omitempty"`
 	UID    string          `json:"uid,omitempty"`
 	On     bool            `json:"on,omitempty"`
+}
+
+// fedServer is a server a federated message went through, as other cluster nodes are told about it.
+type fedServer struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// clusterEvent is what other nodes need to handle a message as this node does.
+func (s *Server) clusterEvent(m *Message) clusterMsg {
+	out := clusterMsg{T: "cot", X: string(m.XML()), G: s.dir.Names(m.Groups), E: m.Everyone, NH: m.NoHistory, H: m.Hops}
+	for _, p := range m.passed {
+		out.P = append(out.P, fedServer{p.ServerID, p.ServerName})
+	}
+	return out
 }
 
 func replicated[T any](name string, c *store.Collection[T]) *replColl {
@@ -680,7 +699,10 @@ func (s *Server) clusterReceive(l *clusterLink, m clusterMsg) {
 			return
 		}
 		msg := NewMessage(e, l.client, s.dir.Mask(m.G))
-		msg.Everyone = m.E
+		msg.Everyone, msg.NoHistory, msg.Hops = m.E, m.NH, m.H
+		for _, p := range m.P {
+			msg.passed = append(msg.passed, takproto.Provenance{ServerID: p.ID, ServerName: p.Name})
+		}
 		s.hub.Publish(msg)
 	case "msub":
 		mission, ok := s.missions.Get(m.M)
@@ -704,8 +726,6 @@ func (s *Server) clusterReceive(l *clusterLink, m clusterMsg) {
 		l.hereMu.Unlock()
 	}
 }
-
-func (s *Server) clusterHas(uid string) bool { return s.clusterHasDest(cot.Dest{UID: uid}) }
 
 func (s *Server) clusterHasDest(d cot.Dest) bool {
 	cs := s.cluster
@@ -749,7 +769,7 @@ func (s *Server) clusterForward() {
 			if !s.clusterOn() || m.Event == nil {
 				continue
 			}
-			s.clusterBroadcast(clusterMsg{T: "cot", X: string(m.XML()), G: s.dir.Names(m.Groups), E: m.Everyone}, nil)
+			s.clusterBroadcast(s.clusterEvent(m), nil)
 		}
 	}
 }

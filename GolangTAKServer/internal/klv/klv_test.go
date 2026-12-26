@@ -84,3 +84,72 @@ func TestChecksumAndSearch(t *testing.T) {
 		t.Fatal("truncated packet accepted")
 	}
 }
+
+func TestAPositionNeedsBothHalves(t *testing.T) {
+	lat, lon := EncodeS(40, 180, 4), EncodeS(-75, 360, 4)
+	none := []byte{0x80, 0, 0, 0}
+	for name, c := range map[string]struct {
+		items         []Item
+		sensor, frame bool
+	}{
+		"both":               {[]Item{{13, lat}, {14, lon}, {23, lat}, {24, lon}}, true, true},
+		"reversed":           {[]Item{{24, lon}, {23, lat}, {14, lon}, {13, lat}}, true, true},
+		"only latitudes":     {[]Item{{13, lat}, {23, lat}}, false, false},
+		"only longitudes":    {[]Item{{14, lon}, {24, lon}}, false, false},
+		"unknown longitudes": {[]Item{{13, lat}, {14, none}, {23, lat}, {24, none}}, false, false},
+		"empty values":       {[]Item{{13, nil}, {14, nil}}, false, false},
+	} {
+		u, err := Parse(Encode(c.items))
+		if err != nil || u.HasSensor != c.sensor || u.HasFrame != c.frame {
+			t.Errorf("%s: sensor %v, frame %v, %v", name, u.HasSensor, u.HasFrame, err)
+		}
+	}
+}
+
+func TestEveryUASValueIsRead(t *testing.T) {
+	items := []Item{{4, []byte("N123")}, {7, EncodeS(12, 100, 2)}, {20, EncodeU(200, 0, 360, 4)}, {75, EncodeU(420, -900, 19000, 2)}}
+	for i := range 8 {
+		span := 180.0
+		if i%2 == 1 {
+			span = 360
+		}
+		items = append(items, Item{82 + i, EncodeS(float64(i+1), span, 4)})
+	}
+	u, err := Parse(Encode(items))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Name() != "N123" || !near(u.Roll, 12, 0.01) || !near(u.SensorRelRoll, 200, 0.01) || !u.HasHAE || !near(u.SensorHAE, 420, 0.5) {
+		t.Errorf("the values are %+v", u)
+	}
+	if len(u.Corners) != 4 || !near(u.Corners[0].Lat, 1, 1e-6) || !near(u.Corners[3].Lon, 8, 1e-6) {
+		t.Errorf("the corners are %v", u.Corners)
+	}
+	if (&UAS{Mission: " "}).Name() != "" {
+		t.Error("a drone without a name has one")
+	}
+}
+
+func TestDamagedPacketsAreRefused(t *testing.T) {
+	body := func(b ...byte) []byte { return append(append(append([]byte(nil), UASKey...), byte(len(b))), b...) }
+	for name, pkt := range map[string][]byte{
+		"empty":               nil,
+		"other key":           make([]byte, 40),
+		"no length":           UASKey,
+		"bad length":          append(append([]byte(nil), UASKey...), 0x80, 1),
+		"huge length":         append(append([]byte(nil), UASKey...), 0x84, 0xff, 0xff, 0xff, 0xff, 1, 2),
+		"largest 32-bit":      append(append([]byte(nil), UASKey...), 0x84, 0x7f, 0xff, 0xff, 0xff, 1, 2),
+		"long tag":            body(0xff, 0xff, 0xff, 0xff, 0xff),
+		"tag without length":  body(13),
+		"value past the end":  body(13, 4, 1),
+		"huge value":          body(13, 0x84, 0xff, 0xff, 0xff, 0xff, 1),
+		"largest 32-bit item": body(13, 0x84, 0x7f, 0xff, 0xff, 0xff, 1),
+	} {
+		if u, err := Parse(pkt); err == nil {
+			t.Errorf("%s was read as %+v", name, u)
+		}
+		if found := FindAll(pkt); name != "value past the end" && len(found) > 1 {
+			t.Errorf("%s holds %d packets", name, len(found))
+		}
+	}
+}

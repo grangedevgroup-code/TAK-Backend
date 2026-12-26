@@ -121,7 +121,7 @@ func remoteClient(dataDir string) (*client, error) {
 	default:
 		return nil, errors.New("all web ports are disabled in config.json; stop the server to manage it offline")
 	}
-	st, body, _, err := c.do(http.MethodGet, "/api/me", nil)
+	st, body, _, err := c.send(http.MethodGet, "/api/me", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +141,21 @@ func (c *client) close() {
 func (c *client) online() bool { return c.local == nil }
 
 func (c *client) do(method, path string, body []byte) (int, []byte, http.Header, error) {
+	st, b, h, err := c.send(method, path, body)
+	var failed *net.OpError
+	if !errors.As(err, &failed) || failed.Op != "dial" {
+		return st, b, h, err
+	}
+	// The server went down after it was found running, usually to restart. Nothing was sent, so sending it again is safe.
+	next, openErr := openClient(c.dataDir)
+	if openErr != nil {
+		return 0, nil, nil, openErr
+	}
+	*c = *next
+	return c.send(method, path, body)
+}
+
+func (c *client) send(method, path string, body []byte) (int, []byte, http.Header, error) {
 	if c.local != nil {
 		st, b, h := c.local.LocalRequest(method, path, body)
 		return st, b, h, nil

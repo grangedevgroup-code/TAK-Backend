@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -378,29 +379,31 @@ func (s *Server) packageAnnounceROL(c *Client, m *Message) (takproto.ROL, bool, 
 		"senderCallsign": fs.Attr("senderCallsign"),
 		"localPath":      "",
 	}
-	groups, ok := s.outboundGroups(c, m, 1)
-	if !ok {
-		return takproto.ROL{}, false, false
-	}
 	cfg := s.Config()
 	maxHops := int64(cfg.Federation.MaxHops)
 	if p := c.fedPol(); p != nil {
 		maxHops = int64(p.maxHops)
 	}
+	hops := m.Hops + 1
+	groups, ok := s.outboundGroups(c, m, hops)
+	if !ok || hops > maxHops {
+		return takproto.ROL{}, false, false
+	}
 	rol := takproto.ROL{
 		Program: "announce package\n" + rolJSON(rd) + ";",
 		Payload: []takproto.Blob{{Data: data, Filename: res.Name}},
 		Groups:  groups,
-		Provenance: []takproto.Provenance{
-			{ServerID: cfg.NodeID, ServerName: cfg.Name},
-		},
+		Provenance: append(
+			slices.Clone(m.passed),
+			takproto.Provenance{ServerID: cfg.NodeID, ServerName: cfg.Name},
+		),
 		MaxHops:     maxHops,
-		CurrentHops: 1,
+		CurrentHops: hops,
 	}
 	return rol, true, false
 }
 
-func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, payload []takproto.Blob, groups []string) {
+func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, rol takproto.ROL, groups []string) {
 	if op != "announce" {
 		return
 	}
@@ -420,11 +423,11 @@ func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, paylo
 	shared := func(r Resource) bool { return s.sharesGroup(r, groups) }
 	res, ok := s.res.Find(hash, shared)
 	if !ok {
-		if len(payload) == 0 || int64(len(payload[0].Data)) > s.uploadLimit() {
+		if len(rol.Payload) == 0 || int64(len(rol.Payload[0].Data)) > s.uploadLimit() {
 			s.log.Warn("federated data package announced without its file", "from", src.Name, "name", name)
 			return
 		}
-		data := payload[0].Data
+		data := rol.Payload[0].Data
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != hash {
 			s.log.Warn("federated data package does not match its hash", "from", src.Name, "name", name)
@@ -485,8 +488,14 @@ func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, paylo
 	if len(dests) > 0 {
 		e.SetDests(dests)
 	}
+	// The announcement becomes a new event here, so it has to be told where the package has been, or servers linked in
+	// a ring would pass it around for ever.
+	for _, server := range rol.Provenance {
+		e.AddFlowTag(flowKeyOf(server.ServerID), time.Now())
+	}
 	msg := NewMessage(e, src, s.dir.Mask(groups))
 	msg.NoReplay = true
+	msg.Hops, msg.passed = max(1, rol.CurrentHops), rol.Provenance
 	s.hub.Publish(msg)
 	s.log.Info("federated data package announced", "from", src.Name, "name", name, "to", fmt.Sprint(len(dests)))
 }

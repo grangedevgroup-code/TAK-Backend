@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,12 +71,32 @@ func (cs *cotSearches) snapshot() []cotSearch {
 	return out
 }
 
-func haversineM(lat1, lon1, lat2, lon2 float64) float64 {
-	const r = 6371000
-	p1, p2 := lat1*math.Pi/180, lat2*math.Pi/180
-	dp, dl := (lat2-lat1)*math.Pi/180, (lon2-lon1)*math.Pi/180
-	a := math.Sin(dp/2)*math.Sin(dp/2) + math.Cos(p1)*math.Cos(p2)*math.Sin(dl/2)*math.Sin(dl/2)
-	return 2 * r * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+// searchArea reads the area of a search form and returns a check for points inside it.
+func searchArea(form url.Values) (func(p cot.Point) bool, error) {
+	var bad error
+	number := func(name string) float64 {
+		v, err := strconv.ParseFloat(strings.TrimSpace(form.Get(name)), 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			bad = fmt.Errorf("%s must be a number", name)
+		}
+		return v
+	}
+	switch strings.ToLower(form.Get("searchArea")) {
+	case "rectangle":
+		top, bottom := number("rectangleTop"), number("rectangleBottom")
+		left, right := number("rectangleLeft"), number("rectangleRight")
+		return func(p cot.Point) bool {
+			inside := p.Lon >= left && p.Lon <= right
+			if left > right {
+				inside = p.Lon >= left || p.Lon <= right
+			}
+			return inside && p.Lat <= top && p.Lat >= bottom
+		}, bad
+	case "circle":
+		lat, lon, radius := number("centerLatitude"), number("centerLongitude"), number("radius")
+		return func(p cot.Point) bool { return distanceMeters(p.Lat, p.Lon, lat, lon) <= radius }, bad
+	}
+	return func(cot.Point) bool { return true }, nil
 }
 
 func (s *Server) cotQueryServlet(w http.ResponseWriter, r *http.Request) {
@@ -109,37 +131,23 @@ func (s *Server) cotQueryServlet(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > maxHistoryRows {
 		limit = 10000
 	}
-	hq := historyQuery{
+	inArea, err := searchArea(form)
+	if err != nil {
+		writeText(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	types := splitList(form.Get("cotType"))
+	keep := s.history.Query(historyQuery{
 		UID:    form.Get("uid"),
 		Start:  start,
 		End:    end,
 		Limit:  limit,
 		Latest: form.Get("latestByUid") == "true",
 		Can:    s.historyFilter(identityOf(r)),
-	}
-	events := s.history.Query(hq)
-	area := strings.ToLower(form.Get("searchArea"))
-	f := func(k string) float64 { v, _ := strconv.ParseFloat(form.Get(k), 64); return v }
-	typ := form.Get("cotType")
-	var keep []*cot.Event
-	for _, e := range events {
-		if typ != "" && !typeMatchesPrefix(e.Type, splitList(typ)) {
-			continue
-		}
-		p := e.Point
-		switch area {
-		case "rectangle":
-			if p.Lat > f("rectangleTop") || p.Lat < f("rectangleBottom") || p.Lon < f("rectangleLeft") ||
-				p.Lon > f("rectangleRight") {
-				continue
-			}
-		case "circle":
-			if haversineM(p.Lat, p.Lon, f("centerLatitude"), f("centerLongitude")) > f("radius") {
-				continue
-			}
-		}
-		keep = append(keep, e)
-	}
+		Want: func(e *cot.Event) bool {
+			return (len(types) == 0 || typeMatchesPrefix(e.Type, types)) && inArea(e.Point)
+		},
+	})
 	sort.SliceStable(keep, func(i, j int) bool { return keep[i].Time.Before(keep[j].Time) })
 	search := &cotSearch{
 		ID:        cot.NewUID(),
@@ -196,6 +204,7 @@ func (s *Server) deliverCotSearch(id, proto, addr string, events []*cot.Event, r
 			if gap > 0 {
 				select {
 				case <-ctx.Done():
+					s.cotSearch.update(id, func(c *cotSearch) { c.Status, c.Message, c.Active = "ERROR", "stopped before the end", false })
 					return
 				case <-time.After(min(gap, 10*time.Minute)):
 				}

@@ -1,11 +1,15 @@
 package revocation
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -18,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -358,5 +363,293 @@ func TestDisabledCheckerAllows(t *testing.T) {
 	}
 	if err := c.Check(context.Background(), nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func ParseRequest(b []byte) (serial *big.Int, nameHash, keyHash []byte, hashOID asn1.ObjectIdentifier, err error) {
+	var req ocspRequest
+	rest, err := asn1.Unmarshal(b, &req)
+	if err != nil || len(rest) > 0 || len(req.TBSRequest.RequestList) == 0 {
+		return nil, nil, nil, nil, errors.New("ocsp: malformed request")
+	}
+	id := req.TBSRequest.RequestList[0].Cert
+	return id.SerialNumber, id.IssuerNameHash, id.IssuerKeyHash, id.HashAlgorithm.Algorithm, nil
+}
+
+type ResponseTemplate struct {
+	Status     Status
+	ThisUpdate time.Time
+	NextUpdate time.Time
+	RevokedAt  time.Time
+}
+
+func CreateResponse(
+	issuer, responder *x509.Certificate,
+	key crypto.Signer,
+	serial *big.Int,
+	nameHash, keyHash []byte,
+	hashOID asn1.ObjectIdentifier,
+	t ResponseTemplate,
+) ([]byte, error) {
+	status := asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0}
+	switch t.Status {
+	case Revoked:
+		inner, err := asn1.Marshal(revokedInfo{RevocationTime: t.RevokedAt.UTC()})
+		if err != nil {
+			return nil, err
+		}
+		var rv asn1.RawValue
+		asn1.Unmarshal(inner, &rv)
+		status = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: rv.Bytes}
+	case Unknown:
+		status = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2}
+	}
+	keyBits, err := publicKeyBits(responder)
+	if err != nil {
+		return nil, err
+	}
+	kh := sha1.Sum(keyBits)
+	rid, err := asn1.Marshal(kh[:])
+	if err != nil {
+		return nil, err
+	}
+	sr := singleResponse{
+		CertID: certID{
+			HashAlgorithm:  pkix.AlgorithmIdentifier{Algorithm: hashOID, Parameters: asn1.NullRawValue},
+			IssuerNameHash: nameHash,
+			IssuerKeyHash:  keyHash,
+			SerialNumber:   serial,
+		},
+		Status:     status,
+		ThisUpdate: t.ThisUpdate.UTC(),
+		NextUpdate: t.NextUpdate.UTC(),
+	}
+	tbs, err := asn1.Marshal(
+		responseData{
+			ResponderID: asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, IsCompound: true, Bytes: rid},
+			ProducedAt:  time.Now().UTC().Truncate(time.Second),
+			Responses:   []singleResponse{sr},
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	h := crypto.SHA256
+	d := h.New()
+	d.Write(tbs)
+	var sigAlg asn1.ObjectIdentifier
+	var opts crypto.SignerOpts = h
+	digest := d.Sum(nil)
+	switch responder.PublicKeyAlgorithm {
+	case x509.RSA:
+		sigAlg = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}
+	case x509.ECDSA:
+		sigAlg = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}
+	case x509.Ed25519:
+		sigAlg = asn1.ObjectIdentifier{1, 3, 101, 112}
+		digest, opts = tbs, crypto.Hash(0)
+	default:
+		return nil, errors.New("ocsp: unsupported responder key")
+	}
+	sig, err := key.Sign(rand.Reader, digest, opts)
+	if err != nil {
+		return nil, err
+	}
+	br := basicResponse{
+		TBSResponseData:    asn1.RawValue{FullBytes: tbs},
+		SignatureAlgorithm: pkix.AlgorithmIdentifier{Algorithm: sigAlg},
+		Signature:          asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)},
+	}
+	if !bytes.Equal(responder.Raw, issuer.Raw) {
+		br.Certificates = []asn1.RawValue{{FullBytes: responder.Raw}}
+	}
+	basic, err := asn1.Marshal(br)
+	if err != nil {
+		return nil, err
+	}
+	return asn1.Marshal(ocspResponse{Status: 0, Response: responseBytes{ResponseType: oidBasicOCSP, Response: basic}})
+}
+
+// answer builds a signed response about one certificate and lets change edit its parts first.
+func (ca *testCA) answer(t *testing.T, cert *x509.Certificate, key crypto.Signer, change func(data *responseData, basic *basicResponse)) []byte {
+	t.Helper()
+	b, err := CreateRequest(cert, ca.cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, nameHash, keyHash, hash, err := ParseRequest(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := CreateResponse(ca.cert, ca.cert, key, serial, nameHash, keyHash, hash,
+		ResponseTemplate{ThisUpdate: time.Now().Add(-time.Minute), NextUpdate: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change == nil {
+		return full
+	}
+	var resp ocspResponse
+	var basic basicResponse
+	var data responseData
+	asn1.Unmarshal(full, &resp)
+	asn1.Unmarshal(resp.Response.Response, &basic)
+	asn1.Unmarshal(basic.TBSResponseData.FullBytes, &data)
+	change(&data, &basic)
+	raw, err := asn1.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	basic.TBSResponseData = asn1.RawValue{FullBytes: raw}
+	digest := sha256.Sum256(raw)
+	opts := crypto.SignerOpts(crypto.SHA256)
+	if basic.SignatureAlgorithm.Algorithm.Equal(oidRSAPSS) {
+		opts = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+	}
+	sig, err := key.Sign(rand.Reader, digest[:], opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	basic.Signature = asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}
+	return wrap(t, basic)
+}
+
+func wrap(t *testing.T, basic basicResponse) []byte {
+	t.Helper()
+	inner, err := asn1.Marshal(basic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := asn1.Marshal(ocspResponse{Response: responseBytes{ResponseType: oidBasicOCSP, Response: inner}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestOCSPAnswersThatProveNothingAreRefused(t *testing.T) {
+	ca := newCA(t, "CA")
+	leaf := ca.issue(t, "leaf", 41, "")
+	must := func(b []byte, err error) []byte {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	good := ca.answer(t, leaf, ca.key, nil)
+	if r, err := ParseResponse(good, leaf, ca.cert, time.Now()); err != nil || r.Status != Good {
+		t.Fatalf("a good answer gave %v, %v", r, err)
+	}
+	for name, c := range map[string]struct {
+		answer []byte
+		reason string
+	}{
+		"garbage":         {[]byte("no"), "malformed response"},
+		"bytes left over": {append(bytes.Clone(good), 0), "malformed response"},
+		"try later":       {must(asn1.Marshal(struct{ Status asn1.Enumerated }{3})), "status 3"},
+		"another kind": {must(asn1.Marshal(ocspResponse{Response: responseBytes{ResponseType: oidSHA1, Response: []byte{1}}})),
+			"unsupported response type"},
+		"a broken body": {must(asn1.Marshal(ocspResponse{Response: responseBytes{ResponseType: oidBasicOCSP, Response: []byte{1}}})),
+			"malformed basic response"},
+		"broken data": {wrap(t, basicResponse{TBSResponseData: asn1.RawValue{FullBytes: []byte{5, 0}},
+			SignatureAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oidSHA1}}), "malformed response data"},
+		"an unknown signature": {ca.answer(t, leaf, ca.key, func(_ *responseData, b *basicResponse) {
+			b.SignatureAlgorithm.Algorithm = oidSHA1
+		}), "unsupported signature algorithm"},
+		"PSS without a hash": {ca.answer(t, leaf, ca.key, func(_ *responseData, b *basicResponse) {
+			b.SignatureAlgorithm.Algorithm = oidRSAPSS
+		}), "unsupported signature algorithm"},
+		"another signer": {ca.answer(t, leaf, newCA(t, "CA").key, nil), "bad response signature"},
+		"the future": {ca.answer(t, leaf, ca.key, func(d *responseData, _ *basicResponse) {
+			d.Responses[0].ThisUpdate = time.Now().Add(time.Hour).UTC()
+		}), "not yet valid"},
+		"the past": {ca.answer(t, leaf, ca.key, func(d *responseData, _ *basicResponse) {
+			d.Responses[0].NextUpdate = time.Now().Add(-time.Hour).UTC()
+		}), "expired"},
+		"another certificate": {ca.answer(t, leaf, ca.key, func(d *responseData, _ *basicResponse) {
+			d.Responses[0].CertID.SerialNumber = big.NewInt(42)
+		}), "does not cover"},
+		"another authority": {ca.answer(t, leaf, ca.key, func(d *responseData, _ *basicResponse) {
+			d.Responses[0].CertID.IssuerKeyHash = make([]byte, sha1.Size)
+		}), "does not cover"},
+		"an unknown hash": {ca.answer(t, leaf, ca.key, func(d *responseData, _ *basicResponse) {
+			d.Responses[0].CertID.HashAlgorithm.Algorithm = oidBasicOCSP
+		}), "does not cover"},
+	} {
+		if r, err := ParseResponse(c.answer, leaf, ca.cert, time.Now()); err == nil || !strings.Contains(err.Error(), c.reason) {
+			t.Errorf("%s: got %v, %v, want an error with %q", name, r, err, c.reason)
+		}
+	}
+	if _, _, _, _, err := ParseRequest([]byte("no")); err == nil {
+		t.Error("a broken request was read")
+	}
+}
+
+func TestOCSPAnswersInEveryHash(t *testing.T) {
+	ca := newCA(t, "CA")
+	leaf := ca.issue(t, "leaf", 51, "")
+	for name, oid := range map[string]asn1.ObjectIdentifier{"SHA-1": oidSHA1, "SHA-256": oidSHA256, "SHA-384": oidSHA384, "SHA-512": oidSHA512} {
+		answer := ca.answer(t, leaf, ca.key, func(d *responseData, _ *basicResponse) {
+			h, _ := hashFor(oid)
+			id, err := makeCertID(h, oid, leaf, ca.cert)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Responses[0].CertID = id
+			d.Responses[0].Status = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2}
+		})
+		if r, err := ParseResponse(answer, leaf, ca.cert, time.Now()); err != nil || r.Status != Unknown {
+			t.Errorf("%s: got %v, %v", name, r, err)
+		}
+	}
+}
+
+func TestOCSPAnswersFromEveryKindOfKey(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range map[string]crypto.Signer{"RSA": rsaKey, "Ed25519": edKey} {
+		tmpl := newCA(t, name).cert
+		tmpl.SignatureAlgorithm, tmpl.PublicKey = x509.UnknownSignatureAlgorithm, key.Public()
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, _ := x509.ParseCertificate(der)
+		ca := &testCA{cert: cert, key: key}
+		leaf := ca.issue(t, "leaf", 61, "")
+		if r, err := ParseResponse(ca.answer(t, leaf, key, nil), leaf, cert, time.Now()); err != nil || r.Status != Good {
+			t.Errorf("%s: got %v, %v", name, r, err)
+		}
+		if name != "RSA" {
+			continue
+		}
+		hash, err := asn1.Marshal(struct {
+			Hash pkix.AlgorithmIdentifier `asn1:"explicit,tag:0"`
+			Mask pkix.AlgorithmIdentifier `asn1:"explicit,tag:1"`
+			Salt int                      `asn1:"explicit,tag:2"`
+		}{pkix.AlgorithmIdentifier{Algorithm: oidSHA256}, pkix.AlgorithmIdentifier{Algorithm: oidSHA256}, sha256.Size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pss := ca.answer(t, leaf, key, func(_ *responseData, b *basicResponse) {
+			b.SignatureAlgorithm = pkix.AlgorithmIdentifier{Algorithm: oidRSAPSS, Parameters: asn1.RawValue{FullBytes: hash}}
+		})
+		if r, err := ParseResponse(pss, leaf, cert, time.Now()); err != nil || r.Status != Good {
+			t.Errorf("RSA-PSS: got %v, %v", r, err)
+		}
+	}
+	for want, oid := range map[x509.SignatureAlgorithm]asn1.ObjectIdentifier{x509.SHA384WithRSAPSS: oidSHA384, x509.SHA512WithRSAPSS: oidSHA512} {
+		params, _ := asn1.Marshal(struct {
+			Hash pkix.AlgorithmIdentifier `asn1:"explicit,tag:0"`
+		}{pkix.AlgorithmIdentifier{Algorithm: oid}})
+		if got := signatureAlgorithm(pkix.AlgorithmIdentifier{Algorithm: oidRSAPSS, Parameters: asn1.RawValue{FullBytes: params}}); got != want {
+			t.Errorf("got %v, want %v", got, want)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +57,17 @@ func (s *Server) metadataGroups(st *media.Stream) []string {
 		}
 	}
 	return nil
+}
+
+// middleOf returns the average of the corners, also for an area that crosses the 180 degree line.
+func middleOf(corners []klv.Corner) (lat, lon float64) {
+	first := corners[0].Lon
+	for _, c := range corners {
+		lat += c.Lat
+		lon += math.Remainder(c.Lon-first, fullTurnDegrees)
+	}
+	count := float64(len(corners))
+	return lat / count, math.Remainder(first+lon/count, fullTurnDegrees)
 }
 
 func (s *Server) uasEvents(path string, u *klv.UAS) []*cot.Event {
@@ -143,12 +155,7 @@ func (s *Server) uasEvents(path string, u *klv.UAS) []*cot.Event {
 
 	if len(u.Corners) == 4 {
 		fp := cot.New(uid+"-footprint", "u-d-f", "h-e", stale)
-		var lat, lon float64
-		for _, c := range u.Corners {
-			lat += c.Lat / 4
-			lon += c.Lon / 4
-		}
-		fp.Point.Lat, fp.Point.Lon = lat, lon
+		fp.Point.Lat, fp.Point.Lon = middleOf(u.Corners)
 		fp.Detail.AddNew("contact", "callsign", name+" footprint")
 		for _, c := range append(u.Corners, u.Corners[0]) {
 			fp.Detail.AddNew("link", "point", ff(c.Lat, 7)+","+ff(c.Lon, 7))

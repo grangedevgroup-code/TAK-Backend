@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -97,4 +99,92 @@ func TestFederationTokenAutomatic(t *testing.T) {
 		}
 		return false
 	})
+}
+
+func TestFederationTokensThatCannotBeUsed(t *testing.T) {
+	s, _ := fedTokenServer(t)
+	payload := func(c fedTokenClaims) string {
+		b, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.signToken(b)
+	}
+	good := s.signFedToken(fedTokenClaims{Name: "partner"})
+	head, _, _ := strings.Cut(good, ".")
+	for token, want := range map[string]string{
+		"nonsense":               "not a federation token from this server",
+		good[:len(good)-8]:       "not signed by this server",
+		s.signToken([]byte("[")): "not complete",
+		payload(fedTokenClaims{Aud: "other", Name: "partner"}):                                             "not a federation token",
+		payload(fedTokenClaims{Aud: fedAudience}):                                                          "not a federation token",
+		payload(fedTokenClaims{Aud: fedAudience, Name: "partner", Exp: time.Now().Add(-time.Hour).Unix()}): "has expired",
+		head: "not a federation token from this server",
+	} {
+		if _, err := s.parseFedToken(token); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%.40s gives %v, want %q", token, err, want)
+		}
+	}
+	claims, err := s.parseFedToken(good)
+	if err != nil || claims.Name != "partner" {
+		t.Fatalf("a new token gives %+v, %v", claims, err)
+	}
+	if err := s.fedTokenAllowed(claims); err == nil {
+		t.Error("a token nobody saved is allowed")
+	}
+	if err := s.fedTokenAllowed(fedTokenClaims{Name: "partner", Group: "gone"}); err == nil {
+		t.Error("a token of a hub group that is gone is allowed")
+	}
+	allow := func(change func(c *FederationConfig)) {
+		t.Helper()
+		if _, err := s.UpdateConfig(func(c *Config) error { change(&c.Federation); return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allow(func(c *FederationConfig) {
+		c.Federates = []FederateConfig{{ID: "partner", Name: "partner", TokenFederate: true}}
+	})
+	if err := s.fedTokenAllowed(claims); err != nil {
+		t.Errorf("a saved partner is refused: %v", err)
+	}
+	allow(func(c *FederationConfig) { c.Federates[0].Disabled = true })
+	if err := s.fedTokenAllowed(claims); err == nil {
+		t.Error("a partner that is turned off is allowed")
+	}
+}
+
+func TestFederationTokenPages(t *testing.T) {
+	s, _ := fedTokenServer(t)
+	admin := adminHeaders(t, s)
+	const show, save = "/Marti/api/generateFederationJwtToken", "/Marti/api/generateAndSaveFederationJwtToken"
+	ask := func(path, body string) fedTokenClaims {
+		t.Helper()
+		status, answer := doReq(t, http.DefaultClient, "POST", plainURL(s, path), strings.NewReader(body), admin)
+		if status != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", path, body, status, answer)
+		}
+		token, _ := jsonMap(t, answer)["data"].(string)
+		claims, err := s.parseFedToken(token)
+		if err != nil {
+			t.Fatalf("%s %s: %v", path, body, err)
+		}
+		return claims
+	}
+	if c := ask(show, `{}`); !strings.HasPrefix(c.Name, "token-federate-") || c.Exp != 0 {
+		t.Errorf("a token without details is %+v", c)
+	}
+	nextYear := time.Now().AddDate(1, 0, 0).Unix()
+	for sent, want := range map[int64]int64{nextYear: nextYear, nextYear * 1000: nextYear, 3600: time.Now().Unix() + 3600} {
+		if c := ask(show, fmt.Sprintf(`{"expiration":%d,"attributes":{"clientName":"far"}}`, sent)); c.Name != "far" || c.Exp < want || c.Exp > want+30 {
+			t.Errorf("an end of %d became %d, want %d", sent, c.Exp, want)
+		}
+	}
+	ask(save, `{"attributes":{"name":"Partner"}}`)
+	ask(save, fmt.Sprintf(`{"expiration":%d,"attributes":{"name":"partner"}}`, nextYear))
+	if list := s.Config().Federation.Federates; len(list) != 1 || list[0].TokenExpiration != nextYear || !list[0].TokenFederate {
+		t.Errorf("the saved partners are %+v", list)
+	}
+	runCalls(t, s, admin, []apiCall{{"POST", show, "[", 400, "expected a token request"}, {"POST", save, "[", 400, "expected a token request"}})
+	breakStorage(t, s)
+	runCalls(t, s, admin, []apiCall{{"POST", save, `{"attributes":{"name":"late"}}`, 500, ""}})
 }

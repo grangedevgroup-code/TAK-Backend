@@ -126,3 +126,30 @@ func TestARepeatedObjectWithoutGroupsStaysHidden(t *testing.T) {
 		t.Errorf("a device was told about an object it could not see: %v", got)
 	}
 }
+
+func TestRepeatedObjectsAreManagedFromTheDashboard(t *testing.T) {
+	s := newTestServer(t, nil)
+	admin := adminHeaders(t, s)
+	runCalls(t, s, admin, []apiCall{
+		{"POST", "/api/repeated/none", "", 404, ""},
+		{"GET", "/api/repeated", "", 200, "[]"},
+	})
+	for _, uid := range []string{"older", "newer"} {
+		s.hub.Publish(NewMessage(cot.New(uid, "b-m-p-s-m", "h-e", time.Minute), nil, s.dir.Mask([]string{"__ANON__"})))
+		runCalls(t, s, admin, []apiCall{{"POST", "/api/repeated/" + uid, "", 200, `"uid":"` + uid + `"`}})
+	}
+	_, body := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/repeated"), nil, admin)
+	var list []RepeatedMessage
+	if err := json.Unmarshal(body, &list); err != nil || len(list) != 2 || list[0].UID != "newer" || list[0].XML != "" {
+		t.Errorf("the repeated objects are %s, %v", body, err)
+	}
+	runCalls(t, s, admin, []apiCall{
+		{"DELETE", "/api/repeated/newer", "", 204, ""},
+		{"DELETE", "/api/repeated/newer", "", 404, ""},
+	})
+	breakStorage(t, s)
+	runCalls(t, s, admin, []apiCall{
+		{"POST", "/api/repeated/older", "", 500, "could not save the repeated message"},
+		{"DELETE", "/api/repeated/older", "", 500, "could not save"},
+	})
+}

@@ -1,16 +1,23 @@
 package server
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
 func feedEvent(uid, typ, callsign string, lat, lon float64) string {
@@ -316,4 +323,121 @@ func TestFederationV2FeedsAndLayers(t *testing.T) {
 	waitFor(t, "map layer removal on the other server", 10*time.Second, func() bool {
 		return !strings.Contains(missionBody(t, b, "fedlayers"), "Shared imagery")
 	})
+}
+
+func TestASecureFeedTakesOnlyKnownCertificates(t *testing.T) {
+	port := freePort(t)
+	s := newTestServer(t, func(c *Config) {
+		c.DataFeeds = []DataFeedConfig{{UUID: "secure", Name: "Secure", Protocol: "tls", Port: port, Groups: []string{"Blue"}, Sync: true, Enabled: true}}
+	})
+	addMember(t, s, "sensor", "Blue")
+	addMember(t, s, "former", "Blue")
+	if _, err := s.dir.UpdateUser("former", func(u *User) error { u.Disabled = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	pair, _ := clientPair(t, s, "sensor")
+	foreign, _ := clientPair(t, newTestServer(t, nil), "sensor")
+	nameless, _ := clientPair(t, s, "")
+	disabled, _ := clientPair(t, s, "former")
+	revoked, cert := clientPair(t, s, "sensor")
+	if err := s.dir.RevokeCert(pki.SerialHex(cert)); err != nil {
+		t.Fatal(err)
+	}
+	send := func(cert *tls.Certificate, data []byte) error {
+		settings := &tls.Config{RootCAs: s.pki.ClientPool(), ServerName: "127.0.0.1"}
+		if cert != nil {
+			settings.Certificates = []tls.Certificate{*cert}
+		}
+		conn, err := tls.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port), settings)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if _, err := conn.Write(data); err != nil {
+			return err
+		}
+		conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, err = conn.Read(make([]byte, 1))
+		return err
+	}
+	refused := map[string]*tls.Certificate{"NONE": nil, "FOREIGN": foreign, "NAMELESS": nameless, "DISABLED": disabled, "REVOKED": revoked}
+	for uid, cert := range refused {
+		send(cert, []byte(feedEvent(uid, "a-f-G", "Refused", 1, 2)))
+	}
+	proto := takproto.AppendStreamFrame(nil, takproto.Marshal(parseEvent(t, feedEvent("BINARY", "a-f-G", "Binary", 1, 2))))
+	broken := takproto.AppendStreamFrame(nil, []byte{0xff, 0xff})
+	send(pair, slices.Concat([]byte("<other/>"), broken, []byte(feedEvent("XML", "a-f-G", "Text", 1, 2)), proto))
+	waitFor(t, "both forms of event", 5*time.Second, func() bool { return feedLatest(s, "secure", "XML") != nil && feedLatest(s, "secure", "BINARY") != nil })
+	for uid := range refused {
+		if feedLatest(s, "secure", uid) != nil {
+			t.Errorf("a sender with the certificate %s fed the server", uid)
+		}
+	}
+}
+
+func TestASecureFeedStopsWhenItsSenderIsShutOut(t *testing.T) {
+	port := freePort(t)
+	s := newTestServer(t, func(c *Config) {
+		c.DataFeeds = []DataFeedConfig{{UUID: "secure", Name: "Secure", Protocol: "tls", Port: port, Groups: []string{"Blue"}, Sync: true, Enabled: true}}
+	})
+	for name, shutOut := range map[string]func(user, serial string) error{
+		"revoked": func(_, serial string) error { return s.dir.RevokeCert(serial) },
+		"disabled": func(user, _ string) error {
+			_, err := s.dir.UpdateUser(user, func(u *User) error { u.Disabled = true; return nil })
+			return err
+		},
+		"deleted": func(user, _ string) error { _, err := s.dir.DeleteUser(user); return err },
+	} {
+		addMember(t, s, name, "Blue")
+		pair, cert := clientPair(t, s, name)
+		conn, err := tls.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port), &tls.Config{
+			RootCAs: s.pki.ClientPool(), ServerName: "127.0.0.1", Certificates: []tls.Certificate{*pair},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		io.WriteString(conn, feedEvent(name+"-BEFORE", "a-f-G", "Before", 1, 2))
+		waitFor(t, "the first event", 5*time.Second, func() bool { return feedLatest(s, "secure", name+"-BEFORE") != nil })
+		if err := shutOut(name, pki.SerialHex(cert)); err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(conn, feedEvent(name+"-AFTER", "a-f-G", "After", 1, 2))
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := conn.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("the connection of a sender that was %s stayed open: %v", name, err)
+		}
+		if feedLatest(s, "secure", name+"-AFTER") != nil {
+			t.Errorf("a sender that was %s still fed the server", name)
+		}
+	}
+	if _, ok := s.dir.User("deleted"); ok {
+		t.Error("the deleted account came back")
+	}
+}
+
+func TestAFeedForgetsOldObjectsWhenItIsFull(t *testing.T) {
+	st := &dataFeedState{types: map[string]bool{}, latest: map[string]*Message{}}
+	old := NewMessage(testEvent(t, "OLD", "OLD"), nil, nil)
+	old.Received = time.Now().Add(-time.Hour)
+	for i := range feedSyncLimit {
+		st.latest[strconv.Itoa(i)] = old
+	}
+	st.record(NewMessage(testEvent(t, "NEW", "NEW"), nil, nil), true, time.Minute)
+	if got := st.cached(time.Minute); len(got) != 1 || got[0].Event.UID != "NEW" {
+		t.Errorf("%d objects are kept", len(got))
+	}
+	for i := range feedSyncLimit {
+		st.latest[strconv.Itoa(i)] = NewMessage(testEvent(t, "KEPT", "KEPT"), nil, nil)
+	}
+	st.record(NewMessage(testEvent(t, "ONE-MORE", "ONE-MORE"), nil, nil), true, time.Minute)
+	if _, ok := st.latest["ONE-MORE"]; ok {
+		t.Error("a full feed took another object")
+	}
+	for _, m := range st.latest {
+		m.Received = time.Now().Add(-time.Hour)
+	}
+	if got := st.cached(time.Minute); len(got) != 0 || len(st.latest) != 0 {
+		t.Errorf("%d expired objects are still sent", len(got))
+	}
 }

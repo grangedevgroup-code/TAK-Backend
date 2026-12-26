@@ -284,8 +284,9 @@ func (c *Client) readLoop() {
 			c.idMu.Lock()
 			ch := c.acks[id]
 			c.idMu.Unlock()
-			if ch != nil {
-				ch <- append([]byte(nil), rd.b...)
+			select {
+			case ch <- append([]byte(nil), rd.b...):
+			default:
 			}
 		}
 	}

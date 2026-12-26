@@ -192,7 +192,12 @@ func (h *lineHandler) handleJSON(r slog.Record) error {
 	r.Attrs(add)
 	b, err := json.Marshal(m)
 	if err != nil {
-		return err
+		for k, v := range m {
+			m[k] = fmt.Sprint(v)
+		}
+		if b, err = json.Marshal(m); err != nil {
+			return err
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()

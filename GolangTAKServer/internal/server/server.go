@@ -21,6 +21,7 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/flock"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/mumble"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/revocation"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
@@ -282,6 +283,9 @@ func (s *Server) refreshed(id *Identity) (*Identity, error) {
 		return nil, err
 	}
 	next.Cert, next.TokenID = id.Cert, id.TokenID
+	if id.Cert != nil && s.dir.IsRevoked(pki.SerialHex(id.Cert)) {
+		return nil, errCertRevoked
+	}
 	usedPassword := id.Cert == nil && id.TokenID == ""
 	if usedPassword && next.passwordStamp != id.passwordStamp {
 		return nil, errPasswordChanged
@@ -408,7 +412,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 func (s *Server) maintenance() {
 	defer s.wg.Done()
-	repeat := time.NewTicker(time.Duration(s.Config().Repeater.IntervalSec) * time.Second)
+	repeat := time.NewTimer(s.repeatInterval())
 	minute := time.NewTicker(time.Minute)
 	hourly := time.NewTicker(time.Hour)
 	defer repeat.Stop()
@@ -421,39 +425,56 @@ func (s *Server) maintenance() {
 			return
 		case <-repeat.C:
 			s.runJob("emergencies")
+			repeat.Reset(s.repeatInterval())
 		case now := <-minute.C:
-			if r := s.Config().Retention; scheduleDue(r.Schedule, now) {
-				s.runJob("cleanup")
-			}
-			if scheduleDue(s.Config().Retention.Archive.Schedule, now) {
-				s.runJob("missionarchive")
-			}
-			s.hub.Prune()
-			s.runJob("sync")
-			s.runJob("repeated")
-			if ips := strings.Join(LocalIPs(), ","); ips != lastIPs {
-				lastIPs = ips
-				if err := s.pki.EnsureServer(s.Config()); err != nil {
-					s.log.Error("server certificate renewal failed", "err", err)
-				} else {
-					s.log.Info("network addresses changed; server certificate updated")
-				}
-			}
+			s.everyMinute(now)
+			lastIPs = s.followAddresses(lastIPs, strings.Join(LocalIPs(), ","))
 		case <-hourly.C:
-			s.runJobFn("certificate", false, func() error {
-				err := s.pki.EnsureServer(s.Config())
-				if err != nil {
-					s.log.Error("server certificate renewal failed", "err", err)
-				}
-				return err
-			})
-			if s.Config().Retention.Schedule == "" {
-				s.runJob("cleanup")
-			}
-			s.runJob("cluster-files")
-			s.runJob("updates")
+			s.everyHour()
 		}
 	}
+}
+
+func (s *Server) repeatInterval() time.Duration {
+	return time.Duration(s.Config().Repeater.IntervalSec) * time.Second
+}
+
+func (s *Server) everyMinute(now time.Time) {
+	retention := s.Config().Retention
+	if scheduleDue(retention.Schedule, now) {
+		s.runJob("cleanup")
+	}
+	if scheduleDue(retention.Archive.Schedule, now) {
+		s.runJob("missionarchive")
+	}
+	s.hub.Prune()
+	s.runJob("sync")
+	s.runJob("repeated")
+}
+
+func (s *Server) everyHour() {
+	s.runJobFn("certificate", false, s.renewServerCert)
+	if s.Config().Retention.Schedule == "" {
+		s.runJob("cleanup")
+	}
+	s.runJob("cluster-files")
+	s.runJob("updates")
+}
+
+// followAddresses renews the server certificate when the addresses of this computer changed, and returns the new ones.
+func (s *Server) followAddresses(before, now string) string {
+	if now != before && s.renewServerCert() == nil {
+		s.log.Info("network addresses changed; server certificate updated")
+	}
+	return now
+}
+
+func (s *Server) renewServerCert() error {
+	err := s.pki.EnsureServer(s.Config())
+	if err != nil {
+		s.log.Error("server certificate renewal failed", "err", err)
+	}
+	return err
 }
 
 func (s *Server) Publish(e *cot.Event) {

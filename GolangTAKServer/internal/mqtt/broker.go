@@ -72,12 +72,9 @@ func (b *Broker) Serve(ln net.Listener) error {
 			if b.closed.Load() || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(acceptRetryPause)
-				continue
-			}
-			return err
+			b.logger().Warn("an MQTT connection could not be accepted", "err", err)
+			time.Sleep(acceptRetryPause)
+			continue
 		}
 		b.wg.Add(1)
 		go func() {

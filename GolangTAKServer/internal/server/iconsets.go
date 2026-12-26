@@ -241,6 +241,7 @@ func (s *Server) serveIcon(w http.ResponseWriter, ic IconRecord) {
 		return
 	}
 	w.Header().Set("Content-Type", ic.Mime)
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
 	w.Header().Set("Cache-Control", "max-age=86400")
 	w.Write(data)
 }

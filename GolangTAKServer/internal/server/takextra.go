@@ -211,15 +211,12 @@ func (s *Server) missionCount(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	withPassword := q.Get("passwordProtected") != "false"
 	tool := q.Get("tool")
+	id := identityOf(r)
 	n := 0
 	for _, m := range s.missions.All() {
-		if !withPassword && m.PasswordHash != "" {
-			continue
+		if (withPassword || m.PasswordHash == "") && missionHasTool(m.Tool, tool) && s.missionVisible(id, m) {
+			n++
 		}
-		if !missionHasTool(m.Tool, tool) {
-			continue
-		}
-		n++
 	}
 	writeJSON(w, http.StatusOK, s.envelope("Mission", n))
 }

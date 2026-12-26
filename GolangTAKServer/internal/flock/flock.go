@@ -40,6 +40,18 @@ func (l *Lock) Release() {
 	l.f = nil
 }
 
+// File is the locked file, for a child process that should hold the lock as well.
+func (l *Lock) File() *os.File { return l.f }
+
+// SetOwner records which process holds the lock.
+func (l *Lock) SetOwner(pid int) error {
+	if err := l.f.Truncate(0); err != nil {
+		return err
+	}
+	_, err := l.f.WriteAt([]byte(strconv.Itoa(pid)+"\n"), 0)
+	return err
+}
+
 func Owner(path string) int {
 	b, err := os.ReadFile(path)
 	if err != nil {

@@ -94,7 +94,16 @@ type UAS struct {
 	HasSlant          bool
 	HasGroundSpeed    bool
 	HasFrameElevation bool
+
+	sensorParts, frameParts int
 }
+
+// The two halves of a position, which arrive as separate values.
+const (
+	latitudePart  = 1
+	longitudePart = 2
+	bothParts     = latitudePart | longitudePart
+)
 
 func (u *UAS) Name() string {
 	for _, v := range []string{u.Designation, u.TailNumber, u.Mission} {
@@ -123,6 +132,9 @@ func ber(b []byte) (int, int, error) {
 	v := 0
 	for _, x := range b[1 : 1+n] {
 		v = v<<8 | int(x)
+	}
+	if v < 0 || v > len(b) {
+		return 0, 0, errors.New("klv: length past the end")
 	}
 	return v, 1 + n, nil
 }
@@ -244,6 +256,7 @@ func Parse(pkt []byte) (*UAS, error) {
 		u.set(tag, v, &corners, &cornerOffsets, &haveCorner, &haveOffset)
 		pos = start + vl
 	}
+	u.HasSensor, u.HasFrame = u.sensorParts == bothParts, u.frameParts == bothParts
 	if haveCorner == 0xff {
 		for i := 0; i < 4; i++ {
 			u.Corners = append(u.Corners, Corner{corners[2*i], corners[2*i+1]})
@@ -301,13 +314,12 @@ func (u *UAS) set(tag int, v []byte, corners, offsets *[8]float64, haveCorner, h
 	case tagSensorLatitude:
 		if x, ok := scaleS(v, latitudeSpanDegrees); ok && len(v) == 4 {
 			u.SensorLat = x
-			u.HasSensor = true
+			u.sensorParts |= latitudePart
 		}
 	case tagSensorLongitude:
 		if x, ok := scaleS(v, longitudeSpanDegrees); ok && len(v) == 4 {
 			u.SensorLon = x
-		} else {
-			u.HasSensor = false
+			u.sensorParts |= longitudePart
 		}
 	case tagSensorAltitude:
 		if len(v) == 2 {
@@ -340,13 +352,12 @@ func (u *UAS) set(tag int, v []byte, corners, offsets *[8]float64, haveCorner, h
 	case tagFrameCenterLatitude:
 		if x, ok := scaleS(v, latitudeSpanDegrees); ok && len(v) == 4 {
 			u.FrameLat = x
-			u.HasFrame = true
+			u.frameParts |= latitudePart
 		}
 	case tagFrameCenterLongitude:
 		if x, ok := scaleS(v, longitudeSpanDegrees); ok && len(v) == 4 {
 			u.FrameLon = x
-		} else {
-			u.HasFrame = false
+			u.frameParts |= longitudePart
 		}
 	case tagFrameCenterElevation:
 		if len(v) == 2 {

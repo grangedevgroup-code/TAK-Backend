@@ -1,15 +1,19 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
 func TestRevokedCertCannotResumeTLSSession(t *testing.T) {
@@ -134,5 +138,62 @@ func TestTAKCertificateAPIRevokeClosesLiveConnection(t *testing.T) {
 			t.Fatal("the revoked client stayed connected")
 		}
 		break
+	}
+}
+
+func TestARevokedCertificateStopsWorkingOnOpenWebConnections(t *testing.T) {
+	s := newTestServer(t, func(c *Config) { c.AllowAnonymous = false })
+	for name, shutOut := range map[string]func(user, serial string) error{
+		"revoked": func(_, serial string) error {
+			err := s.dir.RevokeCert(serial)
+			s.dropCertClients(serial)
+			return err
+		},
+		"deleted":                 func(user, _ string) error { _, err := s.dir.DeleteUser(user); return err },
+		"revoked with the others": func(user, _ string) error { _, err := s.dir.RevokeAll(user); return err },
+		"revoked without a record": func(_, serial string) error {
+			err := s.dir.RevokeCert(serial)
+			s.dropCertClients(serial)
+			return err
+		},
+	} {
+		user := strings.ReplaceAll(name, " ", "-")
+		addMember(t, s, user, "Blue")
+		pair, cert := clientPair(t, s, user)
+		if !strings.Contains(name, "without") {
+			if err := s.dir.RecordCert(user, newCertRecord(cert, "", "test")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		settings := &tls.Config{RootCAs: s.pki.ClientPool(), ServerName: "127.0.0.1", Certificates: []tls.Certificate{*pair}}
+		dials := 0
+		web := &http.Client{Transport: &http.Transport{DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dials++
+			return (&tls.Dialer{Config: settings}).DialContext(ctx, network, addr)
+		}}}
+		address := "127.0.0.1:" + strconv.Itoa(s.Config().Ports.HTTPS)
+		if st, body := doReq(t, web, "GET", "https://"+address+"/Marti/api/groups/all", nil, nil); st != http.StatusOK {
+			t.Fatalf("the first request gave %d %s", st, body)
+		}
+		socket, _, err := websocket.Dial(context.Background(), "wss://"+address+"/api/calls/ws", &websocket.DialOptions{TLS: settings})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := shutOut(user, pki.SerialHex(cert)); err != nil {
+			t.Fatal(err)
+		}
+		if st, body := doReq(t, web, "GET", "https://"+address+"/Marti/api/groups/all", nil, nil); st == http.StatusOK || dials != 1 {
+			t.Errorf("after being %s, a request on connection %d gave %d %.200s", name, dials, st, body)
+		}
+		socket.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for err == nil {
+			_, _, err = socket.ReadMessage()
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("after being %s, the web socket stayed open", name)
+		}
+	}
+	if _, ok := s.dir.User("deleted"); ok {
+		t.Error("the deleted account came back")
 	}
 }

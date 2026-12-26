@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -64,6 +65,16 @@ func (s *Server) martiFilePutMetadata(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// readNumber stores a number from a request, or returns what is wrong with it.
+func readNumber(text, name string, target *float64) string {
+	n, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+		return name + " must be a number"
+	}
+	*target = n
+	return ""
+}
+
 func (s *Server) martiSetMetadata(w http.ResponseWriter, r *http.Request) {
 	res, ok := s.visibleFile(identityOf(r), r.PathValue("hash"))
 	if !ok {
@@ -101,11 +112,11 @@ func (s *Server) martiSetMetadata(w http.ResponseWriter, r *http.Request) {
 				fail = "expiration must be a number"
 			}
 		case "latitude":
-			x.Lat, _ = strconv.ParseFloat(value, 64)
+			fail = readNumber(value, field, &x.Lat)
 		case "longitude":
-			x.Lon, _ = strconv.ParseFloat(value, 64)
+			fail = readNumber(value, field, &x.Lon)
 		case "altitude":
-			x.Alt, _ = strconv.ParseFloat(value, 64)
+			fail = readNumber(value, field, &x.Alt)
 		default:
 			fail = "unknown metadata field " + r.PathValue("metadata")
 		}
@@ -264,7 +275,7 @@ func (s *Server) martiServerTime(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) martiGetCotData(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
-	uid := r.Form.Get("uid")
+	uid := firstNonEmpty(r.Form.Get("uid"), r.Form.Get("cotId"))
 	if uid == "" {
 		writeText(w, http.StatusBadRequest, "either uid or cotId must be specified as a request parameter")
 		return

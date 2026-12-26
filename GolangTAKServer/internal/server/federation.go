@@ -571,7 +571,7 @@ func (s *Server) federatedIn(c *Client, f *takproto.FedEvent) {
 		}
 		s.addressToMissions(e, f.MissionGUIDs)
 		m := NewMessage(e, c, mask)
-		m.Hops = f.CurrentHops
+		m.Hops, m.passed = f.CurrentHops, f.Provenance
 		if f.FeedUID != "" {
 			if feed, ok := s.dataFeedConfig(f.FeedUID); ok && feed.Federated {
 				m.Feed = f.FeedUID

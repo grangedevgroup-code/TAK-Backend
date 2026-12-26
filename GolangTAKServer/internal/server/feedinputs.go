@@ -105,7 +105,6 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 			defer s.wg.Done()
 			defer s.hub.Remove(c)
 			buf := make([]byte, udpPacketBytes)
-			last := time.Now()
 			for {
 				n, from, err := pc.ReadFrom(buf)
 				if err != nil {
@@ -120,12 +119,6 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 						s.aisLine(f, c, dec, line, from.String())
 					}
 				}()
-				if time.Since(last) > time.Minute {
-					last = time.Now()
-					dec.mu.Lock()
-					dec.expire(time.Hour)
-					dec.mu.Unlock()
-				}
 			}
 		}()
 	case "osmand":
