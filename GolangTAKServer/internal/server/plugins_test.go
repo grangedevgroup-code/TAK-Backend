@@ -89,9 +89,20 @@ func TestAPluginOfAKilledServerIsEnded(t *testing.T) {
 	helper := pluginHelper(t, "", "server")
 	doomed := exec.Command(helper.Command, helper.Args...)
 	doomed.Env = append(os.Environ(), "GOLANGTAKSERVER_TEST_HELPER=server", "DATA="+dir, "LISTEN="+address)
+	output, err := os.Create(filepath.Join(t.TempDir(), "server.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	doomed.Stdout, doomed.Stderr = output, output
 	if err := doomed.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if said, err := os.ReadFile(output.Name()); t.Failed() && err == nil {
+			t.Logf("the first server said: %s", said)
+		}
+	})
 	waitFor(t, "the plugin to start", 30*time.Second, runs)
 	mark := filepath.Join(dir, "plugins", "lonely", pluginRunFile)
 	waitFor(t, "the plugin's process to be recorded", 5*time.Second, func() bool { b, _ := os.ReadFile(mark); return len(b) > len("0\n") })

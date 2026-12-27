@@ -742,7 +742,7 @@ func (s *Server) apiVideoShare(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, errors.New("video not found"))
 		return
 	}
-	m := NewMessage(s.VideoEvent(f), nil, s.dir.Mask(f.Groups))
+	m := NewMessage(s.VideoEvent(s.sharedFeed(identityOf(r), f)), nil, s.dir.Mask(f.Groups))
 	if len(f.Groups) == 0 {
 		m.Everyone = true
 	}

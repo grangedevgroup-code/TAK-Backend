@@ -93,7 +93,7 @@ func (s *Server) uasEvents(path string, u *klv.UAS) []*cot.Event {
 		}
 	}
 	if cfg.Video.RTSPPort > 0 {
-		p.Detail.AddNew("__video", "url", s.rtspURL(nil, path), "uid", streamFeedUID(path))
+		p.Detail.AddNew("__video", "url", s.publisherURL(path), "uid", streamFeedUID(path))
 	}
 	if u.HasFOV {
 		sn := p.Detail.AddNew(

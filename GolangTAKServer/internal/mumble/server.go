@@ -97,6 +97,8 @@ type Identity struct {
 	Admin  bool
 	// Guest is set for people without an account, who never replace someone already connected.
 	Guest bool
+	// Holds reports whether the sign-in still counts, or is nil when it always does.
+	Holds func() bool
 }
 
 type AuthFunc func(user, pass, remote string) (*Identity, error)
@@ -114,7 +116,9 @@ type UserInfo struct {
 }
 
 type Server struct {
-	Auth     AuthFunc
+	Auth AuthFunc
+	// Joined is told the name of an account whose connection was just listed.
+	Joined   func(name string)
 	Log      *slog.Logger
 	Name     string
 	Welcome  string
@@ -146,6 +150,7 @@ type user struct {
 	session   uint32
 	name      string
 	guest     bool
+	holds     func() bool
 	access    atomic.Pointer[access]
 	channel   uint32
 	selfMute  bool
@@ -296,7 +301,7 @@ func (s *Server) Refresh(name string, id *Identity) {
 		if u.guest || !strings.EqualFold(u.name, name) {
 			continue
 		}
-		if id == nil {
+		if id == nil || (u.holds != nil && !u.holds()) {
 			gone = append(gone, u)
 			continue
 		}
@@ -613,7 +618,7 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 		s.Log.Warn("voice sign-in failed", "user", name, "remote", u.nc.RemoteAddr().String())
 		return false
 	}
-	u.name, u.guest = id.Name, id.Guest
+	u.name, u.guest, u.holds = id.Name, id.Guest, id.Holds
 	u.access.Store(&access{groups: id.Groups, admin: id.Admin})
 	s.mu.Lock()
 	if s.closed {
@@ -650,6 +655,10 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 		states[o] = o.state(true)
 	}
 	s.mu.Unlock()
+	// The account may have changed after the sign-in and before this connection was listed.
+	if s.Joined != nil && !u.guest {
+		s.Joined(u.name)
+	}
 	if old != nil {
 		old.sendNow(
 			msgUserRemove,

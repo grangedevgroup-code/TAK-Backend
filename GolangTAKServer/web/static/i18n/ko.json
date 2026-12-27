@@ -291,7 +291,6 @@
  "Color attribute": "색상 속성",
  "Comma separated, without the dot.": "쉼표로 구분, 점 없이.",
  "Comma separated.": "쉼표로 구분.",
- "Comma separated. Empty means everyone.": "쉼표로 구분. 비워 두면 전체입니다.",
  "Comma separated. Empty uses your groups.": "쉼표로 구분. 비워 두면 내 그룹을 사용합니다.",
  "Comma separated. Empty uses your groups. Available:": "쉼표로 구분. 비워 두면 내 그룹을 사용합니다. 사용 가능:",
  "Comma separated. Empty uses your groups. Available: {x}": "쉼표로 구분. 비워 두면 내 그룹을 사용합니다. 사용 가능: {x}",

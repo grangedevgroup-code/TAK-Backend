@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/url"
 	"strings"
@@ -79,13 +80,13 @@ type RTMPServer struct {
 
 	mu     sync.Mutex
 	lns    []net.Listener
-	conns  map[net.Conn]struct{}
+	conns  map[net.Conn]Access
 	closed bool
 	wg     sync.WaitGroup
 }
 
 func NewRTMPServer(reg *Registry) *RTMPServer {
-	return &RTMPServer{Registry: reg, conns: map[net.Conn]struct{}{}}
+	return &RTMPServer{Registry: reg, conns: map[net.Conn]Access{}}
 }
 
 func (s *RTMPServer) Serve(ln net.Listener) error {
@@ -112,7 +113,7 @@ func (s *RTMPServer) Serve(ln net.Listener) error {
 			nc.Close()
 			continue
 		}
-		s.conns[nc] = struct{}{}
+		s.conns[nc] = Access{}
 		s.mu.Unlock()
 		s.wg.Add(1)
 		go func() {
@@ -136,6 +137,18 @@ func (s *RTMPServer) Serve(ln net.Listener) error {
 				s.Log.Warn("rtmp connection ended", "remote", nc.RemoteAddr().String(), "err", err)
 			}
 		}()
+	}
+}
+
+// EndRefused closes the connections of everybody whose sign-in no longer counts for the stream they send.
+func (s *RTMPServer) EndRefused() {
+	s.mu.Lock()
+	conns := maps.Clone(s.conns)
+	s.mu.Unlock()
+	for nc, access := range conns {
+		if access.ended() {
+			nc.Close()
+		}
 	}
 }
 
@@ -477,7 +490,7 @@ func (c *rtmpConn) handleCommand(sid uint32, vals []any) error {
 			return err
 		}
 		if c.s.Auth != nil {
-			user, err := c.s.Auth(
+			access, err := c.s.Auth(
 				query.Get("user"),
 				firstNonEmpty(query.Get("pass"), query.Get("password")),
 				true,
@@ -493,7 +506,14 @@ func (c *rtmpConn) handleCommand(sid uint32, vals []any) error {
 				)
 				return err
 			}
-			c.user = user
+			c.user = access.User
+			c.s.mu.Lock()
+			c.s.conns[c.nc] = access
+			c.s.mu.Unlock()
+			// The account may have changed after the sign-in and before this connection was listed with it.
+			if access.ended() {
+				return ErrForbidden
+			}
 		}
 		if _, busy := c.s.Registry.Get(path); busy {
 			c.status(sid, "error", "NetStream.Publish.BadName", "another stream is using this path")

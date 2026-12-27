@@ -89,7 +89,7 @@ func (s *Server) vcsPost(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "contacts are required")
 		return
 	}
-	e := s.VideoEvent(f)
+	e := s.VideoEvent(s.sharedFeed(identityOf(r), f))
 	e.SetDests(dests)
 	m := NewMessage(e, nil, nil)
 	m.Everyone, m.NoReplay = true, true

@@ -710,7 +710,7 @@
   }
 
   function isLive(v) {
-    return !v.stale || new Date(v.stale).getTime() > Date.now();
+    return v.active || !v.stale || new Date(v.stale).getTime() > Date.now();
   }
 
   function geoDist(a, b) {
@@ -5654,7 +5654,7 @@
             { title: "Software", render: (r) => [r.platform, r.version].filter(Boolean).join(" ") },
             { title: "Device", render: (r) => [r.device, r.os].filter(Boolean).join(" ") },
             { title: "Position", render: (r) => h("span", { class: "mono small" }, fmtCoord(r.lat, r.lon)) },
-            { title: "Last seen", render: (r) => fmtTime(r.lastSeen) },
+            { title: "Last seen", cls: "nowrap", render: (r) => fmtTime(r.lastSeen) },
             { title: "UID", render: (r) => h("span", { class: "mono small" }, r.uid) },
             S.me.admin
               ? {
@@ -5700,7 +5700,7 @@
       clear(box).append(
         table(
           [
-            { title: "Received", render: (r) => fmtTime(r.time) },
+            { title: "Received", cls: "nowrap", render: (r) => fmtTime(r.time) },
             { title: "Callsign", render: (r) => r.callsign || r.uid },
             {
               title: "Software",
@@ -5864,7 +5864,7 @@
         "form",
         { class: "grid" },
         field("Name", input("fname", r.name)),
-        field("Groups", input("fgroups", (r.groups || []).join(", ")), "Comma separated. Empty means everyone."),
+        field("Groups", input("fgroups", (r.groups || []).join(", ")), "Comma separated. Empty uses your groups."),
         field("Keywords", input("fkw", (r.keywords || []).join(", "))),
         field(
           "Visibility",
@@ -6022,7 +6022,7 @@
           { title: "Name", render: (r) => h("a", { href: "/Marti/sync/content?hash=" + enc(r.hash) }, r.name) },
           { title: "Size", render: (r) => fmtBytes(r.size) },
           { title: "Added by", render: (r) => r.submitter || "-" },
-          { title: "Date", render: (r) => fmtTime(r.submissionTime) },
+          { title: "Date", cls: "nowrap", render: (r) => fmtTime(r.submissionTime) },
         ],
         contents,
         "No files.",
@@ -6047,7 +6047,7 @@
           { title: "Callsign", key: "callsign" },
           { title: "User", key: "username" },
           { title: "Role", render: (r) => (r.role && r.role.type) || r.role },
-          { title: "Since", render: (r) => fmtTime(r.created) },
+          { title: "Since", cls: "nowrap", render: (r) => fmtTime(r.created) },
           { title: "UID", render: (r) => h("span", { class: "mono small" }, r.clientUid) },
         ],
         mission.subscriptions || [],
@@ -6059,7 +6059,7 @@
       h("h2", null, "Recent changes"),
       table(
         [
-          { title: "Time", render: (r) => fmtTime(r.timestamp) },
+          { title: "Time", cls: "nowrap", render: (r) => fmtTime(r.timestamp) },
           { title: "Change", key: "type" },
           { title: "Item", render: (r) => (r.contentResource && r.contentResource.name) || r.contentUid || "-" },
           { title: "By", render: (r) => r.creatorUid || "-" },
@@ -7242,7 +7242,7 @@
             { title: "Name", render: (r) => h("b", null, r.name) },
             { title: "Description", key: "description" },
             { title: "Members", key: "members" },
-            { title: "Created", render: (r) => fmtDate(r.created) },
+            { title: "Created", cls: "nowrap", render: (r) => fmtDate(r.created) },
             {
               title: "",
               cls: "actions",
@@ -8282,7 +8282,7 @@
             { title: "Version", render: (r) => r.version + " (" + r.revision + ")" },
             { title: "Platform", key: "platform" },
             { title: "Size", render: (r) => fmtBytes(r.size) },
-            { title: "Updated", render: (r) => fmtDate(r.updated) },
+            { title: "Updated", cls: "nowrap", render: (r) => fmtDate(r.updated) },
             {
               title: "",
               cls: "actions",
@@ -8932,8 +8932,8 @@
           table(
             [
               { title: "Name", key: "name" },
-              { title: "Created", render: (t) => fmtTime(t.created) },
-              { title: "Expires", render: (t) => (t.expires ? fmtTime(t.expires * 1000) : "Never") },
+              { title: "Created", cls: "nowrap", render: (t) => fmtTime(t.created) },
+              { title: "Expires", cls: "nowrap", render: (t) => (t.expires ? fmtTime(t.expires * 1000) : "Never") },
               {
                 title: "",
                 cls: "actions",
@@ -11027,9 +11027,10 @@
             { title: "Name", key: "name" },
             { title: "User", key: "user" },
             { title: "Kind", key: "kind" },
-            { title: "Created", render: (r) => fmtDate(r.created) },
+            { title: "Created", cls: "nowrap", render: (r) => fmtDate(r.created) },
             {
               title: "Expires",
+              cls: "nowrap",
               render: (r) =>
                 r.expires && new Date(r.expires).getFullYear() >= FIRST_REAL_YEAR ? fmtTime(r.expires) : "never",
             },

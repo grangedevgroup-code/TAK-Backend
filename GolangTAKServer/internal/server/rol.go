@@ -856,7 +856,7 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 				if uid == "" || x.item(uid) != nil {
 					continue
 				}
-				it := newMissionItem(uid, mud.CreatorUID, s.eventForGroups(groups, uid))
+				it := newMissionItem(uid, mud.CreatorUID, eventOf(s.eventForGroups(groups, uid)))
 				x.Items = append(x.Items, it)
 				ic := it
 				x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: mud.CreatorUID, ContentUID: uid, Item: &ic})

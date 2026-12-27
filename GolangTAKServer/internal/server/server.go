@@ -85,6 +85,8 @@ type Server struct {
 	intercept   interceptorSet
 	weblogs     *webLogs
 	chats       *Chats
+	alerts      *store.Collection[StoredAlert]
+	webContacts *store.Collection[StoredContact]
 	repeated    *Repeated
 	linkMu      sync.Mutex
 	links       map[string]*downloadLink
@@ -260,21 +262,65 @@ func (s *Server) UID() string { return "GolangTAKServer-" + s.Config().NodeID }
 func (s *Server) refreshUser(name string) {
 	s.refreshVoiceUser(name)
 	s.refreshSockets(name)
+	s.refreshVideo(name)
+	s.refreshRadios()
 	for _, c := range s.hub.Clients() {
-		id := c.Identity()
-		if id == nil || id.Name != name || id.Anon {
-			continue
+		if c.User() == name {
+			s.refreshClient(c)
 		}
-		next, err := s.refreshed(id)
-		if err != nil {
-			c.Close()
-			continue
-		}
-		c.SetIdentity(next)
 	}
 }
 
-var errPasswordChanged = errors.New("the password changed, sign in again")
+// refreshClient gives a connection the rights its user has now, or closes it when the sign-in no longer counts.
+func (s *Server) refreshClient(c *Client) {
+	c.rightsMu.Lock()
+	defer c.rightsMu.Unlock()
+	id := c.Identity()
+	if !id.hasAccount() {
+		return
+	}
+	next, err := s.refreshed(id)
+	if err != nil {
+		c.Close()
+		return
+	}
+	c.SetIdentity(next)
+}
+
+// admit lists a connection and reports whether there was room, then checks its sign-in again because the account may have changed in between.
+func (s *Server) admit(c *Client) bool {
+	if !s.hub.Add(c) {
+		return false
+	}
+	s.refreshClient(c)
+	return true
+}
+
+// signIn gives a listed connection its user, or closes it when the account changed since the password was checked.
+func (s *Server) signIn(c *Client, id *Identity) error {
+	c.rightsMu.Lock()
+	c.SetIdentity(id)
+	c.rightsMu.Unlock()
+	s.refreshClient(c)
+	if c.IsClosed() {
+		return errAccountChanged
+	}
+	return nil
+}
+
+// signInHolds returns a check whether a sign-in still counts, for connections that are not clients of the hub.
+func (s *Server) signInHolds(id *Identity) func() bool {
+	return func() bool {
+		_, err := s.refreshed(id)
+		return err == nil
+	}
+}
+
+var (
+	errPasswordChanged = errors.New("the password changed, sign in again")
+	errAccountChanged  = errors.New("the account changed during the sign-in, connect again")
+	errTokenDeleted    = errors.New("the API token was deleted; create a new one on the API tokens page")
+)
 
 // refreshed is a signed-in user's identity after a change to the account, or an error when the sign-in no longer counts.
 func (s *Server) refreshed(id *Identity) (*Identity, error) {
@@ -285,6 +331,9 @@ func (s *Server) refreshed(id *Identity) (*Identity, error) {
 	next.Cert, next.TokenID = id.Cert, id.TokenID
 	if id.Cert != nil && s.dir.IsRevoked(pki.SerialHex(id.Cert)) {
 		return nil, errCertRevoked
+	}
+	if id.TokenID != "" && !s.dir.tokens.Has(id.TokenID) {
+		return nil, errTokenDeleted
 	}
 	usedPassword := id.Cert == nil && id.TokenID == ""
 	if usedPassword && next.passwordStamp != id.passwordStamp {

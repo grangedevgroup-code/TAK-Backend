@@ -243,8 +243,10 @@ func (s *Server) ftsChat(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "message is required")
 		return
 	}
-	sender := firstNonEmpty(b.str("sender"), s.Config().Name)
-	e := cot.Chat(s.UID(), sender, allChatRooms, allChatRooms, msg, nil)
+	id := identityOf(r)
+	uid, callsign := s.webWriter(id, b.str("sender"))
+	s.announceWriter(id, uid, callsign, "")
+	e := cot.Chat(uid, callsign, allChatRooms, allChatRooms, msg, nil)
 	s.ftsPublish(r, e)
 	writeText(w, http.StatusOK, "success")
 }
@@ -469,7 +471,7 @@ func (s *Server) ftsDrone(w http.ResponseWriter, r *http.Request) {
 	)
 	if v := b.str("VideoURLUID"); v != "" {
 		if f, ok := s.videos.Get(v); ok && s.videoVisible(identityOf(r), f) {
-			e.Detail.AddNew("__video", "url", f.URL(), "uid", v)
+			e.Detail.AddNew("__video", "url", s.sharedFeed(identityOf(r), f).URL(), "uid", v)
 		}
 	}
 	s.ftsPublish(r, e)
@@ -564,7 +566,7 @@ func (s *Server) ftsVideoPost(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, old := range s.videos.All() {
 		if old.URL() == f.URL() && s.videoVisible(identityOf(r), old) {
-			s.ftsPublish(r, s.VideoEvent(old))
+			s.ftsPublish(r, s.VideoEvent(s.sharedFeed(identityOf(r), old)))
 			writeText(w, http.StatusCreated, "entry already exists in db "+old.UID+" resending existing entry")
 			return
 		}
@@ -573,7 +575,7 @@ func (s *Server) ftsVideoPost(w http.ResponseWriter, r *http.Request) {
 	if s.saveFailed(w, "video feed", err) {
 		return
 	}
-	s.ftsPublish(r, s.VideoEvent(f))
+	s.ftsPublish(r, s.VideoEvent(s.sharedFeed(identityOf(r), f)))
 	writeText(w, http.StatusOK, f.UID)
 }
 

@@ -42,7 +42,7 @@ func (s *Server) storeOffline(d cot.Dest, m *Message) {
 		return
 	}
 	e := m.Event
-	if !e.IsChat() || e.Type != "b-t-f" {
+	if !e.IsChat() || e.Type != "b-t-f" || isWebUID(d.UID) {
 		return
 	}
 	days := s.Config().Retention.ChatDays

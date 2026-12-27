@@ -291,7 +291,6 @@
  "Color attribute": "Szín attribútuma",
  "Comma separated, without the dot.": "Vesszővel elválasztva, pont nélkül.",
  "Comma separated.": "Vesszővel elválasztva.",
- "Comma separated. Empty means everyone.": "Vesszővel elválasztva. Üresen mindenkit jelent.",
  "Comma separated. Empty uses your groups.": "Vesszővel elválasztva. Üresen a saját csoportjaidat használja.",
  "Comma separated. Empty uses your groups. Available:": "Vesszővel elválasztva. Üresen a saját csoportjaidat használja. Elérhető:",
  "Comma separated. Empty uses your groups. Available: {x}": "Vesszővel elválasztva. Üresen a saját csoportjaidat használja. Elérhető: {x}",

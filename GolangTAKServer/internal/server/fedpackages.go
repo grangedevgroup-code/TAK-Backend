@@ -55,13 +55,30 @@ func (c Config) FederationTokenPort() int {
 }
 
 func (s *Server) clientContentURL(hash string) string {
+	return s.contentURLAt(s.Config().Address, hash)
+}
+
+// offeredFileURL is where a device downloads a file it is offered, on the port where its certificate signs it in.
+func (s *Server) offeredFileURL(r *http.Request, hash string) string {
+	cfg := s.Config()
+	used := s.hostOf(r)
+	ip := net.ParseIP(used)
+	isLoopback := strings.EqualFold(used, "localhost") || (ip != nil && ip.IsLoopback())
+	isOwn := slices.ContainsFunc(ServerNames(cfg), func(name string) bool { return strings.EqualFold(name, used) })
+	if isLoopback || !isOwn {
+		used = cfg.Address
+	}
+	return s.contentURLAt(used, hash)
+}
+
+func (s *Server) contentURLAt(host, hash string) string {
 	cfg := s.Config()
 	scheme, port := "https", cfg.Ports.HTTPS
 	if port <= 0 {
 		scheme, port = "http", cfg.Ports.HTTP
 	}
 	return scheme + "://" + net.JoinHostPort(
-		HostForURL(cfg.Address),
+		host,
 		strconv.Itoa(port),
 	) + "/Marti/sync/content?hash=" + url.QueryEscape(
 		hash,

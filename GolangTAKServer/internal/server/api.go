@@ -502,6 +502,7 @@ type eventView struct {
 	Speed    *float64  `json:"speed,omitempty"`
 	Time     time.Time `json:"time"`
 	Stale    time.Time `json:"stale"`
+	Active   bool      `json:"active,omitempty"`
 	Team     string    `json:"team,omitempty"`
 	Role     string    `json:"role,omitempty"`
 	How      string    `json:"how,omitempty"`
@@ -587,7 +588,7 @@ func (s *Server) apiLatest(w http.ResponseWriter, r *http.Request) {
 	prefix := q.Get("type")
 	withXML := boolParam(r, "xml")
 	out := []eventView{}
-	for _, m := range s.hub.Cached() {
+	for _, m := range s.mapEvents() {
 		if !s.messageVisible(id, m) {
 			continue
 		}
@@ -597,7 +598,7 @@ func (s *Server) apiLatest(w http.ResponseWriter, r *http.Request) {
 		if uid := q.Get("uid"); uid != "" && m.Event.UID != uid {
 			continue
 		}
-		out = append(out, viewOf(m, withXML))
+		out = append(out, s.mapViewOf(m, withXML))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -775,8 +776,7 @@ func (s *Server) apiChat(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, errors.New("message is required"))
 		return
 	}
-	sender := firstNonEmpty(body.Sender, s.Config().Name)
-	room, roomID := allChatRooms, allChatRooms
+	room, roomID, device := allChatRooms, allChatRooms, ""
 	var dests []cot.Dest
 	if t := strings.TrimSpace(body.To); t != "" && !strings.EqualFold(t, allChatRooms) {
 		if c := s.hub.ByUID(t); c != nil {
@@ -792,8 +792,11 @@ func (s *Server) apiChat(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusNotFound, errors.New("no contact called "+t))
 			return
 		}
+		device = roomID
 	}
-	e := cot.Chat(s.UID(), sender, room, roomID, body.Message, dests)
+	uid, callsign := s.webWriter(id, body.Sender)
+	s.announceWriter(id, uid, callsign, device)
+	e := cot.Chat(uid, callsign, room, roomID, body.Message, dests)
 	m := NewMessage(e, nil, id.In)
 	m.Author = id
 	m.Everyone = id.Admin
@@ -856,7 +859,7 @@ func (s *Server) apiStream(w http.ResponseWriter, r *http.Request) {
 			if format == "xml" {
 				err = conn.WriteText(string(m.XML()))
 			} else {
-				b, _ := json.Marshal(viewOf(m, format == "full"))
+				b, _ := json.Marshal(s.mapViewOf(m, format == "full"))
 				err = conn.WriteText(string(b))
 			}
 			if err != nil {
@@ -912,7 +915,7 @@ func (s *Server) apiEmergencies(w http.ResponseWriter, r *http.Request) {
 		if !s.messageVisible(id, m) {
 			continue
 		}
-		out = append(out, viewOf(m, false))
+		out = append(out, s.mapViewOf(m, false))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
 	writeJSON(w, http.StatusOK, out)

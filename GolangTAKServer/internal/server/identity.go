@@ -413,6 +413,9 @@ func activeList(all []string, inactive []string, dir string) []string {
 	return out
 }
 
+// hasAccount reports whether an account stands behind the sign-in, unlike for guests, the self test and the local control tool.
+func (id *Identity) hasAccount() bool { return id != nil && id.passwordStamp != "" }
+
 func (d *Directory) identityFor(u User, via string) *Identity {
 	in := activeList(u.In, u.Inactive, DirIn)
 	out := activeList(u.Out, u.Inactive, DirOut)
@@ -650,23 +653,24 @@ func (d *Directory) revoke(serial, user string) error {
 	return err
 }
 
-// HasCert reports whether a user of this server holds the certificate.
-func (d *Directory) HasCert(serial string) bool {
-	return slices.ContainsFunc(d.users.All(), func(u User) bool {
-		return slices.ContainsFunc(u.Certs, func(c CertRecord) bool { return strings.EqualFold(c.Serial, serial) })
+// certOwner returns the name of the user who holds a certificate, or nothing.
+func (d *Directory) certOwner(serial string) string {
+	owner := ""
+	d.users.Each(func(name string, u User) bool {
+		if slices.ContainsFunc(u.Certs, func(c CertRecord) bool { return strings.EqualFold(c.Serial, serial) }) {
+			owner = name
+		}
+		return owner == ""
 	})
+	return owner
 }
+
+// HasCert reports whether a user of this server holds the certificate.
+func (d *Directory) HasCert(serial string) bool { return d.certOwner(serial) != "" }
 
 func (d *Directory) RevokeCert(serial string) error {
 	serial = strings.ToLower(serial)
-	owner := ""
-	for _, u := range d.users.All() {
-		for _, c := range u.Certs {
-			if strings.EqualFold(c.Serial, serial) {
-				owner = u.Name
-			}
-		}
-	}
+	owner := d.certOwner(serial)
 	// Revoked first, because changing the account makes the server check its open connections again.
 	err := d.revoke(serial, owner)
 	if owner != "" {

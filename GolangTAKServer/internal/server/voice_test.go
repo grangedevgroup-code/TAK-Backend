@@ -42,7 +42,8 @@ func callVoice(t *testing.T, s *Server, name, password string) (*tls.Conn, bool)
 	for {
 		var head [6]byte
 		if _, err := io.ReadFull(r, head[:]); err != nil {
-			t.Fatalf("%s got no answer: %v", name, err)
+			t.Logf("the connection of %s ended before an answer: %v", name, err)
+			return conn, false
 		}
 		if _, err := io.CopyN(io.Discard, r, int64(binary.BigEndian.Uint32(head[2:]))); err != nil {
 			t.Fatal(err)

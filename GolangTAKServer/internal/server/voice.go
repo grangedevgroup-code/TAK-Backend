@@ -29,6 +29,7 @@ func (s *Server) startVoice() {
 	ms.MaxUsers = vc.MaxUsers
 	ms.Welcome = vc.Welcome
 	ms.Auth = s.voiceAuth
+	ms.Joined = s.refreshVoiceUser
 	ln, err := s.listenTCP(vc.Port)
 	if err != nil {
 		s.log.Error("voice server could not start; change its port under Settings", "port", vc.Port, "err", err)
@@ -69,7 +70,7 @@ func (s *Server) voiceAuth(user, pass, remote string) (*mumble.Identity, error) 
 	if err != nil {
 		return nil, mumble.ErrRejected
 	}
-	return &mumble.Identity{Name: id.Name, Groups: s.identityGroups(id), Admin: id.Admin}, nil
+	return &mumble.Identity{Name: id.Name, Groups: s.identityGroups(id), Admin: id.Admin, Holds: s.signInHolds(id)}, nil
 }
 
 func (s *Server) userNameTaken(name string) bool {

@@ -168,7 +168,6 @@
  "Collecting samples. The chart appears in a few seconds.": "Messwerte werden gesammelt. Das Diagramm erscheint in wenigen Sekunden.",
  "Color": "Farbe",
  "Comma separated.": "Durch Kommas getrennt.",
- "Comma separated. Empty means everyone.": "Durch Kommas getrennt. Leer bedeutet alle.",
  "Comma separated. Empty uses your groups.": "Durch Kommas getrennt. Leer verwendet Ihre Gruppen.",
  "Comma separated. Empty uses your groups. Available:": "Durch Kommas getrennt. Leer verwendet Ihre Gruppen. Verfügbar:",
  "Comma separated; new groups are created. Existing:": "Durch Kommas getrennt; neue Gruppen werden angelegt. Vorhanden:",

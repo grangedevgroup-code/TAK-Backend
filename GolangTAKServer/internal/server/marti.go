@@ -92,9 +92,21 @@ func (s *Server) eventForGroups(groups []string, uid string) *Message {
 	return m
 }
 
+func eventOf(m *Message) *cot.Event {
+	if m == nil {
+		return nil
+	}
+	return m.Event
+}
+
 // mayReadDirect reports whether the caller took part in a message sent to named people.
 func mayReadDirect(id *Identity, readers []string) bool {
-	return id != nil && (id.Admin || slices.ContainsFunc(readers, func(name string) bool { return signedInAs(id, name) }))
+	if id == nil || id.Admin {
+		return id != nil
+	}
+	return slices.ContainsFunc(readers, func(name string) bool {
+		return signedInAs(id, name) || (!id.Anon && name == webReader(id.WebUID()))
+	})
 }
 
 // deviceVisible reports whether the caller shares a group with a device, connected or not.

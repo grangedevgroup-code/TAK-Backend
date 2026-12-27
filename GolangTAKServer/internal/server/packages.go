@@ -108,6 +108,23 @@ func (k PackageKind) known() bool {
 	return k == PackageCert || k == PackageEnroll || k == PackageTCP
 }
 
+// ATAK deletes each certificate file as it imports it, so the settings for the whole app name copies of their own.
+const appWideCopy = "default-"
+
+// apiPorts names the web and enrollment ports, usual ones too because ATAK keeps the ports of the last server it was given.
+func apiPorts(ports Ports) []prefEntry {
+	var out []prefEntry
+	add := func(key string, port int) {
+		if port > 0 {
+			out = append(out, prefString(key, strconv.Itoa(port)))
+		}
+	}
+	add("apiSecureServerPort", ports.HTTPS)
+	add("apiUnsecureServerPort", ports.HTTP)
+	add("apiCertEnrollmentPort", ports.Enroll)
+	return out
+}
+
 func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, string, error) {
 	cfg := s.Config()
 	if host == "" {
@@ -118,7 +135,7 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 	trustName := "truststore-" + safeFileName(strings.ToLower(strings.ReplaceAll(name, " ", "-"))) + "-" + sid + ".p12"
 	prefName := "golangtakserver-" + sid + ".pref"
 	streams := []prefEntry{prefInt("count", 1), prefString("description0", name), prefBool("enabled0", true)}
-	app := []prefEntry{prefBool("displayServerConnectionWidget", true)}
+	app := append([]prefEntry{prefBool("displayServerConnectionWidget", true)}, apiPorts(cfg.Ports)...)
 	var entries []zipEntry
 	switch kind {
 	case PackageTCP:
@@ -143,8 +160,8 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 			prefString("connectString0", fmt.Sprintf("%s:%d:ssl", host, cfg.Ports.TLS)),
 			prefString("caLocation0", "cert/"+trustName),
 			prefString("caPassword0", pw))
-		app = append(app, prefString("caLocation", "cert/"+trustName), prefString("caPassword", pw))
-		entries = append(entries, zipEntry{"certs/" + trustName, trust})
+		app = append(app, prefString("caLocation", "cert/"+appWideCopy+trustName), prefString("caPassword", pw))
+		entries = append(entries, zipEntry{"certs/" + trustName, trust}, zipEntry{"certs/" + appWideCopy + trustName, trust})
 		if kind == PackageEnroll {
 			streams = append(streams,
 				prefBool("enrollForCertificateWithTrust0", true),
@@ -171,8 +188,8 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 			streams = append(streams,
 				prefString("certificateLocation0", "cert/"+userFile),
 				prefString("clientPassword0", pw))
-			app = append(app, prefString("certificateLocation", "cert/"+userFile), prefString("clientPassword", pw))
-			entries = append(entries, zipEntry{"certs/" + userFile, p12})
+			app = append(app, prefString("certificateLocation", "cert/"+appWideCopy+userFile), prefString("clientPassword", pw))
+			entries = append(entries, zipEntry{"certs/" + userFile, p12}, zipEntry{"certs/" + appWideCopy + userFile, p12})
 		}
 	default:
 		return nil, "", fmt.Errorf("unknown package type %q", kind)
@@ -242,6 +259,7 @@ func (s *Server) buildProfile(r *http.Request, enrollment bool, secago int64) ([
 		prefString("updateServerCaLocation", "/storage/emulated/0/atak/cert/"+trustPath[len(folder)+1:]),
 		prefString("updateServerCaPassword", cfg.Certificates.Password),
 	}
+	app = append(app, apiPorts(cfg.Ports)...)
 	profiles := s.profileEntries(enrollment, s.profileCaller(r), secago)
 	if !enrollment && len(profiles.prefs) == 0 && len(profiles.files) == 0 {
 		return nil, nil

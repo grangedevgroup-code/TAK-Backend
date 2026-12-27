@@ -13,7 +13,8 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 )
 
-func (s *Server) missionArchiveBytes(m Mission) ([]byte, error) {
+// missionArchiveBytes packs a mission, where objects it kept no copy of come from what this person's groups may see.
+func (s *Server) missionArchiveBytes(m Mission, id *Identity) ([]byte, error) {
 	var entries []zipEntry
 	var names []string
 	for _, c := range m.Contents {
@@ -29,10 +30,22 @@ func (s *Server) missionArchiveBytes(m Mission) ([]byte, error) {
 		entries = append(entries, zipEntry{name, data})
 		names = append(names, name)
 	}
+	kept := map[string][]byte{}
+	var missing []string
 	for _, it := range m.Items {
 		if x, ok := s.missions.CoT(m.Name, it.UID); ok {
+			kept[it.UID] = []byte(x)
+		} else {
+			missing = append(missing, it.UID)
+		}
+	}
+	for uid, e := range s.missionCopies(id, missing) {
+		kept[uid] = e.XML()
+	}
+	for _, it := range m.Items {
+		if x := kept[it.UID]; x != nil {
 			name := "cot/" + safeFileName(it.UID) + ".cot"
-			entries = append(entries, zipEntry{name, []byte(x)})
+			entries = append(entries, zipEntry{name, x})
 			names = append(names, name)
 		}
 	}
@@ -53,7 +66,7 @@ func (s *Server) missionSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "empty contacts array"})
 		return
 	}
-	data, err := s.missionArchiveBytes(m)
+	data, err := s.missionArchiveBytes(m, identityOf(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -81,7 +94,7 @@ func (s *Server) missionSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hash := res.Hash
-	url := s.contentURL(r, res.UID)
+	url := s.offeredFileURL(r, res.UID)
 	e := cot.New(hash, "b-f-t-r", "h-e", 10*time.Minute)
 	e.Point.Hae = 0
 	e.Detail.AddNew(

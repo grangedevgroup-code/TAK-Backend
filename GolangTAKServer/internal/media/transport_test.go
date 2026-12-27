@@ -411,8 +411,8 @@ func TestRTSPPublishOverUDP(t *testing.T) {
 }
 
 func TestRTSPServerRefusals(t *testing.T) {
-	srv, reg, addr := startServer(t, func(user, pass string, publish bool, path, remote string) (string, error) {
-		return "", ErrForbidden
+	srv, reg, addr := startServer(t, func(user, pass string, publish bool, path, remote string) (Access, error) {
+		return Access{}, ErrForbidden
 	}, 0)
 	desc, _ := ParseSDP(testSDP())
 	if _, err := reg.Publish("cam", desc, "pilot", "test"); err != nil {

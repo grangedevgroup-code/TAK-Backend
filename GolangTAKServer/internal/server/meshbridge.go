@@ -197,15 +197,25 @@ func (s *Server) startMeshtastic() {
 	}
 }
 
-func (b *meshBridge) auth(clientID, user, pass string, remote net.Addr) bool {
+func (b *meshBridge) auth(clientID, user, pass string, remote net.Addr) (func() bool, bool) {
 	if b.cfg.BrokerAnonymous {
-		return true
+		return nil, true
 	}
 	if user == "" {
-		return false
+		return nil, false
 	}
-	_, err := b.s.dir.CheckPassword(remoteIP(remote.String()), user, pass)
-	return err == nil
+	id, err := b.s.dir.CheckPassword(remoteIP(remote.String()), user, pass)
+	if err != nil {
+		return nil, false
+	}
+	return b.s.signInHolds(id), true
+}
+
+// refreshRadios ends the radio connections whose sign-in no longer counts.
+func (s *Server) refreshRadios() {
+	if s.mesh != nil && s.mesh.broker != nil {
+		s.mesh.broker.EndRefused()
+	}
 }
 
 func (b *meshBridge) status() MeshStatus {

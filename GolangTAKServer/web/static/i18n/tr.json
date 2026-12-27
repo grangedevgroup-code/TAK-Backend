@@ -291,7 +291,6 @@
  "Color attribute": "Renk özniteliği",
  "Comma separated, without the dot.": "Virgülle ayrılmış, nokta olmadan.",
  "Comma separated.": "Virgülle ayrılmış.",
- "Comma separated. Empty means everyone.": "Virgülle ayrılmış. Boş herkes demektir.",
  "Comma separated. Empty uses your groups.": "Virgülle ayrılmış. Boş bırakılırsa gruplarınız kullanılır.",
  "Comma separated. Empty uses your groups. Available:": "Virgülle ayrılmış. Boş bırakılırsa gruplarınız kullanılır. Mevcut:",
  "Comma separated. Empty uses your groups. Available: {x}": "Virgülle ayrılmış. Boş bırakılırsa gruplarınız kullanılır. Mevcut: {x}",

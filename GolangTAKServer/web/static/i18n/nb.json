@@ -291,7 +291,6 @@
  "Color attribute": "Fargeattributt",
  "Comma separated, without the dot.": "Kommaseparert, uten punktum.",
  "Comma separated.": "Kommaseparert.",
- "Comma separated. Empty means everyone.": "Kommaseparert. Tomt betyr alle.",
  "Comma separated. Empty uses your groups.": "Kommaseparert. Tomt bruker gruppene dine.",
  "Comma separated. Empty uses your groups. Available:": "Kommaseparert. Tomt bruker gruppene dine. Tilgjengelige:",
  "Comma separated. Empty uses your groups. Available: {x}": "Kommaseparert. Tomt bruker gruppene dine. Tilgjengelige: {x}",

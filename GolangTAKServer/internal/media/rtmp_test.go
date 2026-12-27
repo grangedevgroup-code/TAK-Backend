@@ -158,11 +158,11 @@ func aacFrame(data []byte) []byte { return append([]byte{0xaf, 1}, data...) }
 
 func TestRTMPPublishReachesViewers(t *testing.T) {
 	_, reg, addr := startRTMP(t, func(s *RTMPServer) {
-		s.Auth = func(user, pass string, publish bool, path, remote string) (string, error) {
+		s.Auth = func(user, pass string, publish bool, path, remote string) (Access, error) {
 			if user != "pilot" || pass != "secret" || !publish {
-				return "", ErrForbidden
+				return Access{}, ErrForbidden
 			}
-			return user, nil
+			return Access{User: user}, nil
 		}
 	})
 	p := dialRTMP(t, addr)
@@ -244,7 +244,9 @@ func TestRTMPPublishReachesViewers(t *testing.T) {
 
 func TestRTMPRefusals(t *testing.T) {
 	_, _, addr := startRTMP(t, func(s *RTMPServer) {
-		s.Auth = func(user, pass string, publish bool, path, remote string) (string, error) { return "", ErrUnauthorized }
+		s.Auth = func(user, pass string, publish bool, path, remote string) (Access, error) {
+			return Access{}, ErrUnauthorized
+		}
 	})
 	for key, want := range map[string]string{"cam": "NetStream.Publish.Unauthorized", "../../etc": "NetStream.Publish.BadName"} {
 		p := dialRTMP(t, addr)

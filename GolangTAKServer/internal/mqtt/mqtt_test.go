@@ -61,7 +61,9 @@ func startBroker(t *testing.T, b *Broker) string {
 func TestBrokerAndClient(t *testing.T) {
 	got := make(chan Message, 10)
 	b := &Broker{
-		Auth: func(id, user, pass string, _ net.Addr) bool { return user == "node" && pass == "secret" },
+		Auth: func(id, user, pass string, _ net.Addr) (func() bool, bool) {
+			return nil, user == "node" && pass == "secret"
+		},
 		OnPublish: func(m Message) {
 			got <- m
 		},

@@ -109,6 +109,7 @@ type Client struct {
 	Connected  time.Time
 	Relay      bool
 	ident      atomic.Pointer[Identity]
+	rightsMu   sync.Mutex
 	mu         sync.Mutex
 	info       ClientInfo
 	lastSA     *Message

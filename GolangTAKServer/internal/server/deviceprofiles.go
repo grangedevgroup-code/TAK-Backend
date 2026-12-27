@@ -661,7 +661,7 @@ func (s *Server) pushPackage(
 		return res, err
 	}
 	hash := res.Hash
-	url := s.contentURL(r, res.UID)
+	url := s.offeredFileURL(r, res.UID)
 	e := cot.New(cot.NewUID(), "b-f-t-r", "h-e", 10*time.Minute)
 	e.Point.Hae = 0
 	e.Detail.AddNew(

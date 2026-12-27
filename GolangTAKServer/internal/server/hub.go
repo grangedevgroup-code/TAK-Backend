@@ -53,6 +53,9 @@ type Hub struct {
 	Filter      func(m *Message) bool
 	OnOffline   func(dest cot.Dest, m *Message)
 	OnRemove    func(c *Client)
+	// OnAlert and OnAlertEnd are called in order while the alerts are locked.
+	OnAlert    func(m *Message)
+	OnAlertEnd func(uid string)
 }
 
 func NewHub(srv *Server, log *slog.Logger, queueLen, maxClients, cacheLimit int) *Hub {
@@ -412,12 +415,12 @@ func (h *Hub) address(m *Message) {
 		}
 	}
 	m.direct, m.readers = false, nil
-	for _, d := range m.Event.Dests() {
-		if !toPerson(d) {
-			continue
-		}
+	people, _ := recipients(m.Event)
+	for _, d := range people {
 		m.direct = true
-		if c := h.ByUID(d.UID); c != nil {
+		if isWebUID(d.UID) {
+			m.readers = append(m.readers, webReader(d.UID))
+		} else if c := h.ByUID(d.UID); c != nil {
 			add(c.Identity())
 		} else if c := h.ByCallsign(d.Callsign); c != nil {
 			add(c.Identity())
@@ -446,7 +449,6 @@ func (h *Hub) Publish(m *Message) {
 	if h.OnCoT != nil {
 		h.OnCoT(m)
 	}
-	h.notifySubs(m)
 	if e.IsDelete() {
 		for _, l := range e.Links() {
 			if l.UID != "" {
@@ -458,12 +460,14 @@ func (h *Hub) Publish(m *Message) {
 	if e.Is("b-a-") {
 		if e.EmergencyCancel() {
 			h.clearAlert(m, e.UID)
+			for _, l := range e.Links() {
+				h.clearAlert(m, l.UID)
+			}
 		} else if e.IsEmergency() {
-			h.emu.Lock()
-			h.emergency[e.UID] = m
-			h.emu.Unlock()
+			h.raiseAlert(m)
 		}
 	}
+	h.notifySubs(m)
 	explicit, missions := recipients(e)
 	if len(missions) > 0 && h.OnMissions != nil {
 		h.OnMissions(m, missions)
@@ -483,9 +487,13 @@ func (h *Hub) Publish(m *Message) {
 	h.broadcast(m)
 }
 
-// recipients returns the people and the missions an event is addressed to.
+// recipients returns the people and the missions an event is addressed to, where an answer to somebody on the web page never means a device of the same name.
 func recipients(e *cot.Event) (people, missions []cot.Dest) {
+	webUID := webRecipient(e)
 	for _, d := range e.Dests() {
+		if webUID != "" && d.UID == "" && d.Callsign != "" {
+			d = cot.Dest{UID: webUID}
+		}
 		if d.ToMission() {
 			missions = append(missions, d)
 		}
@@ -507,20 +515,6 @@ func (h *Hub) clearStored(m *Message, uid string) {
 	if mayClear(m, h.cache[uid]) {
 		delete(h.cache, uid)
 	}
-}
-
-func (h *Hub) clearAlert(m *Message, uid string) {
-	h.emu.Lock()
-	defer h.emu.Unlock()
-	if mayClear(m, h.emergency[uid]) {
-		delete(h.emergency, uid)
-	}
-}
-
-func (h *Hub) cancelEmergency(uid string) {
-	h.emu.Lock()
-	delete(h.emergency, uid)
-	h.emu.Unlock()
 }
 
 func (h *Hub) visible(c *Client, m *Message) bool {
@@ -676,18 +670,7 @@ func (h *Hub) Replay(c *Client, mode string, limit int) int {
 }
 
 func (h *Hub) RepeatEmergencies() {
-	now := time.Now()
-	h.emu.Lock()
-	var list []*Message
-	for k, m := range h.emergency {
-		if m.Event.IsStale(now) {
-			delete(h.emergency, k)
-			continue
-		}
-		list = append(list, m)
-	}
-	h.emu.Unlock()
-	for _, m := range list {
+	for _, m := range h.Emergencies() {
 		people, missions := recipients(m.Event)
 		if len(people) > 0 {
 			h.deliverExplicit(m, people)
@@ -709,6 +692,7 @@ func (h *Hub) Emergencies() []*Message {
 
 func (h *Hub) Prune() {
 	now := time.Now()
+	h.endAbandonedAlerts(now)
 	h.cmu.Lock()
 	for k, m := range h.cache {
 		if m.Event.IsStale(now) {

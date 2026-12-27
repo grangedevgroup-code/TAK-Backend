@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +29,15 @@ var (
 	ErrForbidden    = errors.New("forbidden")
 )
 
-type AuthFunc func(user, pass string, publish bool, path, remote string) (string, error)
+// Access is who signed in to a stream and whether that sign-in still counts, which is asked again when accounts change.
+type Access struct {
+	User  string
+	Holds func() bool
+}
+
+func (a Access) ended() bool { return a.Holds != nil && !a.Holds() }
+
+type AuthFunc func(user, pass string, publish bool, path, remote string) (Access, error)
 
 type Server struct {
 	Registry    *Registry
@@ -44,6 +53,7 @@ type Server struct {
 	mu       sync.Mutex
 	conns    map[*rtspConn]struct{}
 	udpPubs  map[string]udpRoute
+	open     map[*session]struct{}
 	closed   bool
 	listener []net.Listener
 	wg       sync.WaitGroup
@@ -72,7 +82,7 @@ type session struct {
 	tracks  map[int]*sessTrack
 	stream  *Stream
 	sub     *Subscriber
-	user    string
+	access  Access
 	playing bool
 }
 
@@ -82,9 +92,9 @@ type rtspConn struct {
 	br       *bufio.Reader
 	wmu      sync.Mutex
 	bw       *bufio.Writer
-	user     string
 	announce *Description
 	annPath  string
+	annBy    Access
 	sessions map[string]*session
 	channels map[int]udpRoute
 }
@@ -99,6 +109,7 @@ func NewServer(reg *Registry, log *slog.Logger) *Server {
 		IdleTimeout: 2 * time.Minute,
 		conns:       map[*rtspConn]struct{}{},
 		udpPubs:     map[string]udpRoute{},
+		open:        map[*session]struct{}{},
 	}
 }
 
@@ -193,6 +204,18 @@ func (s *Server) Serve(ln net.Listener) error {
 	}
 }
 
+// EndRefused closes the connections of everybody whose sign-in no longer counts for the stream they send or watch.
+func (s *Server) EndRefused() {
+	s.mu.Lock()
+	open := slices.Collect(maps.Keys(s.open))
+	s.mu.Unlock()
+	for _, sess := range open {
+		if sess.access.ended() {
+			sess.conn.nc.Close()
+		}
+	}
+}
+
 func (s *Server) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -280,27 +303,24 @@ func (c *rtspConn) serve() {
 	}
 }
 
-func (c *rtspConn) authorize(req *Request, publish bool, path string) (bool, error) {
+func (c *rtspConn) authorize(req *Request, publish bool, path string) (Access, bool, error) {
 	if c.s.Auth == nil {
-		return true, nil
+		return Access{}, true, nil
 	}
 	user, pass, _ := basicAuth(req.Get("authorization"))
-	name, err := c.s.Auth(user, pass, publish, path, c.nc.RemoteAddr().String())
+	access, err := c.s.Auth(user, pass, publish, path, c.nc.RemoteAddr().String())
 	if err == nil {
-		if name != "" {
-			c.user = name
-		}
-		return true, nil
+		return access, true, nil
 	}
 	if errors.Is(err, ErrUnauthorized) {
-		return false, c.respond(
+		return Access{}, false, c.respond(
 			req,
 			statusUnauthorized,
 			map[string]string{"WWW-Authenticate": `Basic realm="GolangTAKServer"`},
 			nil,
 		)
 	}
-	return false, c.respond(req, statusForbidden, nil, nil)
+	return Access{}, false, c.respond(req, statusForbidden, nil, nil)
 }
 
 func (c *rtspConn) sessionFor(req *Request) *session {
@@ -373,7 +393,7 @@ func (c *rtspConn) describe(req *Request) error {
 		return c.respond(req, statusBadRequest, nil, nil)
 	}
 	p, _ = splitControl(p)
-	if ok, err := c.authorize(req, false, p); !ok {
+	if _, ok, err := c.authorize(req, false, p); !ok {
 		return err
 	}
 	st, ok := c.s.Registry.Get(p)
@@ -397,7 +417,8 @@ func (c *rtspConn) announceReq(req *Request) error {
 	if p, err = CleanPath(p); err != nil {
 		return c.respond(req, statusBadRequest, nil, nil)
 	}
-	if ok, err := c.authorize(req, true, p); !ok {
+	access, ok, err := c.authorize(req, true, p)
+	if !ok {
 		return err
 	}
 	desc, err := ParseSDP(req.Body)
@@ -407,7 +428,7 @@ func (c *rtspConn) announceReq(req *Request) error {
 	if _, busy := c.s.Registry.Get(p); busy {
 		return c.respond(req, statusNotEnoughBandwidth, nil, nil)
 	}
-	c.announce, c.annPath = desc, p
+	c.announce, c.annPath, c.annBy = desc, p, access
 	return c.respond(req, statusOK, nil, nil)
 }
 
@@ -453,19 +474,27 @@ func (c *rtspConn) setup(req *Request) error {
 		}
 		sess = &session{id: newID(8), conn: c, tracks: map[int]*sessTrack{}}
 		if c.announce != nil && (strings.HasPrefix(full, c.annPath+"/") || full == c.annPath) {
-			sess.publish, sess.desc, sess.path = true, c.announce, c.annPath
+			sess.publish, sess.desc, sess.path, sess.access = true, c.announce, c.annPath, c.annBy
 		} else {
 			p, _ := splitControl(full)
-			if ok, err := c.authorize(req, false, p); !ok {
+			access, ok, err := c.authorize(req, false, p)
+			if !ok {
 				return err
 			}
 			st, ok := c.s.Registry.Get(p)
 			if !ok {
 				return c.respond(req, statusNotFound, nil, nil)
 			}
-			sess.path, sess.desc, sess.stream = st.Name, st.Desc, st
+			sess.path, sess.desc, sess.stream, sess.access = st.Name, st.Desc, st, access
 		}
-		sess.user = c.user
+		c.s.mu.Lock()
+		c.s.open[sess] = struct{}{}
+		c.s.mu.Unlock()
+		// The account may have changed after the sign-in and before this session was listed.
+		if sess.access.ended() {
+			c.s.closeSession(sess)
+			return c.respond(req, statusForbidden, nil, nil)
+		}
 		c.sessions[sess.id] = sess
 	}
 	if sess.playing || (sess.publish && sess.stream != nil) {
@@ -511,7 +540,7 @@ func (c *rtspConn) record(req *Request) error {
 	st, err := c.s.Registry.Publish(
 		sess.path,
 		sess.desc,
-		firstNonEmpty(sess.user, "anonymous"),
+		firstNonEmpty(sess.access.User, "anonymous"),
 		"rtsp "+c.nc.RemoteAddr().String(),
 	)
 	if err != nil {
@@ -594,6 +623,9 @@ func (c *rtspConn) forward(stream *Stream, tracks map[int]*sessTrack, sub *Subsc
 }
 
 func (s *Server) closeSession(sess *session) {
+	s.mu.Lock()
+	delete(s.open, sess)
+	s.mu.Unlock()
 	if sess.publish {
 		s.mu.Lock()
 		for k, r := range s.udpPubs {

@@ -291,7 +291,6 @@
  "Color attribute": "Väriattribuutti",
  "Comma separated, without the dot.": "Pilkuilla erotettuina, ilman pistettä.",
  "Comma separated.": "Pilkuilla erotettuina.",
- "Comma separated. Empty means everyone.": "Pilkuilla erotettuina. Tyhjä tarkoittaa kaikkia.",
  "Comma separated. Empty uses your groups.": "Pilkuilla erotettuina. Tyhjä käyttää omia ryhmiäsi.",
  "Comma separated. Empty uses your groups. Available:": "Pilkuilla erotettuina. Tyhjä käyttää omia ryhmiäsi. Saatavilla:",
  "Comma separated. Empty uses your groups. Available: {x}": "Pilkuilla erotettuina. Tyhjä käyttää omia ryhmiäsi. Saatavilla: {x}",

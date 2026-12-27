@@ -982,6 +982,7 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 	creator := s.callerUID(r)
 	var newRes []Resource
 	var newItems []MissionItem
+	copies := s.missionCopies(id, body.UIDs)
 	for _, h := range body.Hashes {
 		if _, ok := s.visibleFile(identityOf(r), h); !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no file with hash " + h})
@@ -1006,7 +1007,7 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 			if x.item(uid) != nil {
 				continue
 			}
-			it := newMissionItem(uid, creator, s.visibleEvent(id, uid))
+			it := newMissionItem(uid, creator, copies[uid])
 			x.Items = append(x.Items, it)
 			ic := it
 			x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: creator, ContentUID: uid, Item: &ic})
@@ -1019,8 +1020,10 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, it := range newItems {
-		if c := s.visibleEvent(id, it.UID); c != nil {
-			s.missions.SetCoT(m.Name, it.UID, c.XML())
+		if e := copies[it.UID]; e != nil {
+			if err := s.missions.SetCoT(m.Name, it.UID, e.XML()); err != nil {
+				s.log.Error("could not save a mission's copy of an object", "mission", m.Name, "uid", it.UID, "err", err)
+			}
 		}
 	}
 	for _, res := range newRes {
@@ -1032,13 +1035,35 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{s.missionJSON(m, missionOpts{})}))
 }
 
-// newMissionItem describes an object for a mission, with details from its live event when there is one.
-func newMissionItem(uid, creator string, live *Message) MissionItem {
+// newMissionItem describes an object for a mission, with details from its newest event when there is one.
+func newMissionItem(uid, creator string, e *cot.Event) MissionItem {
 	it := MissionItem{UID: uid, CreatorUID: creator, Added: time.Now().UTC()}
-	if live != nil {
-		fillItem(&it, live.Event)
+	if e != nil {
+		fillItem(&it, e)
 	}
 	return it
+}
+
+// missionCopies returns the newest events of objects from live traffic or else history, without those sent to named people because a mission shows its objects to all its members.
+func (s *Server) missionCopies(id *Identity, uids []string) map[string]*cot.Event {
+	out := map[string]*cot.Event{}
+	var stored []string
+	for _, uid := range uids {
+		if live := s.visibleEvent(id, uid); live != nil && !live.direct {
+			out[uid] = live.Event
+		} else {
+			stored = append(stored, uid)
+		}
+	}
+	if len(stored) == 0 {
+		return out
+	}
+	mayRead := s.historyFilter(id)
+	forEverybodyInAGroup := func(a historyAudience) bool { return !a.direct && (mayRead == nil || mayRead(a)) }
+	for _, e := range s.history.Query(historyQuery{UIDs: stored, Latest: true, Can: forEverybodyInAGroup}) {
+		out[e.UID] = e
+	}
+	return out
 }
 
 func fillItem(it *MissionItem, e *cot.Event) {
@@ -1890,7 +1915,7 @@ func (s *Server) missionArchive(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data, err := s.missionArchiveBytes(m)
+	data, err := s.missionArchiveBytes(m, identityOf(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

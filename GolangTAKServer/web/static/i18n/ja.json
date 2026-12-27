@@ -291,7 +291,6 @@
  "Color attribute": "色の属性",
  "Comma separated, without the dot.": "カンマ区切り、ドットなし。",
  "Comma separated.": "カンマ区切り。",
- "Comma separated. Empty means everyone.": "カンマ区切り。空欄はすべてを意味します。",
  "Comma separated. Empty uses your groups.": "カンマ区切り。空欄の場合はあなたのグループを使用します。",
  "Comma separated. Empty uses your groups. Available:": "カンマ区切り。空欄の場合はあなたのグループを使用します。利用可能:",
  "Comma separated. Empty uses your groups. Available: {x}": "カンマ区切り。空欄の場合はあなたのグループを使用します。利用可能: {x}",

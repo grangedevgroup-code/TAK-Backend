@@ -28,7 +28,9 @@ func startUpstream(t *testing.T, port int, published chan<- mqtt.Message) (*mqtt
 		t.Fatal(err)
 	}
 	b := &mqtt.Broker{
-		Auth:      func(_, user, pass string, _ net.Addr) bool { return user == "gate" && pass == meshSecret },
+		Auth: func(_, user, pass string, _ net.Addr) (func() bool, bool) {
+			return nil, user == "gate" && pass == meshSecret
+		},
 		OnPublish: func(m mqtt.Message) { published <- m },
 	}
 	go b.Serve(ln)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -30,7 +31,8 @@ type Message struct {
 }
 
 type Broker struct {
-	Auth      func(clientID, username, password string, remote net.Addr) bool
+	// Auth reports whether a client may connect, with a check whether its sign-in still counts later or nil when it always does.
+	Auth      func(clientID, username, password string, remote net.Addr) (holds func() bool, ok bool)
 	OnPublish func(m Message)
 	Log       *slog.Logger
 	MaxPacket int
@@ -46,11 +48,13 @@ type session struct {
 	conn net.Conn
 	id   string
 	user string
-	mu   sync.Mutex
-	subs []string
-	out  chan []byte
-	done chan struct{}
-	once sync.Once
+	// holds reports whether the sign-in still counts, or is nil when it always does.
+	holds func() bool
+	mu    sync.Mutex
+	subs  []string
+	out   chan []byte
+	done  chan struct{}
+	once  sync.Once
 }
 
 func (b *Broker) logger() *slog.Logger {
@@ -93,6 +97,20 @@ func (b *Broker) Close() {
 	}
 	b.mu.RUnlock()
 	b.wg.Wait()
+}
+
+func (s *session) ended() bool { return s.holds != nil && !s.holds() }
+
+// EndRefused closes the connections of everybody whose sign-in no longer counts.
+func (b *Broker) EndRefused() {
+	b.mu.RLock()
+	open := slices.Collect(maps.Keys(b.sessions))
+	b.mu.RUnlock()
+	for _, s := range open {
+		if s.ended() {
+			s.close()
+		}
+	}
 }
 
 func (b *Broker) Clients() int {
@@ -217,19 +235,25 @@ func (b *Broker) handle(c net.Conn) {
 		c.Close()
 		return
 	}
-	if b.Auth != nil && !b.Auth(clientID, user, pass, c.RemoteAddr()) {
+	var holds func() bool
+	ok := true
+	if b.Auth != nil {
+		holds, ok = b.Auth(clientID, user, pass, c.RemoteAddr())
+	}
+	if !ok {
 		c.Write(encode(typeConnack, 0, []byte{0, 5}))
 		b.logger().Warn("mqtt client refused", "client", clientID, "user", user, "remote", c.RemoteAddr())
 		c.Close()
 		return
 	}
 	s := &session{
-		b:    b,
-		conn: c,
-		id:   clientID,
-		user: user,
-		out:  make(chan []byte, sessionQueue),
-		done: make(chan struct{}),
+		b:     b,
+		conn:  c,
+		id:    clientID,
+		user:  user,
+		holds: holds,
+		out:   make(chan []byte, sessionQueue),
+		done:  make(chan struct{}),
 	}
 	b.mu.Lock()
 	if b.sessions == nil {
@@ -243,6 +267,10 @@ func (b *Broker) handle(c net.Conn) {
 		b.mu.Unlock()
 		s.close()
 	}()
+	// The account may have changed after the sign-in and before this session was listed.
+	if s.ended() {
+		return
+	}
 	go s.writer()
 	s.send(encode(typeConnack, 0, []byte{0, 0}))
 	b.logger().Info("mqtt client connected", "client", clientID, "user", user, "remote", c.RemoteAddr())

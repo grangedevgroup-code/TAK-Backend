@@ -328,6 +328,7 @@ func (h *History) days(start, end time.Time) []string {
 
 type historyQuery struct {
 	UID    string
+	UIDs   []string
 	Type   string
 	Start  time.Time
 	End    time.Time
@@ -366,7 +367,7 @@ func (h *History) newestOfEach(files []string, q historyQuery) []*cot.Event {
 				found[uid] = e
 			}
 		}
-		if q.UID != "" && len(found) > 0 {
+		if wanted := len(q.wanted()); wanted > 0 && len(found) == wanted {
 			break
 		}
 	}
@@ -389,11 +390,11 @@ func (h *History) readDay(name string, q historyQuery, visit func(*cot.Event)) {
 		return
 	}
 	defer f.Close()
-	needle := []byte(`"u":` + mustJSON(q.UID))
+	wanted := q.wanted()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64<<10), 16<<20)
 	for sc.Scan() {
-		if q.UID != "" && !bytes.Contains(sc.Bytes(), needle) {
+		if len(wanted) > 0 && !wanted[storedUID(sc.Bytes())] {
 			continue
 		}
 		if e := q.match(sc.Bytes()); e != nil {
@@ -405,10 +406,29 @@ func (h *History) readDay(name string, q historyQuery, visit func(*cot.Event)) {
 	}
 }
 
+// wanted returns the uids a query asks for as they are written in history files, or nothing when it asks for all.
+func (q historyQuery) wanted() map[string]bool {
+	out := make(map[string]bool, len(q.UIDs)+1)
+	for _, uid := range q.UIDs {
+		out[mustJSON(uid)] = true
+	}
+	if q.UID != "" {
+		out[mustJSON(q.UID)] = true
+	}
+	return out
+}
+
+// storedUID cuts the uid out of a stored line, which is much faster than decoding the whole line.
+func storedUID(line []byte) string {
+	_, rest, _ := bytes.Cut(line, []byte(`,"u":`))
+	uid, _, _ := bytes.Cut(rest, []byte(`,"y":`))
+	return string(uid)
+}
+
 // match returns the event of a stored line, or nil when the line does not answer the query.
 func (q historyQuery) match(line []byte) *cot.Event {
 	var hl historyLine
-	if json.Unmarshal(line, &hl) != nil || (q.UID != "" && hl.U != q.UID) || !strings.HasPrefix(hl.Y, q.Type) {
+	if json.Unmarshal(line, &hl) != nil || !strings.HasPrefix(hl.Y, q.Type) {
 		return nil
 	}
 	t, _ := cot.ParseTime(hl.T)

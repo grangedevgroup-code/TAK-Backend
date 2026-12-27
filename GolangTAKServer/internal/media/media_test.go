@@ -205,14 +205,14 @@ func waitStream(t *testing.T, reg *Registry, name string) *Stream {
 }
 
 func TestRTSPAuth(t *testing.T) {
-	auth := func(user, pass string, publish bool, path, remote string) (string, error) {
+	auth := func(user, pass string, publish bool, path, remote string) (Access, error) {
 		if user == "" {
-			return "", ErrUnauthorized
+			return Access{}, ErrUnauthorized
 		}
 		if user != "pilot" || pass != "secret" {
-			return "", ErrForbidden
+			return Access{}, ErrForbidden
 		}
-		return user, nil
+		return Access{User: user}, nil
 	}
 	_, reg, addr := startServer(t, auth, 0)
 	c, err := Dial(context.Background(), "rtsp://"+addr+"/uas", nil)
@@ -575,11 +575,11 @@ func TestFFmpegRTMP(t *testing.T) {
 	}
 	reg := NewRegistry()
 	srv := NewRTMPServer(reg)
-	srv.Auth = func(user, pass string, publish bool, path, remote string) (string, error) {
+	srv.Auth = func(user, pass string, publish bool, path, remote string) (Access, error) {
 		if user != "pilot" || pass != "pw" {
-			return "", ErrForbidden
+			return Access{}, ErrForbidden
 		}
-		return user, nil
+		return Access{User: user}, nil
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

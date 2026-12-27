@@ -291,7 +291,6 @@
  "Color attribute": "Värvi atribuut",
  "Comma separated, without the dot.": "Komadega eraldatud, ilma punktita.",
  "Comma separated.": "Komadega eraldatud.",
- "Comma separated. Empty means everyone.": "Komadega eraldatud. Tühi tähendab kõiki.",
  "Comma separated. Empty uses your groups.": "Komadega eraldatud. Tühi kasutab sinu rühmi.",
  "Comma separated. Empty uses your groups. Available:": "Komadega eraldatud. Tühi kasutab sinu rühmi. Saadaval:",
  "Comma separated. Empty uses your groups. Available: {x}": "Komadega eraldatud. Tühi kasutab sinu rühmi. Saadaval: {x}",

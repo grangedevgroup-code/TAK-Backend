@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/media"
@@ -18,6 +19,8 @@ import (
 const (
 	relayRetryPause   = 200 * time.Millisecond
 	relayWriteTimeout = 15 * time.Second
+	// viewerCheckEvery is how soon a video on the web page ends after its viewer lost access.
+	viewerCheckEvery = 2 * time.Second
 )
 
 type VideoServerConfig struct {
@@ -59,6 +62,14 @@ type liveVideo struct {
 	recorders sync.Map
 	// publisherGroups holds the groups of everyone who signed in to publish, by user name.
 	publisherGroups sync.Map
+	rtmp            atomic.Pointer[media.RTMPServer]
+}
+
+func (lv *liveVideo) stream(path string) (*media.Stream, bool) {
+	if lv == nil {
+		return nil, false
+	}
+	return lv.reg.Get(path)
 }
 
 func (s *Server) startLiveVideo() error {
@@ -128,6 +139,7 @@ func (s *Server) startLiveVideo() error {
 			rtmp.Auth = s.rtspAuth
 			rtmp.Log = s.log
 			rtmp.MaxConns = s.Config().Limits.MaxClients
+			lv.rtmp.Store(rtmp)
 			go rtmp.Serve(ln)
 			s.log.Info("video server listening", "rtmp", video.RTMPPort)
 		}
@@ -151,29 +163,6 @@ func (s *Server) startLiveVideo() error {
 type closerFunc func() error
 
 func (f closerFunc) Close() error { return f() }
-
-func (s *Server) rtspAuth(user, pass string, publish bool, path, remote string) (string, error) {
-	vc := s.Config().Video
-	if user == "" {
-		if (publish && vc.AnonymousPublish) || (!publish && vc.PublicViewing) {
-			return "", nil
-		}
-		return "", media.ErrUnauthorized
-	}
-	id, err := s.dir.CheckPassword(remoteIP(remote), user, pass)
-	if err != nil {
-		return "", media.ErrForbidden
-	}
-	if s.live == nil {
-		return id.Name, nil
-	}
-	if publish {
-		s.live.publisherGroups.Store(id.Name, s.identityGroups(id))
-	} else if st, ok := s.live.reg.Get(path); ok && !s.streamVisible(id, st) {
-		return "", media.ErrForbidden
-	}
-	return id.Name, nil
-}
 
 func (s *Server) streamGroups(st *media.Stream) []string {
 	if v, ok := st.Meta("groups"); ok {
@@ -201,7 +190,7 @@ func streamFeedUID(name string) string {
 
 func (s *Server) onStreamPublish(st *media.Stream) {
 	var groups []string
-	if strings.HasPrefix(st.Source, "pull ") || strings.HasPrefix(st.Source, "udp ") {
+	if isPulled(st) {
 		for _, src := range s.Config().Video.Sources {
 			if p, _ := media.CleanPath(firstNonEmpty(src.Path, src.Name)); p == st.Name {
 				groups = src.Groups
@@ -441,7 +430,7 @@ func (s *Server) apiLiveStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	switch {
 	case file == "live.mp4":
-		s.serveLiveMP4(w, r, l)
+		s.serveLiveMP4(w, r, l, st.Name)
 	case file == "index.m3u8":
 		pl, ok := l.Playlist()
 		deadline := time.Now().Add(6 * time.Second)
@@ -476,7 +465,7 @@ func (s *Server) apiLiveStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) serveLiveMP4(w http.ResponseWriter, r *http.Request, l *media.Live) {
+func (s *Server) serveLiveMP4(w http.ResponseWriter, r *http.Request, l *media.Live, path string) {
 	rc := http.NewResponseController(w)
 	rc.SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", fmt.Sprintf(`video/mp4; codecs="%s"`, l.Codec()))
@@ -489,12 +478,19 @@ func (s *Server) serveLiveMP4(w http.ResponseWriter, r *http.Request, l *media.L
 	v := l.Watch()
 	defer l.Unwatch(v)
 	ctx := r.Context()
+	id := identityOf(r)
+	check := time.NewTicker(viewerCheckEvery)
+	defer check.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-v.Done:
 			return
+		case <-check.C:
+			if !s.mayGoOnWatching(id, path) {
+				return
+			}
 		case frag := <-v.C:
 			rc.SetWriteDeadline(time.Now().Add(relayWriteTimeout))
 			if _, err := w.Write(frag); err != nil {
@@ -505,6 +501,18 @@ func (s *Server) serveLiveMP4(w http.ResponseWriter, r *http.Request, l *media.L
 			}
 		}
 	}
+}
+
+// mayGoOnWatching reports whether somebody who opened a stream on the web page may still see it.
+func (s *Server) mayGoOnWatching(id *Identity, path string) bool {
+	if id.hasAccount() {
+		now, err := s.refreshed(id)
+		if err != nil {
+			return false
+		}
+		id = now
+	}
+	return s.maySeeStream(id, path)
 }
 
 func (s *Server) apiStreamStop(w http.ResponseWriter, r *http.Request) {

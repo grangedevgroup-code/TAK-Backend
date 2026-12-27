@@ -222,7 +222,7 @@ func (s *Server) serveStreamInput(conn net.Conn, kind string, in *InputConfig, i
 		c.SetIdentity(s.dir.Anonymous())
 		c.authed.Store(true)
 	}
-	if !s.hub.Add(c) {
+	if !s.admit(c) {
 		s.log.Warn("connection refused: client limit reached", "remote", remote)
 		conn.Close()
 		return
@@ -382,7 +382,9 @@ func (s *Server) handleAuth(c *Client, n *xmltree.Node) error {
 		return errors.New("authentication failed")
 	}
 	wasAuthed := c.authed.Load()
-	c.SetIdentity(id)
+	if err := s.signIn(c, id); err != nil {
+		return err
+	}
 	c.authed.Store(true)
 	s.log.Info("client signed in", c.LogAttrs()...)
 	if !wasAuthed {

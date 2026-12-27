@@ -118,6 +118,7 @@ func (v *Videos) Close() { v.db.Close() }
 func (v *Videos) All() []VideoFeed { return v.db.All() }
 
 func (v *Videos) Put(f VideoFeed) error {
+	f = withoutVideoPass(f)
 	if f.UID == "" {
 		f.UID = cot.NewUID()
 	}
@@ -140,6 +141,7 @@ func (s *Server) saveFeed(id *Identity, f VideoFeed) error {
 	if f.UID == "" {
 		f.UID = cot.NewUID()
 	}
+	f = withoutVideoPass(f)
 	f.Updated = time.Now().UTC()
 	_, err := s.videos.db.Update(f.UID, func(old VideoFeed, exists bool) (VideoFeed, bool, error) {
 		if exists && !mayEditFeed(id, old) {
@@ -189,10 +191,11 @@ func feedXML(f VideoFeed) *xmltree.Node {
 
 func (s *Server) vcmGet(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
+	holder := s.videoPassHolder(id)
 	root := xmltree.New("videoConnections")
 	for _, f := range s.videos.All() {
 		if s.videoVisible(id, f) {
-			root.Add(feedXML(f))
+			root.Add(feedXML(s.watchableFeed(holder, f)))
 		}
 	}
 	writeXML(w, http.StatusOK, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`+root.String())
@@ -273,22 +276,24 @@ func (s *Server) videoJSON(f VideoFeed) map[string]any {
 
 func (s *Server) videoList(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r)
+	holder := s.videoPassHolder(id)
 	list := []map[string]any{}
 	for _, f := range s.videos.All() {
 		if s.videoVisible(id, f) {
-			list = append(list, s.videoJSON(f))
+			list = append(list, s.videoJSON(s.watchableFeed(holder, f)))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"videoConnections": list})
 }
 
 func (s *Server) videoGet(w http.ResponseWriter, r *http.Request) {
+	id := identityOf(r)
 	f, ok := s.videos.Get(r.PathValue("uid"))
-	if !ok || !s.videoVisible(identityOf(r), f) {
+	if !ok || !s.videoVisible(id, f) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "video not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.videoJSON(f))
+	writeJSON(w, http.StatusOK, s.videoJSON(s.watchableFeed(s.videoPassHolder(id), f)))
 }
 
 // connectionFeedUID keeps the connection's id for its first feed and gives every other feed a lasting id of its own.

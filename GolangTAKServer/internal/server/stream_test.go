@@ -21,8 +21,8 @@ import (
 
 const (
 	firstTestPort  = 20000
-	portsPerRun    = 2000
-	parallelRuns   = 6
+	portsPerRun    = 1000
+	parallelRuns   = 12
 	outOfTestPorts = "no free port for the test"
 )
 

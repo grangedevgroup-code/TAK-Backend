@@ -510,7 +510,6 @@ func Chat(senderUID, senderCallsign, room, roomID, message string, dests []Dest)
 	e.Detail.AddNew("link", "uid", senderUID, "type", "a-f-G-U-C", "relation", "p-p")
 	r := e.Detail.AddNew("remarks", "source", "BAO.F.ATAK."+senderUID, "to", roomID, "time", FormatTime(e.Time))
 	r.Text = message
-	e.Detail.AddNew("__serverdestination", "destinations", "0.0.0.0:4242:tcp:"+senderUID)
 	if len(dests) > 0 {
 		e.SetDests(dests)
 	}

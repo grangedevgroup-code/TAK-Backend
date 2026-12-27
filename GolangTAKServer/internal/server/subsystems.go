@@ -75,6 +75,9 @@ func (s *Server) initSubsystems() error {
 	if s.chats, err = OpenChats(s.DataDir); err != nil {
 		return err
 	}
+	if s.webContacts, err = store.Open[StoredContact](filepath.Join(s.DataDir, "db", "web-contacts.jsonl"), true); err != nil {
+		return err
+	}
 	if s.repeated, err = OpenRepeated(s.DataDir); err != nil {
 		return err
 	}
@@ -109,6 +112,7 @@ func (s *Server) initSubsystems() error {
 	s.hub.OnIdentify = func(c *Client) {
 		s.clusterPresence(c, true)
 		s.devices.Seen(c, "Connected")
+		s.announceContacts(c)
 		s.deliverStored(c)
 		s.announceLocalContact(c)
 		info := c.Info()
@@ -135,6 +139,7 @@ func (s *Server) initSubsystems() error {
 		}
 	}
 	s.hub.OnCoT = func(m *Message) {
+		s.rememberRemoteContact(m)
 		if !m.NoHistory {
 			s.saveToHistory(m)
 		}
@@ -149,7 +154,7 @@ func (s *Server) initSubsystems() error {
 	s.hub.Inject = s.applyInjectors
 	s.hub.Filter = s.messageFilter
 	s.hub.OnOffline = s.storeOffline
-	return nil
+	return s.openAlerts()
 }
 
 func (s *Server) startSubsystems() error {
@@ -252,6 +257,12 @@ func (s *Server) closeSubsystems() {
 	}
 	if s.profiles != nil {
 		s.profiles.Close()
+	}
+	if s.alerts != nil {
+		s.alerts.Close()
+	}
+	if s.webContacts != nil {
+		s.webContacts.Close()
 	}
 	if s.chats != nil {
 		s.chats.Close()

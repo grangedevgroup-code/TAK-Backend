@@ -46,10 +46,9 @@ func (s *Server) acceptUserSocket(w http.ResponseWriter, r *http.Request, writeT
 	s.webSockets.mu.Lock()
 	s.webSockets.open[socket] = true
 	s.webSockets.mu.Unlock()
-	if socket.id != nil {
-		if _, hasAccount := s.dir.User(socket.id.Name); hasAccount {
-			s.refreshSockets(socket.id.Name)
-		}
+	// The account may have changed after the sign-in and before this connection was listed.
+	if socket.id.hasAccount() {
+		s.refreshSockets(socket.id.Name)
 	}
 	return conn, func() {
 		s.webSockets.mu.Lock()
@@ -62,7 +61,7 @@ func (s *Server) acceptUserSocket(w http.ResponseWriter, r *http.Request, writeT
 // refreshSockets ends a user's web connections that were opened with other rights than the user has now.
 func (s *Server) refreshSockets(name string) {
 	s.webSockets.closeWhere(func(id *Identity) bool {
-		if id == nil || id.Anon || id.Name != name {
+		if !id.hasAccount() || id.Name != name {
 			return false
 		}
 		next, err := s.refreshed(id)
