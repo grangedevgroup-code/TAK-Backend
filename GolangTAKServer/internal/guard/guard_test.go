@@ -53,12 +53,15 @@ func isEnded(c net.Conn) bool {
 }
 
 func TestASilentClientMakesRoomWhenTheServerIsFull(t *testing.T) {
-	g := startGuard(t, 4, 0)
+	g := startGuard(t, 4, time.Minute)
 	member, accepted := g.connect(t)
 	SignedIn(tls.Server(accepted, &tls.Config{MinVersion: tls.VersionTLS12}))
 	SignedIn(accepted)
-	silent, _ := g.connect(t)
+	silent, unheard := g.connect(t)
 	talking, heard := g.connect(t)
+	for _, one := range []net.Conn{unheard, heard} {
+		one.(*conn).heard.Store(time.Now().Add(-time.Hour).UnixNano())
+	}
 	talking.Write([]byte("hello"))
 	io.ReadFull(heard, make([]byte, 5))
 	g.connect(t)
@@ -102,10 +105,13 @@ func TestClientsThatSaidSomethingLatelyStay(t *testing.T) {
 
 func TestTheOldestSilentClientGoesFirst(t *testing.T) {
 	const silence = 200 * time.Millisecond
+	// Windows moves its clock on in steps of up to 16 ms.
+	const clockStep = 20 * time.Millisecond
 	g := startGuard(t, 4, silence)
 	first, _ := g.connect(t)
+	time.Sleep(clockStep)
 	second, _ := g.connect(t)
-	time.Sleep(silence)
+	time.Sleep(silence + clockStep)
 	g.connect(t)
 	if !isEnded(first) {
 		t.Error("the client that was silent the longest is still there")

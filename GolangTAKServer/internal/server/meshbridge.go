@@ -155,13 +155,11 @@ func (s *Server) startMeshtastic() {
 	s.hub.Add(b.client)
 	s.mesh = b
 	if cfg.BrokerPort > 0 {
-		addr := s.addr(cfg.BrokerPort)
-		ln, err := net.Listen("tcp", addr)
+		ln, err := s.listenStream(cfg.BrokerPort)
 		if err != nil {
-			b.brokerErr = portError("tcp", addr, err).Error()
+			b.brokerErr = err.Error()
 			s.log.Error("Meshtastic MQTT broker not started", "err", b.brokerErr)
 		} else {
-			s.track(ln)
 			b.broker = &mqtt.Broker{Log: s.log, OnPublish: b.inbound, Auth: b.auth, MaxPacket: 256 << 10}
 			s.wg.Add(1)
 			go func() {
@@ -170,7 +168,7 @@ func (s *Server) startMeshtastic() {
 				b.broker.Serve(ln)
 			}()
 			s.stoppers = append(s.stoppers, b.broker.Close)
-			s.log.Info("Meshtastic MQTT broker listening", "addr", addr)
+			s.log.Info("Meshtastic MQTT broker listening", "addr", s.addr(cfg.BrokerPort))
 		}
 	}
 	if cfg.Upstream != "" {

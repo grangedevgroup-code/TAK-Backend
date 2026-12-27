@@ -80,15 +80,16 @@ type RTMPServer struct {
 	Auth     AuthFunc
 	Log      *slog.Logger
 
-	mu     sync.Mutex
-	lns    []net.Listener
-	conns  map[net.Conn]Access
-	closed bool
-	wg     sync.WaitGroup
+	mu  sync.Mutex
+	lns []net.Listener
+	// signedIn holds the connections that may send a stream.
+	signedIn map[net.Conn]Access
+	closed   bool
+	handlers safe.Handlers
 }
 
 func NewRTMPServer(reg *Registry) *RTMPServer {
-	return &RTMPServer{Registry: reg, conns: map[net.Conn]Access{}}
+	return &RTMPServer{Registry: reg, signedIn: map[net.Conn]Access{}}
 }
 
 func (s *RTMPServer) Serve(ln net.Listener) error {
@@ -109,22 +110,15 @@ func (s *RTMPServer) Serve(ln net.Listener) error {
 			time.Sleep(rtmpAcceptPause)
 			continue
 		}
-		s.mu.Lock()
-		if s.MaxConns > 0 && len(s.conns) >= s.MaxConns {
-			s.mu.Unlock()
+		if s.MaxConns > 0 && s.handlers.Count() >= s.MaxConns {
 			nc.Close()
 			continue
 		}
-		s.conns[nc] = Access{}
-		s.mu.Unlock()
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			defer safe.Recover(s.Log, "RTMP connection", nc)
+		s.handlers.Go(s.Log, "RTMP connection", nc, func() {
 			defer func() {
 				nc.Close()
 				s.mu.Lock()
-				delete(s.conns, nc)
+				delete(s.signedIn, nc)
 				s.mu.Unlock()
 			}()
 			c := &rtmpConn{
@@ -140,14 +134,14 @@ func (s *RTMPServer) Serve(ln net.Listener) error {
 				!errors.Is(err, net.ErrClosed) {
 				s.Log.Warn("rtmp connection ended", "remote", nc.RemoteAddr().String(), "err", err)
 			}
-		}()
+		})
 	}
 }
 
 // EndRefused closes the connections of everybody whose sign-in no longer counts for the stream they send.
 func (s *RTMPServer) EndRefused() {
 	s.mu.Lock()
-	conns := maps.Clone(s.conns)
+	conns := maps.Clone(s.signedIn)
 	s.mu.Unlock()
 	for nc, access := range conns {
 		if access.ended() {
@@ -162,11 +156,8 @@ func (s *RTMPServer) Close() {
 	for _, l := range s.lns {
 		l.Close()
 	}
-	for c := range s.conns {
-		c.Close()
-	}
 	s.mu.Unlock()
-	s.wg.Wait()
+	s.handlers.Stop()
 }
 
 type rtmpChunkState struct {
@@ -526,7 +517,7 @@ func (c *rtmpConn) handleCommand(sid uint32, vals []any) error {
 			guard.SignedIn(c.nc)
 			c.user = access.User
 			c.s.mu.Lock()
-			c.s.conns[c.nc] = access
+			c.s.signedIn[c.nc] = access
 			c.s.mu.Unlock()
 			// The account may have changed after the sign-in and before this connection was listed with it.
 			if access.ended() {

@@ -135,6 +135,7 @@ type Server struct {
 	lns         []net.Listener
 	closed      bool
 	wg          sync.WaitGroup
+	handlers    safe.Handlers
 
 	udp *net.UDPConn
 
@@ -357,12 +358,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			time.Sleep(acceptRetryPause)
 			continue
 		}
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			defer safe.Recover(s.Log, "voice connection", nc)
-			s.serveConn(nc)
-		}()
+		s.handlers.Go(s.Log, "voice connection", nc, func() { s.serveConn(nc) })
 	}
 }
 
@@ -372,14 +368,11 @@ func (s *Server) Close() {
 	for _, l := range s.lns {
 		l.Close()
 	}
-	users := s.userList()
 	if s.udp != nil {
 		s.udp.Close()
 	}
 	s.mu.Unlock()
-	for _, u := range users {
-		u.close()
-	}
+	s.handlers.Stop()
 	s.wg.Wait()
 }
 

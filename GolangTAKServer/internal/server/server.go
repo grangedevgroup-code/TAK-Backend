@@ -560,6 +560,24 @@ func (s *Server) PublishTo(e *cot.Event, groups []string) {
 	s.hub.Publish(m)
 }
 
+// stopWebServers lets requests finish for a moment and then ends those that are left.
+func stopWebServers(servers []*http.Server) {
+	const timeToFinish = 2 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeToFinish)
+	defer cancel()
+	var stopping sync.WaitGroup
+	stopping.Add(len(servers))
+	for _, one := range servers {
+		go func() {
+			defer stopping.Done()
+			if one.Shutdown(ctx) != nil {
+				one.Close()
+			}
+		}()
+	}
+	stopping.Wait()
+}
+
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
 		if s.cancel != nil {
@@ -573,11 +591,7 @@ func (s *Server) Stop() {
 		hs := s.https
 		s.https = nil
 		s.lmu.Unlock()
-		for _, h := range hs {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			h.Shutdown(ctx)
-			cancel()
-		}
+		stopWebServers(hs)
 		for _, c := range s.hub.Clients() {
 			c.Close()
 		}

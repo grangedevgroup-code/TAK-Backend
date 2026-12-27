@@ -45,7 +45,7 @@ type Broker struct {
 	mu       sync.RWMutex
 	sessions map[*session]struct{}
 	closed   atomic.Bool
-	wg       sync.WaitGroup
+	handlers safe.Handlers
 }
 
 type session struct {
@@ -85,23 +85,13 @@ func (b *Broker) Serve(ln net.Listener) error {
 			time.Sleep(acceptRetryPause)
 			continue
 		}
-		b.wg.Add(1)
-		go func() {
-			defer b.wg.Done()
-			defer safe.Recover(b.Log, "MQTT connection", c)
-			b.handle(c)
-		}()
+		b.handlers.Go(b.Log, "MQTT connection", c, func() { b.handle(c) })
 	}
 }
 
 func (b *Broker) Close() {
 	b.closed.Store(true)
-	b.mu.RLock()
-	for s := range b.sessions {
-		s.close()
-	}
-	b.mu.RUnlock()
-	b.wg.Wait()
+	b.handlers.Stop()
 }
 
 func (s *session) ended() bool { return s.holds != nil && !s.holds() }

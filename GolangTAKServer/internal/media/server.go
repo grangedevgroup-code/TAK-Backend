@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
@@ -53,13 +52,12 @@ type Server struct {
 	rtpPort int
 
 	mu       sync.Mutex
-	conns    map[*rtspConn]struct{}
 	udpPubs  map[string]udpRoute
 	open     map[*session]struct{}
 	closed   bool
 	listener []net.Listener
 	wg       sync.WaitGroup
-	nconns   atomic.Int64
+	handlers safe.Handlers
 }
 
 type udpRoute struct {
@@ -110,7 +108,6 @@ func NewServer(reg *Registry, log *slog.Logger) *Server {
 		Registry:    reg,
 		Log:         log,
 		IdleTimeout: 2 * time.Minute,
-		conns:       map[*rtspConn]struct{}{},
 		udpPubs:     map[string]udpRoute{},
 		open:        map[*session]struct{}{},
 	}
@@ -185,7 +182,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			time.Sleep(retryPause)
 			continue
 		}
-		if s.MaxConns > 0 && s.nconns.Load() >= int64(s.MaxConns) {
+		if s.MaxConns > 0 && s.handlers.Count() >= s.MaxConns {
 			nc.Close()
 			continue
 		}
@@ -198,16 +195,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			sessions: map[string]*session{},
 			channels: map[int]udpRoute{},
 		}
-		s.mu.Lock()
-		s.conns[c] = struct{}{}
-		s.mu.Unlock()
-		s.nconns.Add(1)
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			defer safe.Recover(s.Log, "RTSP connection", c.nc)
-			c.serve()
-		}()
+		s.handlers.Go(s.Log, "RTSP connection", nc, c.serve)
 	}
 }
 
@@ -227,17 +215,11 @@ func (s *Server) Close() {
 	s.mu.Lock()
 	s.closed = true
 	ls := s.listener
-	conns := make([]*rtspConn, 0, len(s.conns))
-	for c := range s.conns {
-		conns = append(conns, c)
-	}
 	s.mu.Unlock()
 	for _, l := range ls {
 		l.Close()
 	}
-	for _, c := range conns {
-		c.nc.Close()
-	}
+	s.handlers.Stop()
 	if s.udpRTP != nil {
 		s.udpRTP.Close()
 		s.udpRTCP.Close()
@@ -275,10 +257,6 @@ func (c *rtspConn) serve() {
 		}
 		c.nc.Close()
 		c.held.Close()
-		c.s.mu.Lock()
-		delete(c.s.conns, c)
-		c.s.mu.Unlock()
-		c.s.nconns.Add(-1)
 	}()
 	for {
 		c.nc.SetReadDeadline(time.Now().Add(c.s.IdleTimeout))
