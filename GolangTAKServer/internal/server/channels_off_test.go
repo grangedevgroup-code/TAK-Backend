@@ -19,7 +19,7 @@ func TestNothingFromAUserWithChannelsOffIsPublic(t *testing.T) {
 		{"POST", "/api/chat", `{"message":"PRIVCHAT"}`, 200, "ok"},
 	})
 	waitFor(t, "the events to be stored", 5*time.Second, func() bool {
-		return len(s.history.Query(historyQuery{UID: "OFF-POSTED", Limit: 1})) > 0 && len(s.history.Query(historyQuery{UID: "OFF-MARKER", Limit: 1})) > 0
+		return len(storedEvents(t, s.history, historyQuery{UID: "OFF-POSTED", Limit: 1})) > 0 && len(storedEvents(t, s.history, historyQuery{UID: "OFF-MARKER", Limit: 1})) > 0
 	})
 	for name, headers := range map[string]map[string]string{"a guest": nil, "a member of the group": other} {
 		for _, path := range []string{

@@ -10,6 +10,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/slowlink"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"net"
@@ -84,7 +86,9 @@ type Conn struct {
 	wmu    sync.Mutex
 	// MaxMessage is the largest message to read, counting all its frames.
 	MaxMessage int64
-	// WriteTimeout is how long sending one message, ping or pong may take.
+	// Memory is what a large message is held in until the next one is read, or nil without such a limit.
+	Memory *memory.Holding
+	// WriteTimeout is how long the other side may take nothing while a message, ping or pong is sent.
 	WriteTimeout time.Duration
 	subprotocol  string
 	closeOnce    sync.Once
@@ -294,7 +298,7 @@ func (c *Conn) writeFrame(op int, payload []byte) error {
 		c.sentClose = true
 		timeout = closeTimeout
 	}
-	c.conn.SetWriteDeadline(time.Now().Add(timeout))
+	out := slowlink.Writer{Conn: c.conn, Silence: timeout}
 	hdr := make([]byte, 0, maxHeaderBytes)
 	hdr = append(hdr, 0x80|byte(op))
 	mask := byte(0)
@@ -322,12 +326,13 @@ func (c *Conn) writeFrame(op int, payload []byte) error {
 		payload = masked
 	}
 	if len(payload) <= singleWriteBytes {
-		buf := append(hdr, payload...)
-		_, err := c.conn.Write(buf)
+		_, err := out.Write(append(hdr, payload...))
 		return err
 	}
-	bufs := net.Buffers{hdr, payload}
-	_, err := bufs.WriteTo(c.conn)
+	if _, err := out.Write(append(hdr, payload[:singleWriteBytes]...)); err != nil {
+		return err
+	}
+	_, err := out.Write(payload[singleWriteBytes:])
 	return err
 }
 
@@ -377,7 +382,8 @@ type frame struct {
 	payload []byte
 }
 
-func (c *Conn) readFrame(limit int64) (frame, error) {
+// readFrame reads one frame of a message of which this many bytes are kept already.
+func (c *Conn) readFrame(kept int) (frame, error) {
 	var h [2]byte
 	if _, err := io.ReadFull(c.br, h[:]); err != nil {
 		return frame{}, err
@@ -413,7 +419,7 @@ func (c *Conn) readFrame(limit int64) (frame, error) {
 		if !f.fin || n > maxShortLength {
 			return f, ErrProtocol
 		}
-	} else if n > limit {
+	} else if n > c.MaxMessage-int64(kept) {
 		return f, ErrTooBig
 	}
 	var key [4]byte
@@ -422,8 +428,8 @@ func (c *Conn) readFrame(limit int64) (frame, error) {
 			return f, err
 		}
 	}
-	f.payload = make([]byte, n)
-	if _, err := io.ReadFull(c.br, f.payload); err != nil {
+	var err error
+	if f.payload, err = c.Memory.Read(c.br, int(n), kept); err != nil {
 		return f, err
 	}
 	if masked {
@@ -438,10 +444,11 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 	var op int
 	var msg []byte
 	for {
-		remaining := c.MaxMessage - int64(len(msg))
-		f, err := c.readFrame(remaining)
+		f, err := c.readFrame(len(msg))
 		if err != nil {
-			if err == ErrTooBig {
+			if errors.Is(err, memory.ErrShort) {
+				c.fail(CloseTryAgainLater, "the server is short of memory")
+			} else if err == ErrTooBig {
 				c.fail(CloseTooBig, "message too large")
 			} else if err == ErrProtocol {
 				c.fail(CloseProtocolError, "protocol error")

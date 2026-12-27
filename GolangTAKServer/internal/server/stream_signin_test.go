@@ -115,14 +115,14 @@ func TestAStreamPasswordIsChecked(t *testing.T) {
 	if _, err := io.ReadAll(wrong.conn); err != nil {
 		t.Errorf("the connection stayed open after a wrong password: %v", err)
 	}
-	if s.hub.CachedEvent("EARLY") != nil {
+	if s.hub.CachedEvent("EARLY", anyMessage) != nil {
 		t.Error("an event sent before signing in was kept")
 	}
 	right := dialTCP(t, s)
 	right.send(`<auth><cot username="blue" password="blue-password" uid="B-1"/></auth>` + saXML("B-1", "BLUE", 1, 1))
-	waitFor(t, "the signed-in device", linkWait, func() bool { return s.hub.CachedEvent("B-1") != nil })
+	waitFor(t, "the signed-in device", linkWait, func() bool { return s.hub.CachedEvent("B-1", anyMessage) != nil })
 	right.send(`<auth><cot username="boss" password="other" uid="B-1"/></auth>` + saXML("B-1", "SAME", 1, 1))
-	waitFor(t, "the same user's next event", linkWait, func() bool { return s.hub.CachedEvent("B-1").Event.Callsign() == "SAME" })
+	waitFor(t, "the same user's next event", linkWait, func() bool { return s.hub.CachedEvent("B-1", anyMessage).Event.Callsign() == "SAME" })
 	if got := clientFor(s, "B-1").Identity().Name; got != "blue" {
 		t.Errorf("the device now belongs to %s", got)
 	}

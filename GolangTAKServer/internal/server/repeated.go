@@ -128,7 +128,7 @@ func (s *Server) apiRepeatedList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiRepeatedAdd(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
-	c := s.hub.CachedEvent(uid)
+	c := s.visibleEvent(identityOf(r), uid)
 	if c == nil {
 		writeJSON(
 			w,

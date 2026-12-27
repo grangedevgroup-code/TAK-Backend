@@ -107,9 +107,9 @@ func (s *Server) ftsGeoByZone(w http.ResponseWriter, r *http.Request) {
 	attitude := ftsAttitude[strings.ToLower(q.Get("attitude"))]
 	id := identityOf(r)
 	out := []map[string]any{}
-	for _, m := range s.hub.Cached() {
+	for _, m := range s.newestVisible(id, s.hub.Cached()) {
 		e := m.Event
-		if !strings.HasPrefix(e.Type, "a-") || !s.messageVisible(id, m) {
+		if !strings.HasPrefix(e.Type, "a-") {
 			continue
 		}
 		if attitude != "" && (len(e.Type) < 3 || e.Type[2:3] != attitude) {

@@ -76,27 +76,21 @@ func (s *Server) messageVisible(id *Identity, m *Message) bool {
 
 // visibleEvent returns the live event for a uid when the caller may see it.
 func (s *Server) visibleEvent(id *Identity, uid string) *Message {
-	m := s.hub.CachedEvent(uid)
-	if m == nil || !s.messageVisible(id, m) {
-		return nil
-	}
-	return m
+	return s.hub.CachedEvent(uid, func(m *Message) bool { return s.messageVisible(id, m) })
 }
 
 // eventForGroups returns the live event for a uid when one of the named groups receives it.
 func (s *Server) eventForGroups(groups []string, uid string) *Message {
-	m := s.hub.CachedEvent(uid)
-	if m == nil || m.direct || (!m.Everyone && !m.Groups.Intersects(s.dir.Mask(groups))) {
-		return nil
-	}
-	return m
+	mask := s.dir.Mask(groups)
+	return s.hub.CachedEvent(uid, func(m *Message) bool { return !m.direct && (m.Everyone || m.Groups.Intersects(mask)) })
 }
 
-func eventOf(m *Message) *cot.Event {
+// textOf returns the XML of a message, or nothing without one.
+func textOf(m *Message) []byte {
 	if m == nil {
 		return nil
 	}
-	return m.Event
+	return m.XML()
 }
 
 // mayReadDirect reports whether the caller took part in a message sent to named people.
@@ -435,13 +429,14 @@ func (s *Server) martiCotXML(w http.ResponseWriter, r *http.Request) {
 		writeXML(w, http.StatusOK, string(m.XML()))
 		return
 	}
-	if s.history != nil {
-		if evs := s.history.Query(historyQuery{UID: uid, Limit: 1, Latest: true, Can: s.historyFilter(identityOf(r))}); len(
-			evs,
-		) > 0 {
-			writeXML(w, http.StatusOK, evs[len(evs)-1].String())
-			return
-		}
+	e, err := s.newestStored(r, uid)
+	if err != nil {
+		apiError(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	if e != nil {
+		writeXML(w, http.StatusOK, e.String())
+		return
 	}
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "no event found for uid " + uid})
 }
@@ -461,38 +456,32 @@ func (s *Server) martiCotXMLAll(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("end"); v != "" {
 		end, _ = cot.ParseTime(v)
 	}
-	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><events>`)
+	var found historyHits
 	if s.history != nil {
-		query := historyQuery{UID: uid, Start: start, End: end, Limit: 10000, Can: s.historyFilter(identityOf(r))}
-		for _, e := range s.history.Query(query) {
-			b.Write(e.XML())
+		var err error
+		query := historyQuery{UID: uid, Start: start, End: end, Limit: 10000, Can: s.historyFilter(identityOf(r)), Memory: requestMemoryOf(r.Context())}
+		if found, err = s.history.Query(query); err != nil {
+			apiError(w, http.StatusServiceUnavailable, err)
+			return
 		}
 	}
-	b.WriteString("</events>")
-	writeXML(w, http.StatusOK, b.String())
+	writeEvents(w, eventTexts(found.All()))
 }
 
 func (s *Server) martiCotSA(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	id := identityOf(r)
 	left, _ := strconv.ParseFloat(q.Get("left"), 64)
 	right, _ := strconv.ParseFloat(q.Get("right"), 64)
 	top, _ := strconv.ParseFloat(q.Get("top"), 64)
 	bottom, _ := strconv.ParseFloat(q.Get("bottom"), 64)
 	hasBox := q.Get("left") != "" && q.Get("right") != "" && q.Get("top") != "" && q.Get("bottom") != ""
-	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><events>`)
-	for _, m := range s.hub.Cached() {
-		if !s.messageVisible(id, m) {
-			continue
+	writeEvents(w, func(yield func([]byte) bool) {
+		for m := range s.visibleMessages(r, s.hub.Cached()) {
+			p := m.Event.Point
+			isOutside := hasBox && (p.Lat > top || p.Lat < bottom || p.Lon < left || p.Lon > right)
+			if !isOutside && !yield(m.XML()) {
+				return
+			}
 		}
-		p := m.Event.Point
-		if hasBox && (p.Lat > top || p.Lat < bottom || p.Lon < left || p.Lon > right) {
-			continue
-		}
-		b.Write(m.XML())
-	}
-	b.WriteString("</events>")
-	writeXML(w, http.StatusOK, b.String())
+	})
 }

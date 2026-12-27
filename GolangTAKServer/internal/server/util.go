@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,6 +50,16 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	enc.Encode(v)
+}
+
+// endRequest returns a function that ends a request whose client is too slow while others wait for memory.
+func endRequest(w http.ResponseWriter) func() {
+	control := http.NewResponseController(w)
+	return func() {
+		past := time.Now()
+		control.SetReadDeadline(past)
+		control.SetWriteDeadline(past)
+	}
 }
 
 func writeText(w http.ResponseWriter, status int, s string) {
@@ -216,4 +227,22 @@ func normalizeLongitude(lon float64) float64 {
 // validArea reports whether south, west, north and east degrees form a box on the globe.
 func validArea(south, west, north, east float64) bool {
 	return onGlobe(south, west) && onGlobe(north, east) && south < north && west < east
+}
+
+// dropFirstToEnd leaves at most this many of the entries that belong together, and drops the ones that end first.
+func dropFirstToEnd[K comparable, V any](all map[K]V, most int, belongs func(V) (belongs bool, ends time.Time)) {
+	type entry struct {
+		key  K
+		ends time.Time
+	}
+	var found []entry
+	for key, v := range all {
+		if isOne, ends := belongs(v); isOne {
+			found = append(found, entry{key, ends})
+		}
+	}
+	slices.SortFunc(found, func(a, b entry) int { return a.ends.Compare(b.ends) })
+	for _, e := range found[:max(0, len(found)-most)] {
+		delete(all, e.key)
+	}
 }

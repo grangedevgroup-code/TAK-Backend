@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 type Packet struct {
@@ -15,14 +17,29 @@ type Packet struct {
 	Data  []byte
 }
 
+// WaitingPacket is a packet on its way to the readers of a stream.
+type WaitingPacket struct {
+	Packet
+	size memory.Size
+}
+
+// MemorySize is the length of the data.
+func (p *WaitingPacket) MemorySize() *memory.Size { return &p.size }
+
+// Subscriber gets every packet of a stream, which Next takes out.
 type Subscriber struct {
-	C       chan Packet
+	*memory.Queue[*WaitingPacket]
 	Done    chan struct{}
 	Dropped atomic.Int64
 	once    sync.Once
 }
 
-func (s *Subscriber) close() { s.once.Do(func() { close(s.Done) }) }
+func (s *Subscriber) close() {
+	s.once.Do(func() {
+		close(s.Done)
+		s.Close()
+	})
+}
 
 type Stream struct {
 	Name      string
@@ -52,12 +69,11 @@ func (s *Stream) Write(p Packet) {
 	if s.klv != nil && p.Track == s.klv.track && !p.RTCP {
 		s.klv.push(s, p.Data)
 	}
+	waiting := &WaitingPacket{Packet: p, size: memory.Size{Bytes: int64(len(p.Data))}}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for sub := range s.subs {
-		select {
-		case sub.C <- p:
-		default:
+		if !sub.Offer(waiting) {
 			sub.Dropped.Add(1)
 		}
 	}
@@ -77,7 +93,7 @@ func (s *Stream) Subscribe(buf int) (*Subscriber, error) {
 	if s.closed {
 		return nil, ErrNoStream
 	}
-	sub := &Subscriber{C: make(chan Packet, buf), Done: make(chan struct{})}
+	sub := &Subscriber{Queue: memory.NewQueue[*WaitingPacket](memory.Waiting, buf), Done: make(chan struct{})}
 	s.subs[sub] = struct{}{}
 	return sub, nil
 }

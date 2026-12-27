@@ -179,7 +179,7 @@ func TestCasevacAndImage(t *testing.T) {
 		t,
 		"the casevac report to be cached",
 		5*time.Second,
-		func() bool { return s.hub.CachedEvent("casevac-1") != nil },
+		func() bool { return s.hub.CachedEvent("casevac-1", anyMessage) != nil },
 	)
 
 	st, body := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/cot/latest"), nil, auth)

@@ -313,9 +313,10 @@ func TestLiveFragmentsAndHLS(t *testing.T) {
 	v := l.Watch()
 	defer l.Unwatch(v)
 	select {
-	case f := <-v.C:
-		if string(f[4:8]) != "moof" {
-			t.Fatalf("fragment starts with %q", f[4:8])
+	case <-v.Ready():
+		f, _ := v.Next()
+		if string(f.Data[4:8]) != "moof" {
+			t.Fatalf("fragment starts with %q", f.Data[4:8])
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no fragment")
@@ -383,7 +384,7 @@ func digestProxy(ln net.Listener, upstream string) {
 			defer up.Close()
 			br := newBufReader(nc)
 			for {
-				req, err := ReadRequest(br)
+				req, err := ReadRequest(br, nil)
 				if err != nil {
 					return
 				}
@@ -689,8 +690,12 @@ func recordFor(t *testing.T, l *Live, path string, d time.Duration) *MP4Writer {
 	deadline := time.After(d)
 	for {
 		select {
-		case f := <-v.C:
-			if err := w.WriteFragment(f); err != nil {
+		case <-v.Ready():
+			f, ok := v.Next()
+			if !ok {
+				continue
+			}
+			if err := w.WriteFragment(f.Data); err != nil {
 				t.Fatal(err)
 			}
 		case <-deadline:

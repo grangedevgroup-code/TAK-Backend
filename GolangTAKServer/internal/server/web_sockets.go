@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
@@ -42,6 +43,7 @@ func (s *Server) acceptUserSocket(w http.ResponseWriter, r *http.Request, writeT
 		return nil, nil, err
 	}
 	conn.WriteTimeout = writeTimeout
+	conn.Memory = memory.Reading.Hold(false, func() { conn.CloseNow() })
 	socket := &webSocket{id: identityOf(r), conn: conn}
 	s.webSockets.mu.Lock()
 	s.webSockets.open[socket] = true
@@ -55,6 +57,7 @@ func (s *Server) acceptUserSocket(w http.ResponseWriter, r *http.Request, writeT
 		delete(s.webSockets.open, socket)
 		s.webSockets.mu.Unlock()
 		conn.CloseNow()
+		conn.Memory.Close()
 	}, nil
 }
 

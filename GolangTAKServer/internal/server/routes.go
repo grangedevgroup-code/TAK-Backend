@@ -375,6 +375,7 @@ func (s *Server) routes() *http.ServeMux {
 	admin("DELETE /api/plugins/{id}", s.apiPluginDelete)
 	admin("GET /api/settings", s.apiSettings)
 	admin("PUT /api/settings", s.apiSettingsUpdate)
+	admin("PATCH /api/settings", s.apiSettingsChange)
 	admin("POST /api/restart", s.apiRestart)
 	admin("GET /api/cluster", s.apiClusterStatus)
 	admin("POST /api/cluster/invite", s.apiClusterInvite)
@@ -674,7 +675,7 @@ func (s *Server) missionRouter(w http.ResponseWriter, r *http.Request) {
 	case "kml":
 		s.missionKML(w, r)
 	case "archive":
-		s.missionArchive(w, r)
+		s.missionArchiveGet(w, r)
 	case "keywords":
 		if len(seg) == 2 {
 			r.SetPathValue("keyword", seg[1])

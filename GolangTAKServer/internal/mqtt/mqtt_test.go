@@ -141,17 +141,17 @@ func TestQoS1AndPing(t *testing.T) {
 	r := bufio.NewReader(c)
 	c.Write(encode(typeConnect, 0, str("MQTT"), []byte{4, 2}, u16(30), str("raw")))
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	p, err := readPacket(r, 1024)
+	p, err := readPacket(r, 1024, nil)
 	if err != nil || p.kind != typeConnack || p.body[1] != 0 {
 		t.Fatalf("connack %+v %v", p, err)
 	}
 	c.Write(publishPacket("a/b", []byte("hi"), 1, 77, false))
-	p, err = readPacket(r, 1024)
+	p, err = readPacket(r, 1024, nil)
 	if err != nil || p.kind != typePuback || p.body[0] != 0 || p.body[1] != 77 {
 		t.Fatalf("puback %+v %v", p, err)
 	}
 	c.Write(encode(typePingreq, 0))
-	p, err = readPacket(r, 1024)
+	p, err = readPacket(r, 1024, nil)
 	if err != nil || p.kind != typePingresp {
 		t.Fatalf("pingresp %+v %v", p, err)
 	}
@@ -160,7 +160,7 @@ func TestQoS1AndPing(t *testing.T) {
 	defer c2.Close()
 	c2.Write(encode(typeConnect, 0, str("MQTT"), []byte{5, 2}, u16(30), str("v5")))
 	c2.SetReadDeadline(time.Now().Add(5 * time.Second))
-	p, err = readPacket(bufio.NewReader(c2), 1024)
+	p, err = readPacket(bufio.NewReader(c2), 1024, nil)
 	if err != nil || p.kind != typeConnack || p.body[1] != 1 {
 		t.Fatalf("mqtt 5 should be refused with code 1: %+v %v", p, err)
 	}
@@ -263,7 +263,7 @@ func connectRaw(t *testing.T, url string, connect ...[]byte) *rawClient {
 
 func (c *rawClient) want(kind byte, body ...byte) {
 	c.t.Helper()
-	p, err := readPacket(c.r, 1024)
+	p, err := readPacket(c.r, 1024, nil)
 	if err != nil || p.kind != kind || !bytes.Equal(p.body, body) {
 		c.t.Fatalf("got packet %d %x, %v, want %d %x", p.kind, p.body, err, kind, body)
 	}
@@ -271,7 +271,7 @@ func (c *rawClient) want(kind byte, body ...byte) {
 
 func (c *rawClient) wantClosed(name string) {
 	c.t.Helper()
-	if p, err := readPacket(c.r, 1024); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+	if p, err := readPacket(c.r, 1024, nil); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
 		c.t.Errorf("%s: got packet %d and %v instead of a closed connection", name, p.kind, err)
 	}
 }
@@ -370,7 +370,7 @@ func scriptedBroker(t *testing.T, script func(c *rawClient)) string {
 		defer conn.Close()
 		conn.SetDeadline(time.Now().Add(10 * time.Second))
 		c := &rawClient{t: t, conn: conn, r: bufio.NewReader(conn)}
-		if _, err := readPacket(c.r, 1024); err == nil {
+		if _, err := readPacket(c.r, 1024, nil); err == nil {
 			script(c)
 		}
 	}()
@@ -385,12 +385,12 @@ func TestTheClientAnswersEveryKindOfPacket(t *testing.T) {
 		c.conn.Write(publishPacket("two", []byte("2"), 2, 12, false))
 		c.conn.Write(encode(typePubrel, 2, u16(12)))
 		for range cap(answers) {
-			p, _ := readPacket(c.r, 1024)
+			p, _ := readPacket(c.r, 1024, nil)
 			answers <- p
 		}
 		c.conn.Write(encode(typeSuback, 0, u16(500), []byte{0}))
 		c.conn.Write(encode(typePublish, 0, []byte{0, 9, 'x'}))
-		readPacket(c.r, 1024)
+		readPacket(c.r, 1024, nil)
 	})
 	c, err := Dial(t.Context(), url, ClientOptions{ClientID: "all"})
 	if err != nil {
@@ -421,12 +421,12 @@ func TestTheClientAnswersEveryKindOfPacket(t *testing.T) {
 func TestARepeatedAcknowledgementDoesNotStopTheClient(t *testing.T) {
 	url := scriptedBroker(t, func(c *rawClient) {
 		c.conn.Write(encode(typeConnack, 0, []byte{0, 0}))
-		readPacket(c.r, 1024)
+		readPacket(c.r, 1024, nil)
 		for range 3 {
 			c.conn.Write(encode(typeSuback, 0, u16(1), []byte{0}))
 		}
 		c.conn.Write(publishPacket("after", []byte("still here"), 0, 0, false))
-		readPacket(c.r, 1024)
+		readPacket(c.r, 1024, nil)
 	})
 	c, err := Dial(t.Context(), url, ClientOptions{ClientID: "repeat"})
 	if err != nil {
@@ -466,7 +466,7 @@ func TestTheClientPingsAndUsesTLS(t *testing.T) {
 	pinged := make(chan byte, 1)
 	url := scriptedBroker(t, func(c *rawClient) {
 		c.conn.Write(encode(typeConnack, 0, []byte{0, 0}))
-		p, _ := readPacket(c.r, 1024)
+		p, _ := readPacket(c.r, 1024, nil)
 		pinged <- p.kind
 	})
 	c, err := Dial(t.Context(), url, ClientOptions{KeepAlive: 200 * time.Millisecond})

@@ -30,7 +30,7 @@ func (s *Server) startVoice() {
 	ms.Welcome = vc.Welcome
 	ms.Auth = s.voiceAuth
 	ms.Joined = s.refreshVoiceUser
-	ln, err := s.listenTCP(vc.Port)
+	ln, err := s.listenStream(vc.Port)
 	if err != nil {
 		s.log.Error("voice server could not start; change its port under Settings", "port", vc.Port, "err", err)
 		return

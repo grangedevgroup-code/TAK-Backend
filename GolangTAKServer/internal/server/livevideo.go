@@ -99,7 +99,7 @@ func (s *Server) startLiveVideo() error {
 	var rtsp net.Listener
 	if video.RTSPPort > 0 {
 		var err error
-		if rtsp, err = s.listenTCP(video.RTSPPort); err != nil {
+		if rtsp, err = s.listenStream(video.RTSPPort); err != nil {
 			s.log.Error(
 				"video server could not start; change the RTSP port under Settings",
 				"port",
@@ -117,7 +117,7 @@ func (s *Server) startLiveVideo() error {
 		s.log.Info("video server listening", "rtsp", video.RTSPPort, "rtp", video.RTPPort)
 	}
 	if video.RTSPSPort > 0 {
-		if ln, err := s.listenTCP(video.RTSPSPort); err != nil {
+		if ln, err := s.listenStream(video.RTSPSPort); err != nil {
 			s.log.Error("secure video server could not start", "port", video.RTSPSPort, "err", err)
 		} else {
 			tcfg := &tls.Config{
@@ -132,7 +132,7 @@ func (s *Server) startLiveVideo() error {
 	}
 	var rtmp *media.RTMPServer
 	if video.RTMPPort > 0 {
-		if ln, err := s.listenTCP(video.RTMPPort); err != nil {
+		if ln, err := s.listenStream(video.RTMPPort); err != nil {
 			s.log.Error("RTMP ingest could not start", "port", video.RTMPPort, "err", err)
 		} else {
 			rtmp = media.NewRTMPServer(reg)
@@ -491,12 +491,16 @@ func (s *Server) serveLiveMP4(w http.ResponseWriter, r *http.Request, l *media.L
 			if !s.mayGoOnWatching(id, path) {
 				return
 			}
-		case frag := <-v.C:
+		case <-v.Ready():
+			frag, ok := v.Next()
+			if !ok {
+				continue
+			}
 			rc.SetWriteDeadline(time.Now().Add(relayWriteTimeout))
-			if _, err := w.Write(frag); err != nil {
+			if _, err := w.Write(frag.Data); err != nil {
 				return
 			}
-			if len(v.C) == 0 {
+			if v.Len() == 0 {
 				rc.Flush()
 			}
 		}

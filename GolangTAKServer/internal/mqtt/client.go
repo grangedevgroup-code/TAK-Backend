@@ -114,7 +114,7 @@ func Dial(ctx context.Context, rawURL string, o ClientOptions) (*Client, error) 
 		conn.Close()
 		return nil, err
 	}
-	p, err := readPacket(c.r, 1024)
+	p, err := readPacket(c.r, 1024, nil)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -246,7 +246,7 @@ func (c *Client) readLoop() {
 	defer safe.Recover(nil, "MQTT client", c.conn)
 	for {
 		c.conn.SetReadDeadline(time.Now().Add(c.keep * 2))
-		p, err := readPacket(c.r, c.maxBytes)
+		p, err := readPacket(c.r, c.maxBytes, nil)
 		if err != nil {
 			c.fail(err)
 			close(c.msgs)

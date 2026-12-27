@@ -158,8 +158,12 @@ loop:
 			break loop
 		case <-timer.C:
 			break loop
-		case frag := <-v.C:
-			if err := w.WriteFragment(frag); err != nil {
+		case <-v.Ready():
+			frag, ok := v.Next()
+			if !ok {
+				continue
+			}
+			if err := w.WriteFragment(frag.Data); err != nil {
 				s.log.Error("recording stopped because it could not be written; free some disk space and start it again", "path", st.Name, "err", err)
 				stopped = true
 				break loop

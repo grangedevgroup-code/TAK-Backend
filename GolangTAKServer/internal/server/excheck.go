@@ -1,7 +1,6 @@
 package server
 
 import (
-	"archive/zip"
 	"bytes"
 	"encoding/csv"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
@@ -288,7 +288,10 @@ func (s *Server) readExCheckBody(w http.ResponseWriter, r *http.Request) ([]byte
 		}
 		defer done()
 		b, err := io.ReadAll(io.LimitReader(src, 16<<20))
-		return b, "csv", err
+		if err != nil {
+			return nil, "", err
+		}
+		return b, "csv", requestMemoryOf(r.Context()).findMore(int64(len(b)) * lineCopies)
 	}
 	b, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 	if err != nil {
@@ -360,24 +363,17 @@ func (s *Server) excheckTemplatePost(w http.ResponseWriter, r *http.Request) {
 	writeText(w, http.StatusOK, uid)
 }
 
-func (s *Server) loadXMLResource(uid string) (*xmltree.Node, Resource, bool) {
+func (s *Server) loadXMLResource(r *http.Request, uid string) (*xmltree.Node, Resource, bool) {
 	res, ok := s.res.Get(uid)
 	if !ok {
 		return nil, res, false
 	}
-	data, err := s.res.blobs.Read(res.Hash)
-	if err != nil {
-		return nil, res, false
-	}
-	n, err := xmltree.Parse(data)
-	if err != nil {
-		return nil, res, false
-	}
-	return n, res, true
+	n, _, err := requestMemoryOf(r.Context()).parse(s.res.blobs, res.Hash)
+	return n, res, err == nil
 }
 
 func (s *Server) excheckTemplateGet(w http.ResponseWriter, r *http.Request) {
-	n, res, ok := s.loadXMLResource(r.PathValue("uid"))
+	n, res, ok := s.loadXMLResource(r, r.PathValue("uid"))
 	if !ok || !s.resourceVisible(identityOf(r), res) {
 		writeText(w, http.StatusNotFound, "template not found")
 		return
@@ -409,7 +405,7 @@ func (s *Server) excheckTemplateDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) excheckTemplateTask(w http.ResponseWriter, r *http.Request) {
 	uid, taskUID := r.PathValue("uid"), r.PathValue("task")
-	cl, res, ok := s.loadXMLResource(uid)
+	cl, res, ok := s.loadXMLResource(r, uid)
 	if !ok || !s.resourceVisible(identityOf(r), res) {
 		writeText(w, http.StatusNotFound, "template not found")
 		return
@@ -559,7 +555,8 @@ func (s *Server) createChecklistMission(
 	return m, nil
 }
 
-func (s *Server) assembleChecklist(m Mission, detailsOnly bool) (*xmltree.Node, error) {
+func (s *Server) assembleChecklist(r *http.Request, m Mission, detailsOnly bool) (*xmltree.Node, error) {
+	used := requestMemoryOf(r.Context())
 	var cl *xmltree.Node
 	var tasks []*xmltree.Node
 	for _, c := range m.Contents {
@@ -567,19 +564,17 @@ func (s *Server) assembleChecklist(m Mission, detailsOnly bool) (*xmltree.Node, 
 		if !ok {
 			continue
 		}
-		data, err := s.res.blobs.Read(res.Hash)
-		if err != nil {
-			continue
-		}
-		n, err := xmltree.Parse(data)
-		if err != nil {
-			continue
+		n, held, err := used.parse(s.res.blobs, res.Hash)
+		if errors.Is(err, memory.ErrShort) {
+			return nil, err
 		}
 		switch {
-		case n.Name == "checklist" && cl == nil:
+		case err == nil && n.Name == "checklist" && cl == nil:
 			cl = n
-		case n.Name == "checklistTask" && !detailsOnly:
+		case err == nil && n.Name == "checklistTask" && !detailsOnly:
 			tasks = append(tasks, n)
+		default:
+			used.findMore(-held)
 		}
 	}
 	if cl == nil {
@@ -605,7 +600,7 @@ func (s *Server) assembleChecklist(m Mission, detailsOnly bool) (*xmltree.Node, 
 
 func (s *Server) excheckStart(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	tpl, res, ok := s.loadXMLResource(r.PathValue("uid"))
+	tpl, res, ok := s.loadXMLResource(r, r.PathValue("uid"))
 	if !ok || !s.resourceVisible(identityOf(r), res) {
 		writeText(w, http.StatusNotFound, "template not found")
 		return
@@ -632,7 +627,7 @@ func (s *Server) excheckStart(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	cl, err := s.assembleChecklist(m, false)
+	cl, err := s.assembleChecklist(r, m, false)
 	if err != nil {
 		writeText(w, http.StatusInternalServerError, err.Error())
 		return
@@ -722,7 +717,11 @@ func (s *Server) excheckActive(w http.ResponseWriter, r *http.Request) {
 		if m.Parent != exTemplates || !s.missionReadable(r, m) {
 			continue
 		}
-		cl, err := s.assembleChecklist(m, true)
+		cl, err := s.assembleChecklist(r, m, true)
+		if errors.Is(err, memory.ErrShort) {
+			writeText(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		if err != nil {
 			continue
 		}
@@ -732,6 +731,7 @@ func (s *Server) excheckActive(w http.ResponseWriter, r *http.Request) {
 		}
 		b.WriteString("<checklist>")
 		b.WriteString(d.String())
+		requestMemoryOf(r.Context()).find(int64(b.Cap()))
 		b.WriteString("<checklistColumns/><checklistTasks/></checklist>")
 	}
 	b.WriteString("</checklists>")
@@ -756,7 +756,7 @@ func (s *Server) excheckChecklistGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cl, err := s.assembleChecklist(m, false)
+	cl, err := s.assembleChecklist(r, m, false)
 	if err != nil {
 		writeText(w, http.StatusNotFound, err.Error())
 		return
@@ -812,7 +812,7 @@ func (s *Server) excheckTask(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		n, _, ok := s.loadXMLResource(taskUID)
+		n, _, ok := s.loadXMLResource(r, taskUID)
 		if !ok || !m.lists(taskUID) {
 			writeText(w, http.StatusNotFound, "task not found")
 			return
@@ -844,7 +844,7 @@ func (s *Server) excheckTask(w http.ResponseWriter, r *http.Request) {
 	existed := m.lists(taskUID)
 	var previous *xmltree.Node
 	if existed {
-		previous, _, _ = s.loadXMLResource(taskUID)
+		previous, _, _ = s.loadXMLResource(r, taskUID)
 	}
 	res, err := s.storeXMLResource(taskUID, xmlDoc(task), []string{"Task"}, identityOf(r).Name, exTool, m.Groups, m.Name, s.checklistFile(identityOf(r), m))
 	if err != nil {
@@ -866,7 +866,7 @@ func (s *Server) excheckTask(w http.ResponseWriter, r *http.Request) {
 			op = "completed"
 		}
 	}
-	s.notifyChecklistReferences(m, task, op, clientUID, res.Hash)
+	s.notifyChecklistReferences(r, m, task, op, clientUID, res.Hash)
 	if existed {
 		w.WriteHeader(http.StatusOK)
 	} else {
@@ -874,8 +874,8 @@ func (s *Server) excheckTask(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) notifyChecklistReferences(m Mission, task *xmltree.Node, op, clientUID, hash string) {
-	cl, err := s.assembleChecklist(m, true)
+func (s *Server) notifyChecklistReferences(r *http.Request, m Mission, task *xmltree.Node, op, clientUID, hash string) {
+	cl, err := s.assembleChecklist(r, m, true)
 	if err != nil {
 		return
 	}
@@ -916,7 +916,7 @@ func (s *Server) excheckStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cl, err := s.assembleChecklist(m, false)
+	cl, err := s.assembleChecklist(r, m, false)
 	if err != nil {
 		writeText(w, http.StatusNotFound, err.Error())
 		return
@@ -966,7 +966,7 @@ func (s *Server) excheckMissionRef(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientUID := r.URL.Query().Get("clientUid")
-	cl, err := s.assembleChecklist(m, false)
+	cl, err := s.assembleChecklist(r, m, false)
 	if err != nil {
 		writeText(w, http.StatusNotFound, err.Error())
 		return
@@ -1130,6 +1130,7 @@ func (s *Server) citrapPost(w http.ResponseWriter, r *http.Request) {
 	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(citrapUploadTimeout)); err != nil {
 		s.log.Debug("report upload has no time limit", "err", err)
 	}
+	binaryBody(r)
 	body, err := io.ReadAll(io.LimitReader(r.Body, citrapMaxBytes+1))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1143,7 +1144,8 @@ func (s *Server) citrapPost(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	used := requestMemoryOf(r.Context())
+	zr, err := used.openArchive(bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "report must be a zip file"})
 		return
@@ -1157,6 +1159,10 @@ func (s *Server) citrapPost(w http.ResponseWriter, r *http.Request) {
 			}
 			data, _ := io.ReadAll(io.LimitReader(rc, 4<<20))
 			rc.Close()
+			if err := used.findMore(int64(len(data))*lineCopies + xmltree.ParsedBytes(data)); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+				return
+			}
 			n, err := xmltree.Parse(data)
 			if err == nil && n.Name == "report" {
 				report = n

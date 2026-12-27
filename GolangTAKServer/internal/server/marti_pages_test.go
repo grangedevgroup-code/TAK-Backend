@@ -71,7 +71,7 @@ func TestDevicePagesShowOnlyTheViewersGroups(t *testing.T) {
 	} {
 		dev.UID = uid
 		s.devices.mu.Lock()
-		s.devices.live[uid] = dev
+		s.devices.set(dev)
 		s.devices.mu.Unlock()
 	}
 	const endpoints = "/Marti/api/clientEndPoints"

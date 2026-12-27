@@ -13,12 +13,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/slowlink"
 )
 
 const (
 	acceptRetryPause = 50 * time.Millisecond
 	writeTimeout     = 20 * time.Second
+	// answerTimeout is how long a client may take to read the answers that wait for it.
+	answerTimeout    = 5 * time.Second
 	connectTimeout   = 20 * time.Second
 	sessionQueue     = 512
 	maxSubscriptions = 256
@@ -52,7 +57,7 @@ type session struct {
 	holds func() bool
 	mu    sync.Mutex
 	subs  []string
-	out   chan []byte
+	out   *memory.Queue[*memory.Packet]
 	done  chan struct{}
 	once  sync.Once
 }
@@ -124,7 +129,7 @@ func (b *Broker) Publish(topic string, payload []byte) {
 }
 
 func (b *Broker) deliver(m Message, from *session) {
-	pkt := publishPacket(m.Topic, m.Payload, 0, 0, false)
+	pkt := memory.NewPacket(publishPacket(m.Topic, m.Payload, 0, 0, false))
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	for s := range b.sessions {
@@ -134,10 +139,7 @@ func (b *Broker) deliver(m Message, from *session) {
 		if !s.subscribed(m.Topic) {
 			continue
 		}
-		select {
-		case s.out <- pkt:
-		default:
-		}
+		s.out.Offer(pkt)
 	}
 }
 
@@ -169,6 +171,7 @@ func (s *session) subscribe(filter string) byte {
 func (s *session) close() {
 	s.once.Do(func() {
 		close(s.done)
+		s.out.Close()
 		s.conn.Close()
 	})
 }
@@ -178,9 +181,12 @@ func (s *session) writer() {
 		select {
 		case <-s.done:
 			return
-		case p := <-s.out:
-			s.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if _, err := s.conn.Write(p); err != nil {
+		case <-s.out.Ready():
+			p, ok := s.out.Next()
+			if !ok {
+				continue
+			}
+			if _, err := (slowlink.Writer{Conn: s.conn, Silence: writeTimeout}).Write(p.Data); err != nil {
 				s.close()
 				return
 			}
@@ -189,10 +195,7 @@ func (s *session) writer() {
 }
 
 func (s *session) send(p []byte) {
-	select {
-	case s.out <- p:
-	case <-s.done:
-	case <-time.After(5 * time.Second):
+	if !s.out.OfferWithin(memory.NewPacket(p), answerTimeout) {
 		s.close()
 	}
 }
@@ -203,8 +206,10 @@ func (b *Broker) handle(c net.Conn) {
 		limit = 1 << 20
 	}
 	r := bufio.NewReader(c)
+	held := memory.Reading.Hold(true, func() { c.Close() })
+	defer held.Close()
 	c.SetReadDeadline(time.Now().Add(connectTimeout))
-	p, err := readPacket(r, limit)
+	p, err := readPacket(r, limit, held)
 	if err != nil || p.kind != typeConnect {
 		c.Close()
 		return
@@ -246,13 +251,15 @@ func (b *Broker) handle(c net.Conn) {
 		c.Close()
 		return
 	}
+	held.SignedIn()
+	guard.SignedIn(c)
 	s := &session{
 		b:     b,
 		conn:  c,
 		id:    clientID,
 		user:  user,
 		holds: holds,
-		out:   make(chan []byte, sessionQueue),
+		out:   memory.NewQueue[*memory.Packet](memory.Waiting, sessionQueue),
 		done:  make(chan struct{}),
 	}
 	b.mu.Lock()
@@ -280,7 +287,7 @@ func (b *Broker) handle(c net.Conn) {
 	}
 	for {
 		c.SetReadDeadline(time.Now().Add(idle))
-		p, err := readPacket(r, limit)
+		p, err := readPacket(r, limit, held)
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 				b.logger().Debug("mqtt client dropped", "client", clientID, "err", err)

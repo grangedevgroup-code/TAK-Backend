@@ -315,7 +315,7 @@ func TestAPartnerServerFetchesOnlySharedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	call("PUT", "/missionupload?filename=settings.pref", "x", 403, "blocked")
-	prefs, err := buildZip([]zipEntry{{"settings.pref", []byte("x")}})
+	prefs, err := buildZip([]zipEntry{{Name: "settings.pref", Data: []byte("x")}})
 	if err != nil {
 		t.Fatal(err)
 	}

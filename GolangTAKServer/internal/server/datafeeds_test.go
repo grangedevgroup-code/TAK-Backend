@@ -285,9 +285,20 @@ func TestMapLayers(t *testing.T) {
 	if st, _ := doReq(t, http.DefaultClient, "DELETE", base+"/maplayers/"+created.Data.UID+"?creatorUid=ANDROID-x", nil, nil); st != 200 {
 		t.Fatalf("mission layer delete: %d", st)
 	}
-	_, body = doReq(t, http.DefaultClient, "GET", base+"/changes", nil, nil)
-	if strings.Count(string(body), created.Data.UID) < 2 {
-		t.Fatalf("map layer changes missing: %s", body)
+	var changes struct {
+		Data []struct {
+			Type     string   `json:"type"`
+			MapLayer MapLayer `json:"mapLayer"`
+		} `json:"data"`
+	}
+	_, body = doReq(t, http.DefaultClient, "GET", base+"/changes?squashed=false", nil, nil)
+	if err := json.Unmarshal(body, &changes); err != nil || len(changes.Data) != 3 {
+		t.Fatalf("mission changes: %v %s", err, body)
+	}
+	for i, want := range []string{"REMOVE_CONTENT", "ADD_CONTENT"} {
+		if c := changes.Data[i]; c.Type != want || c.MapLayer.UID != created.Data.UID {
+			t.Errorf("change %d is %s of the layer %q, want %s of %q", i, c.Type, c.MapLayer.UID, want, created.Data.UID)
+		}
 	}
 }
 

@@ -18,9 +18,13 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/slowlink"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
 
 type FederateStatus struct {
@@ -148,7 +152,7 @@ func (s *Server) startFederation() error {
 	if !cfg.Federation.Enabled || cfg.Ports.Federation <= 0 {
 		return nil
 	}
-	ln, err := s.listenTCP(cfg.Ports.Federation)
+	ln, err := s.listenStream(cfg.Ports.Federation)
 	if err != nil {
 		return err
 	}
@@ -189,6 +193,7 @@ func (s *Server) startFederation() error {
 					return
 				}
 				tc.SetDeadline(time.Time{})
+				guard.SignedIn(conn)
 				name := conn.RemoteAddr().String()
 				st := tc.ConnectionState()
 				var cert *x509.Certificate
@@ -325,13 +330,12 @@ func (s *Server) serveFederate(
 		}
 	}()
 	s.log.Info("federate connected", "federate", name, "direction", dir, "remote", conn.RemoteAddr())
-	bw := bufio.NewWriterSize(conn, 64<<10)
+	bw := bufio.NewWriterSize(slowlink.Writer{Conn: conn, Silence: streamWriteTimeout}, linkBufferBytes)
 	var wmu sync.Mutex
 	send := func(f takproto.FedEvent) error {
 		b := takproto.FedFrame(takproto.MarshalFed(f))
 		wmu.Lock()
 		defer wmu.Unlock()
-		conn.SetWriteDeadline(time.Now().Add(60 * time.Second))
 		if _, err := bw.Write(b); err != nil {
 			return err
 		}
@@ -350,7 +354,11 @@ func (s *Server) serveFederate(
 			case <-c.closed:
 				errc <- errors.New("federate closed")
 				return
-			case m := <-c.out:
+			case <-c.out.Ready():
+				m, ok := c.out.Next()
+				if !ok {
+					continue
+				}
 				if isFileShare(m.Event) && !m.fedReady {
 					go s.pushV1Package(c, remoteIP(conn.RemoteAddr().String()), m)
 					continue
@@ -368,9 +376,11 @@ func (s *Server) serveFederate(
 		}
 	}()
 	go func() {
-		br := bufio.NewReaderSize(conn, 64<<10)
+		br := bufio.NewReaderSize(conn, linkBufferBytes)
 		max := uint32(cfg.Limits.MaxMessageBytes)
 		hdr := make([]byte, 4)
+		c.reading = memory.Reading.Hold(false, c.Close)
+		defer c.reading.Close()
 		for {
 			conn.SetReadDeadline(time.Now().Add(10 * time.Minute))
 			if _, err := io.ReadFull(br, hdr); err != nil {
@@ -382,8 +392,11 @@ func (s *Server) serveFederate(
 				errc <- fmt.Errorf("federated message of %d bytes exceeds the limit", n)
 				return
 			}
-			buf := make([]byte, n)
-			if _, err := io.ReadFull(br, buf); err != nil {
+			buf, err := c.reading.Read(br, int(n), 0)
+			if err == nil {
+				err = c.reading.HoldDocument(buf, xmltree.ParsedBytes(buf))
+			}
+			if err != nil {
 				errc <- err
 				return
 			}

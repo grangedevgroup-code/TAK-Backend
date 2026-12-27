@@ -44,13 +44,10 @@ func (s *Server) latestKML(w http.ResponseWriter, r *http.Request) {
 			s.Config().Name,
 		) + ` latest</name>`,
 	)
-	msgs := s.hub.Cached()
+	msgs := s.newestVisible(id, s.hub.Cached())
 	sort.Slice(msgs, func(i, j int) bool { return msgs[i].Event.UID < msgs[j].Event.UID })
 	for _, m := range msgs {
 		e := m.Event
-		if !s.messageVisible(id, m) {
-			continue
-		}
 		if secago > 0 && time.Since(e.Time) > time.Duration(secago)*time.Second {
 			continue
 		}

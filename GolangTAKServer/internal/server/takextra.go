@@ -1,21 +1,12 @@
 package server
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
-	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
-
-	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
-
-const maxSettingKeyChars = 256
 
 type VBMConfig struct {
 	Enabled               bool   `json:"vbmEnabled"`
@@ -25,30 +16,8 @@ type VBMConfig struct {
 	CopTool               string `json:"copTool,omitempty"`
 }
 
-type uidProps struct {
-	UID   string              `json:"uid"`
-	Props map[string][]string `json:"props"`
-}
-
-type sequences struct {
-	mu sync.Mutex
-	m  map[string]int
-}
-
-func openProps(dataDir string) (*store.Collection[uidProps], error) {
-	return store.Open[uidProps](filepath.Join(dataDir, "db", "properties.jsonl"), true)
-}
-
 func (s *Server) takExtraRoutes(m, a func(string, http.HandlerFunc)) {
-	m("GET /Marti/api/properties/uids", func(w http.ResponseWriter, r *http.Request) {
-		keys := s.props.Keys()
-		sort.Strings(keys)
-		writeJSON(w, http.StatusOK, s.envelope("UIDs", keys))
-	})
-	m("GET /Marti/api/properties/{uid}/{key}", s.propsGet)
-	m("PUT /Marti/api/properties/{uid}", s.propsPut)
-	m("DELETE /Marti/api/properties/{uid}/{key}", s.propsDelete)
-
+	s.devicePropertyRoutes(m)
 	m("GET /Marti/api/uidsearch", s.uidSearch)
 	m("GET /Marti/api/cot/matchUid", s.cotMatchUID)
 	a("GET /Marti/api/database/cotCount", func(w http.ResponseWriter, r *http.Request) {
@@ -59,16 +28,7 @@ func (s *Server) takExtraRoutes(m, a func(string, http.HandlerFunc)) {
 		)
 	})
 	m("GET /Marti/api/missioncount", s.missionCount)
-	m("GET /Marti/api/sync/sequence/{key}", func(w http.ResponseWriter, r *http.Request) {
-		s.seq.mu.Lock()
-		if s.seq.m == nil {
-			s.seq.m = map[string]int{}
-		}
-		s.seq.m[r.PathValue("key")]++
-		n := s.seq.m[r.PathValue("key")]
-		s.seq.mu.Unlock()
-		writeText(w, http.StatusOK, strconv.Itoa(n))
-	})
+	m("GET /Marti/api/sync/sequence/{key}", s.nextInSequence)
 	m("GET /Marti/api/cops", s.copList)
 	m("GET /Marti/api/cops/hierarchy", s.copHierarchy)
 	m(
@@ -80,87 +40,6 @@ func (s *Server) takExtraRoutes(m, a func(string, http.HandlerFunc)) {
 		writeText(w, http.StatusOK, s.Config().VBM.NetworkClassification)
 	})
 	a("GET /Marti/api/activeconnections", s.activeConnections)
-}
-
-func (s *Server) propsGet(w http.ResponseWriter, r *http.Request) {
-	p, _ := s.props.Get(r.PathValue("uid"))
-	key := r.PathValue("key")
-	if key == "all" {
-		out := p.Props
-		if out == nil {
-			out = map[string][]string{}
-		}
-		writeJSON(w, http.StatusOK, s.envelope("Properties", out))
-		return
-	}
-	vals := p.Props[key]
-	if vals == nil {
-		vals = []string{}
-	}
-	writeJSON(w, http.StatusOK, s.envelope("Properties", vals))
-}
-
-func (s *Server) propsPut(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
-	var kv map[string]any
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&kv); err != nil || len(kv) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": `expected {"key": "value"}`})
-		return
-	}
-	var key, val string
-	if k, ok := kv["key"].(string); ok {
-		key, val = k, jsonString(kv["value"])
-	} else {
-		for k, v := range kv {
-			key, val = k, strings.TrimSpace(strings.Trim(jsonString(v), `"`))
-		}
-	}
-	if key == "" || len(key) > maxSettingKeyChars || len(val) > maxValueBytes {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "key and value are required"})
-		return
-	}
-	_, err := s.props.Update(uid, func(p uidProps, _ bool) (uidProps, bool, error) {
-		p.UID = uid
-		if p.Props == nil {
-			p.Props = map[string][]string{}
-		}
-		if !slices.Contains(p.Props[key], val) {
-			p.Props[key] = append(p.Props[key], val)
-		}
-		return p, true, nil
-	})
-	if s.saveFailed(w, "device properties", err) {
-		return
-	}
-	writeJSON(w, http.StatusOK, s.envelope("KeyValuePair", map[string]string{key: val}))
-}
-
-func jsonString(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	b, _ := json.Marshal(v)
-	return string(b)
-}
-
-func (s *Server) propsDelete(w http.ResponseWriter, r *http.Request) {
-	uid, key := r.PathValue("uid"), r.PathValue("key")
-	var err error
-	if key == "all" {
-		err = s.props.Delete(uid)
-	} else {
-		_, err = s.props.Update(uid, func(p uidProps, exists bool) (uidProps, bool, error) {
-			if !exists {
-				return p, false, nil
-			}
-			delete(p.Props, key)
-			return p, true, nil
-		})
-	}
-	if s.saveFailed(w, "device properties", err) {
-		return
-	}
-	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) uidSearch(w http.ResponseWriter, r *http.Request) {
@@ -191,15 +70,10 @@ func (s *Server) uidSearch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) cotMatchUID(w http.ResponseWriter, r *http.Request) {
 	needle := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
 	id := identityOf(r)
-	seen := map[string]bool{}
 	out := []string{}
-	for _, m := range s.hub.Cached() {
+	for _, m := range s.newestVisible(id, s.hub.Cached()) {
 		uid := m.Event.UID
-		if seen[uid] || !s.messageVisible(id, m) {
-			continue
-		}
 		if needle == "" || strings.Contains(strings.ToLower(uid), needle) {
-			seen[uid] = true
 			out = append(out, uid)
 		}
 	}

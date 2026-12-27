@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 const (
@@ -27,14 +30,24 @@ type hlsSegment struct {
 	dur  float64
 }
 
+// LiveViewer gets every part of the video from a key frame on, which Next takes out.
 type LiveViewer struct {
-	C       chan []byte
+	*memory.Queue[*memory.Packet]
 	Done    chan struct{}
 	once    sync.Once
 	waitKey bool
 }
 
-func (v *LiveViewer) close() { v.once.Do(func() { close(v.Done) }) }
+func newLiveViewer() *LiveViewer {
+	return &LiveViewer{Queue: memory.NewQueue[*memory.Packet](memory.Waiting, gopLimit+viewerSpare), Done: make(chan struct{})}
+}
+
+func (v *LiveViewer) close() {
+	v.once.Do(func() {
+		close(v.Done)
+		v.Close()
+	})
+}
 
 type Live struct {
 	st    *Stream
@@ -42,20 +55,23 @@ type Live struct {
 	sub   *Subscriber
 	dep   *H264Depacketizer
 
-	mu       sync.Mutex
-	ready    chan struct{}
-	readyOK  bool
-	init     []byte
-	info     SPSInfo
-	sps      []byte
-	pps      []byte
-	codec    string
-	viewers  map[*LiveViewer]struct{}
-	seq      uint32
-	base     uint64
-	pending  *AccessUnit
-	started  bool
-	gop      [][]byte
+	mu      sync.Mutex
+	ready   chan struct{}
+	readyOK bool
+	init    []byte
+	info    SPSInfo
+	sps     []byte
+	pps     []byte
+	codec   string
+	viewers map[*LiveViewer]struct{}
+	seq     uint32
+	base    uint64
+	pending *AccessUnit
+	started bool
+	// gop is the video since the last key frame, which a new viewer starts with.
+	gop []*memory.Packet
+	// kept is how many bytes gop, segs and cur take.
+	kept     int64
 	segs     []hlsSegment
 	cur      []byte
 	curDur   uint64
@@ -137,7 +153,11 @@ func (l *Live) run() {
 			if idle {
 				return
 			}
-		case p := <-l.sub.C:
+		case <-l.sub.Ready():
+			p, ok := l.sub.Next()
+			if !ok {
+				continue
+			}
 			if p.RTCP || p.Track != l.track {
 				continue
 			}
@@ -158,6 +178,8 @@ func (l *Live) stop() {
 		v.close()
 	}
 	l.viewers = map[*LiveViewer]struct{}{}
+	l.giveBack(l.kept)
+	l.gop, l.segs, l.cur = nil, nil, nil
 	if !l.readyOK {
 		l.readyOK = true
 		close(l.ready)
@@ -212,27 +234,22 @@ func hasType(nalus [][]byte, t byte) bool {
 }
 
 func (l *Live) emit(au AccessUnit, dur uint32) {
-	frag := Fragment(l.seq, l.base, []Sample{{Data: AVCCSample(au.NALUs), Duration: dur, Key: au.Key}})
+	frag := memory.NewPacket(Fragment(l.seq, l.base, []Sample{{Data: AVCCSample(au.NALUs), Duration: dur, Key: au.Key}}))
 	l.seq++
 	l.base += uint64(dur)
 	if au.Key {
-		l.gop = l.gop[:0]
+		l.dropGop()
 		if l.curDur >= hlsTarget && len(l.cur) > 0 {
 			l.segs = append(l.segs, hlsSegment{n: l.nextSeg, data: l.cur, dur: float64(l.curDur) / liveTimescale})
 			l.nextSeg++
-			if len(l.segs) > hlsKeep {
-				l.segs = l.segs[len(l.segs)-hlsKeep:]
+			for len(l.segs) > hlsKeep {
+				l.giveBack(int64(len(l.segs[0].data)))
+				l.segs = slices.Delete(l.segs, 0, 1)
 			}
 			l.cur, l.curDur = nil, 0
 		}
 	}
-	if len(l.cur) > 0 || au.Key {
-		l.cur = append(l.cur, frag...)
-		l.curDur += uint64(dur)
-	}
-	if len(l.gop) < gopLimit {
-		l.gop = append(l.gop, frag)
-	}
+	l.keep(frag, au.Key, dur)
 	for v := range l.viewers {
 		if v.waitKey {
 			if !au.Key {
@@ -240,13 +257,47 @@ func (l *Live) emit(au AccessUnit, dur uint32) {
 			}
 			v.waitKey = false
 		}
-		select {
-		case v.C <- frag:
-		default:
+		if !v.Offer(frag) {
 			v.close()
 			delete(l.viewers, v)
 		}
 	}
+}
+
+// keep adds a part to the video that new viewers and players start with, which begins again at the next key frame when it takes too much memory.
+func (l *Live) keep(frag *memory.Packet, isKey bool, duration uint32) {
+	size := int64(len(frag.Data))
+	if len(l.cur) > 0 || isKey {
+		if memory.LiveVideo.Take(l.kept, size) {
+			l.kept += size
+			l.cur = append(l.cur, frag.Data...)
+			l.curDur += uint64(duration)
+		} else {
+			l.giveBack(int64(len(l.cur)))
+			l.cur, l.curDur = nil, 0
+		}
+	}
+	if len(l.gop) == gopLimit || (len(l.gop) == 0 && !isKey) {
+		return
+	}
+	if memory.LiveVideo.Take(l.kept, size) {
+		l.kept += size
+		l.gop = append(l.gop, frag)
+	} else {
+		l.dropGop()
+	}
+}
+
+func (l *Live) dropGop() {
+	for _, frag := range l.gop {
+		l.giveBack(int64(len(frag.Data)))
+	}
+	l.gop = nil
+}
+
+func (l *Live) giveBack(bytes int64) {
+	memory.LiveVideo.Give(bytes)
+	l.kept -= bytes
 }
 
 func (l *Live) Wait(timeout time.Duration) error {
@@ -278,17 +329,20 @@ func (l *Live) Init() []byte {
 func (l *Live) Watch() *LiveViewer {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	v := &LiveViewer{C: make(chan []byte, gopLimit+viewerSpare), Done: make(chan struct{})}
+	v := newLiveViewer()
 	if l.stopped {
 		v.close()
 		return v
 	}
-	if len(l.gop) > 0 {
-		for _, f := range l.gop {
-			v.C <- f
+	v.waitKey = len(l.gop) == 0
+	for _, frag := range l.gop {
+		if !v.Offer(frag) {
+			// Without room for everything since the last key frame, the picture begins with the next one.
+			v.close()
+			v = newLiveViewer()
+			v.waitKey = true
+			break
 		}
-	} else {
-		v.waitKey = true
 	}
 	l.viewers[v] = struct{}{}
 	l.lastUsed = time.Now()

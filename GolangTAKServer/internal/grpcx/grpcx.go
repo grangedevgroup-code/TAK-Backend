@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 const (
@@ -44,7 +46,11 @@ func Errorf(code int, format string, args ...any) error {
 
 var ErrTooLarge = errors.New("grpc message exceeds the size limit")
 
-func ReadMessage(r *bufio.Reader, max int, encoding string) ([]byte, error) {
+// largestExpansion is how many times larger a compressed message can become.
+const largestExpansion = 1032
+
+// ReadMessage reads the next message and holds memory for it, unless there is no holding.
+func ReadMessage(r *bufio.Reader, max int, encoding string, held *memory.Holding) ([]byte, error) {
 	var hdr [5]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
@@ -53,8 +59,8 @@ func ReadMessage(r *bufio.Reader, max int, encoding string) ([]byte, error) {
 	if int64(n) > int64(max) {
 		return nil, ErrTooLarge
 	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
+	buf, err := held.Read(r, int(n), 0)
+	if err != nil {
 		if err == io.EOF {
 			err = io.ErrUnexpectedEOF
 		}
@@ -65,6 +71,9 @@ func ReadMessage(r *bufio.Reader, max int, encoding string) ([]byte, error) {
 	}
 	if !strings.EqualFold(encoding, "gzip") {
 		return nil, fmt.Errorf("compressed grpc message with unsupported encoding %q", encoding)
+	}
+	if err := held.HoldOne(min(int64(len(buf))*largestExpansion, int64(max))); err != nil {
+		return nil, err
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(buf))
 	if err != nil {
@@ -108,6 +117,8 @@ func percentDecode(s string) string {
 }
 
 type ServerStream struct {
+	// Memory is what a large message is held in until the next one is read, or nil without such a limit.
+	Memory   *memory.Holding
 	w        http.ResponseWriter
 	r        *http.Request
 	rc       *http.ResponseController
@@ -127,7 +138,7 @@ func NewServerStream(w http.ResponseWriter, r *http.Request, max int) *ServerStr
 		w:        w,
 		r:        r,
 		rc:       http.NewResponseController(w),
-		br:       bufio.NewReaderSize(r.Body, 64<<10),
+		br:       bufio.NewReader(r.Body),
 		max:      max,
 		encoding: r.Header.Get("Grpc-Encoding"),
 	}
@@ -150,7 +161,7 @@ func (s *ServerStream) start() {
 }
 
 func (s *ServerStream) Recv() ([]byte, error) {
-	return ReadMessage(s.br, s.max, s.encoding)
+	return ReadMessage(s.br, s.max, s.encoding, s.Memory)
 }
 
 func (s *ServerStream) Send(msg []byte) error {
@@ -194,6 +205,8 @@ func (s *ServerStream) Finish(err error) {
 }
 
 type ClientStream struct {
+	// Memory is what a large message is held in until the next one is read, or nil without such a limit.
+	Memory   *memory.Holding
 	pw       *io.PipeWriter
 	done     chan struct{}
 	resp     *http.Response
@@ -261,7 +274,7 @@ func Open(
 		}
 		cs.resp = resp
 		cs.encoding = resp.Header.Get("Grpc-Encoding")
-		cs.br = bufio.NewReaderSize(resp.Body, 64<<10)
+		cs.br = bufio.NewReader(resp.Body)
 	}()
 	return cs, nil
 }
@@ -296,7 +309,7 @@ func (c *ClientStream) Recv() ([]byte, error) {
 	if c.err != nil {
 		return nil, c.err
 	}
-	msg, err := ReadMessage(c.br, c.max, c.encoding)
+	msg, err := ReadMessage(c.br, c.max, c.encoding, c.Memory)
 	if err == io.EOF {
 		if st := statusFrom(c.resp.Trailer); st != nil && st.Code != OK {
 			return nil, st
@@ -316,6 +329,7 @@ func (c *ClientStream) Close() {
 	if c.resp != nil {
 		c.resp.Body.Close()
 	}
+	c.Memory.Close()
 }
 
 func Unary(

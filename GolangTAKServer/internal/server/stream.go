@@ -12,11 +12,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/quic"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/slowlink"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
@@ -196,7 +200,11 @@ func (s *Server) serveStreamInput(conn net.Conn, kind string, in *InputConfig, i
 	if id != nil && id.Link && id.Cert != nil {
 		kind = KindPeer
 	}
+	if id != nil {
+		guard.SignedIn(conn)
+	}
 	c := s.hub.NewClient(kind, remote, id)
+	c.conn = conn
 	if in != nil {
 		c.input, c.istats = in, ist
 		c.Name = in.Name
@@ -207,6 +215,8 @@ func (s *Server) serveStreamInput(conn net.Conn, kind string, in *InputConfig, i
 		c.Name = strings.TrimPrefix(id.Name, "link-")
 	}
 	c.onClose = func() { conn.Close() }
+	c.reading = memory.Reading.Hold(id == nil, c.Close)
+	defer c.reading.Close()
 	st := &clientState{}
 	if id != nil {
 		c.authed.Store(true)
@@ -238,6 +248,7 @@ func (s *Server) serveStreamInput(conn net.Conn, kind string, in *InputConfig, i
 	authDeadline := time.Now().Add(authTimeout)
 	idle := time.Duration(cfg.Limits.IdleTimeoutSec) * time.Second
 	r := takproto.NewReader(conn, cfg.Limits.MaxMessageBytes)
+	r.Memory = c.reading
 	var readErr error
 	for {
 		deadline := time.Now().Add(idle)
@@ -275,47 +286,22 @@ func (s *Server) afterAuth(c *Client) {
 	}
 }
 
+const (
+	deviceWriteTimeout = 60 * time.Second
+	// streamBufferBytes joins small messages that are sent one after another.
+	streamBufferBytes = 16 << 10
+)
+
+// streamBuffers are shared, because most connections have nothing to send at any one time.
+var streamBuffers = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, streamBufferBytes) }}
+
 func (s *Server) streamWriter(c *Client, conn net.Conn) {
-	bw := bufio.NewWriterSize(conn, 64<<10)
-	write := func(m *Message) error {
-		var b []byte
-		if m.ForceXML || !c.UseProto() {
-			b = m.XML()
-		} else {
-			b = m.StreamFrame()
-		}
-		_, err := bw.Write(b)
-		if err == nil {
-			c.Sent()
-			s.hub.Bytes.Add(uint64(len(b)))
-			if m.SwitchProto {
-				if err = bw.Flush(); err == nil {
-					c.SetProto(true)
-				}
-			}
-		}
-		return err
-	}
 	for {
 		select {
 		case <-c.closed:
 			return
-		case m := <-c.out:
-			conn.SetWriteDeadline(time.Now().Add(60 * time.Second))
-			err := write(m)
-			for more := err == nil; more; {
-				select {
-				case m2 := <-c.out:
-					err = write(m2)
-					more = err == nil && bw.Buffered() < 512<<10
-				default:
-					more = false
-				}
-			}
-			if err == nil {
-				err = bw.Flush()
-			}
-			if err != nil {
+		case <-c.out.Ready():
+			if err := s.writeWaiting(c, conn); err != nil {
 				c.Close()
 				return
 			}
@@ -323,7 +309,39 @@ func (s *Server) streamWriter(c *Client, conn net.Conn) {
 	}
 }
 
+// writeWaiting sends everything that waits for a device.
+func (s *Server) writeWaiting(c *Client, conn net.Conn) error {
+	bw := streamBuffers.Get().(*bufio.Writer)
+	bw.Reset(slowlink.Writer{Conn: conn, Silence: deviceWriteTimeout})
+	defer func() {
+		bw.Reset(nil)
+		streamBuffers.Put(bw)
+	}()
+	for m, ok := c.out.Next(); ok; m, ok = c.out.Next() {
+		b := m.XML
+		if !m.ForceXML && c.UseProto() {
+			b = m.StreamFrame
+		}
+		n, err := bw.Write(b())
+		if err != nil {
+			return err
+		}
+		c.Sent()
+		s.hub.Bytes.Add(uint64(n))
+		if m.SwitchProto {
+			if err := bw.Flush(); err != nil {
+				return err
+			}
+			c.SetProto(true)
+		}
+	}
+	return bw.Flush()
+}
+
 func (s *Server) handleFrame(c *Client, st *clientState, f takproto.Frame) error {
+	if err := c.reading.HoldDocument(f.Data, xmltree.ParsedBytes(f.Data)); err != nil {
+		return err
+	}
 	var e *cot.Event
 	if f.Proto {
 		msg, err := takproto.Unmarshal(f.Data)
@@ -371,7 +389,7 @@ func (s *Server) handleAuth(c *Client, n *xmltree.Node) error {
 	var id *Identity
 	var err error
 	if looksLikeJWT(pass) {
-		id, err = s.tokenIdentity(pass)
+		id, err = s.jwtIdentity(pass)
 	}
 	if id == nil {
 		id, err = s.dir.CheckPassword(remoteIP(c.Remote), user, pass)
@@ -385,6 +403,8 @@ func (s *Server) handleAuth(c *Client, n *xmltree.Node) error {
 	if err := s.signIn(c, id); err != nil {
 		return err
 	}
+	c.reading.SignedIn()
+	guard.SignedIn(c.conn)
 	c.authed.Store(true)
 	s.log.Info("client signed in", c.LogAttrs()...)
 	if !wasAuthed {

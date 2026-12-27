@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 type cotSearch struct {
@@ -137,7 +139,14 @@ func (s *Server) cotQueryServlet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	types := splitList(form.Get("cotType"))
-	keep := s.history.Query(historyQuery{
+	// The events are held until all of them have been sent, which goes on after this request.
+	ctx, cancel := context.WithTimeout(s.ctx, time.Hour)
+	used := &requestMemory{held: memory.Reading.Hold(false, cancel)}
+	release := func() {
+		cancel()
+		used.held.Close()
+	}
+	keep, err := s.history.Query(historyQuery{
 		UID:    form.Get("uid"),
 		Start:  start,
 		End:    end,
@@ -147,15 +156,21 @@ func (s *Server) cotQueryServlet(w http.ResponseWriter, r *http.Request) {
 		Want: func(e *cot.Event) bool {
 			return (len(types) == 0 || typeMatchesPrefix(e.Type, types)) && inArea(e.Point)
 		},
+		Memory: used,
 	})
-	sort.SliceStable(keep, func(i, j int) bool { return keep[i].Time.Before(keep[j].Time) })
+	if err != nil {
+		release()
+		apiError(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	slices.SortStableFunc(keep.hits, func(a, b historyHit) int { return a.time.Compare(b.time) })
 	search := &cotSearch{
 		ID:        cot.NewUID(),
 		Status:    "SUBMITTED",
 		Timestamp: time.Now().UTC(),
 		Active:    true,
 		Target:    proto + "://" + net.JoinHostPort(host, strconv.Itoa(port)),
-		Count:     int64(len(keep)),
+		Count:     int64(keep.Len()),
 	}
 	s.cotSearch.put(search)
 	replay := form.Get("replayMode") == "true"
@@ -163,13 +178,16 @@ func (s *Server) cotQueryServlet(w http.ResponseWriter, r *http.Request) {
 	if speed <= 0 {
 		speed = 1
 	}
-	go s.deliverCotSearch(search.ID, proto, net.JoinHostPort(host, strconv.Itoa(port)), keep, replay, speed)
+	go func() {
+		defer release()
+		s.deliverCotSearch(ctx, search.ID, proto, net.JoinHostPort(host, strconv.Itoa(port)), keep, replay, speed)
+	}()
 	s.log.Info(
 		"CoT query started",
 		"id",
 		search.ID,
 		"results",
-		len(keep),
+		keep.Len(),
 		"target",
 		search.Target,
 		"by",
@@ -178,13 +196,11 @@ func (s *Server) cotQueryServlet(w http.ResponseWriter, r *http.Request) {
 	writeText(w, http.StatusOK, search.ID)
 }
 
-func (s *Server) deliverCotSearch(id, proto, addr string, events []*cot.Event, replay bool, speed float64) {
+func (s *Server) deliverCotSearch(ctx context.Context, id, proto, addr string, events historyHits, replay bool, speed float64) {
 	network := "tcp"
 	if proto == "udp" {
 		network = "udp"
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, time.Hour)
-	defer cancel()
 	d := net.Dialer{Timeout: 10 * time.Second}
 	conn, err := d.DialContext(ctx, network, addr)
 	if err != nil {
@@ -198,7 +214,7 @@ func (s *Server) deliverCotSearch(id, proto, addr string, events []*cot.Event, r
 	}
 	s.cotSearch.update(id, func(c *cotSearch) { c.Status = status })
 	var prev time.Time
-	for _, e := range events {
+	for e := range events.All() {
 		if replay && !prev.IsZero() {
 			gap := time.Duration(float64(e.Time.Sub(prev)) / speed)
 			if gap > 0 {
@@ -218,6 +234,12 @@ func (s *Server) deliverCotSearch(id, proto, addr string, events []*cot.Event, r
 			return
 		}
 		s.cotSearch.update(id, func(c *cotSearch) { c.BytesSent += int64(len(b)) })
+	}
+	if events.memory.wasShort() {
+		s.cotSearch.update(id, func(c *cotSearch) {
+			c.Status, c.Message, c.Active = "ERROR", "stopped early because the server is short of memory; try again later", false
+		})
+		return
 	}
 	s.cotSearch.update(id, func(c *cotSearch) { c.Status, c.Active = "DONE", false })
 }

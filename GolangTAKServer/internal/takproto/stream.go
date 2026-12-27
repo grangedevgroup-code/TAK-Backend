@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 var ErrTooLarge = errors.New("takproto: message exceeds size limit")
@@ -83,16 +85,19 @@ const largestMessageBytes = 512 << 20
 
 // A reader starts with a buffer of this size, or one the size of its largest message when that is smaller.
 const (
-	firstBufferBytes = 64 << 10
+	firstBufferBytes = 4 << 10
 	readAheadBytes   = 64
 )
 
+// Reader takes messages out of a stream.
 type Reader struct {
-	r     io.Reader
-	buf   []byte
-	start int
-	end   int
-	max   int
+	// Memory is what a large message has to be held in, or nil when the data is in memory already.
+	Memory *memory.Holding
+	r      io.Reader
+	buf    []byte
+	start  int
+	end    int
+	max    int
 	// largestBuffer has room for a message of the largest size and its header.
 	largestBuffer int
 	scan          scanState
@@ -122,7 +127,11 @@ func (r *Reader) fill() error {
 		if len(r.buf) >= r.largestBuffer {
 			return ErrTooLarge
 		}
-		larger := make([]byte, min(len(r.buf)*2, r.largestBuffer))
+		size := min(len(r.buf)*2, r.largestBuffer)
+		if err := r.Memory.HoldOne(int64(size)); err != nil {
+			return err
+		}
+		larger := make([]byte, size)
 		copy(larger, r.buf)
 		r.buf = larger
 	}
@@ -218,7 +227,25 @@ func scanElement(b []byte, st *scanState) (int, bool) {
 	return 0, false
 }
 
+// shrink gives the memory of the last message back, except for what the messages after it have in the buffer already.
+func (r *Reader) shrink() error {
+	if err := r.Memory.HoldOne(0); err != nil {
+		return err
+	}
+	left := r.end - r.start
+	if len(r.buf) > memory.SmallBytes && left <= memory.SmallBytes/2 {
+		smaller := make([]byte, memory.SmallBytes)
+		copy(smaller, r.buf[r.start:r.end])
+		r.buf, r.start, r.end = smaller, 0, left
+	}
+	return r.Memory.HoldOne(int64(len(r.buf)))
+}
+
+// Next returns the next message, for which memory is held until the message after it is asked for.
 func (r *Reader) Next() (Frame, error) {
+	if err := r.shrink(); err != nil {
+		return Frame{}, err
+	}
 	for {
 		for r.start < r.end {
 			c := r.buf[r.start]

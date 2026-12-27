@@ -190,7 +190,7 @@ func TestDrawingEndpointPublishesTheDrawing(t *testing.T) {
 	if status != http.StatusOK || out["uid"] == nil {
 		t.Fatalf("post drawing: %d %v", status, out)
 	}
-	m := s.hub.CachedEvent(out["uid"].(string))
+	m := s.hub.CachedEvent(out["uid"].(string), anyMessage)
 	if m == nil || m.Event.Type != "u-d-c-c" {
 		t.Fatalf("the circle was not published: %+v", m)
 	}
@@ -209,7 +209,7 @@ func TestMarkerKeepsItsIconPath(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("post marker: %d %v", status, out)
 	}
-	m := s.hub.CachedEvent(out["uid"].(string))
+	m := s.hub.CachedEvent(out["uid"].(string), anyMessage)
 	if m == nil || userIconPath(m.Event) != "COT_MAPPING_SPOTMAP/b-m-p-s-m/-65536" || markerColor(m.Event) == "" {
 		t.Fatalf("the spot marker lost its icon or color: %+v", m)
 	}

@@ -76,6 +76,23 @@ func readMapLayer(r *http.Request) (MapLayer, error) {
 	return l, nil
 }
 
+// readSavedMapLayer reads a layer that is sent, where a change keeps what is not sent.
+func (s *Server) readSavedMapLayer(r *http.Request) (MapLayer, error) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return MapLayer{}, err
+	}
+	var sent MapLayer
+	if err := json.Unmarshal(body, &sent); err != nil || r.Method != http.MethodPut {
+		return sent, err
+	}
+	saved, exists := s.mapLayers.db.Get(sent.UID)
+	if !exists {
+		return sent, nil
+	}
+	return saved, json.Unmarshal(body, &saved)
+}
+
 func validMapLayer(l *MapLayer) string {
 	l.Name = strings.TrimSpace(l.Name)
 	l.URL = strings.TrimSpace(l.URL)
@@ -116,7 +133,7 @@ func (s *Server) martiMapLayerSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only administrators can change map layers"})
 		return
 	}
-	l, err := readMapLayer(r)
+	l, err := s.readSavedMapLayer(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected a MapLayer in JSON"})
 		return

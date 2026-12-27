@@ -246,8 +246,8 @@ func TestMeshJSONMessages(t *testing.T) {
 	say(`{"from":7,"id":1,"type":"nodeinfo","payload":{"id":"!7","longname":"Ridge","shortname":"RG"}}`)
 	say(`{"from":7,"to":4294967295,"id":2,"type":"position","payload":{"latitude_i":475000000,"longitude_i":-1225000000,"altitude":50}}`)
 	say(`{"from":7,"to":4294967295,"id":3,"type":"text","payload":{"text":"all clear"}}`)
-	waitFor(t, "the node", 5*time.Second, func() bool { return s.hub.CachedEvent("MESHTASTIC-!00000007") != nil })
-	if got := s.hub.CachedEvent("MESHTASTIC-!00000007").Event; got.Callsign() != "Ridge" || got.Point.Lat != 47.5 {
+	waitFor(t, "the node", 5*time.Second, func() bool { return s.hub.CachedEvent("MESHTASTIC-!00000007", anyMessage) != nil })
+	if got := s.hub.CachedEvent("MESHTASTIC-!00000007", anyMessage).Event; got.Callsign() != "Ridge" || got.Point.Lat != 47.5 {
 		t.Errorf("the node is %s", got)
 	}
 	s.mesh.inbound(mqtt.Message{Topic: "msh/US/2/e/LongFast/!1", Payload: []byte{0xff}})

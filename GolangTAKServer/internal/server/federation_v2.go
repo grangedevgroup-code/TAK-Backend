@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/grpcx"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
@@ -39,7 +40,7 @@ type fig2Session struct {
 	since    time.Time
 	groups   []string
 	evCancel context.CancelFunc
-	rolOut   chan takproto.ROL
+	rolOut   *memory.Queue[*memory.Packet]
 	done     chan struct{}
 	node     string
 }
@@ -106,6 +107,7 @@ func (s *Server) startFederationV2() error {
 		MaxHeaderBytes:    1 << 20,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		BaseContext:       func(net.Listener) context.Context { return s.ctx },
+		ConnContext:       withConnection,
 	}
 	s.lmu.Lock()
 	s.https = append(s.https, hs)
@@ -126,6 +128,7 @@ func (f *fig2Server) acquire(r *http.Request) (*fig2Session, error) {
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 		return nil, grpcx.Errorf(grpcx.Unauthenticated, "a client certificate is required")
 	}
+	keepConnection(r)
 	cert := r.TLS.PeerCertificates[0]
 	sum := sha256.Sum256(cert.Raw)
 	key := hex.EncodeToString(sum[:])
@@ -156,7 +159,7 @@ func (f *fig2Server) acquire(r *http.Request) (*fig2Session, error) {
 		allowed: allowed,
 		refs:    1,
 		since:   time.Now(),
-		rolOut:  make(chan takproto.ROL, rolQueue),
+		rolOut:  memory.NewQueue[*memory.Packet](memory.Waiting, rolQueue),
 		done:    make(chan struct{}),
 	}
 	f.sessions[key] = ss
@@ -185,6 +188,7 @@ func (f *fig2Server) release(ss *fig2Session) {
 	f.mu.Unlock()
 	if last {
 		close(ss.done)
+		ss.rolOut.Close()
 		f.s.noteFederate(ss.c.fedPol(), ss.remote, "v2", "inbound", nil, false)
 		f.s.fed.remove(ss.c)
 		f.s.hub.Remove(ss.c)
@@ -208,6 +212,8 @@ func (f *fig2Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stream := grpcx.NewServerStream(w, r, f.s.Config().Limits.MaxMessageBytes)
+	stream.Memory = memory.Reading.Hold(false, endRequest(w))
+	defer stream.Memory.Close()
 	method := strings.TrimPrefix(r.URL.Path, figService)
 	switch method {
 	case "getIdentity":
@@ -300,8 +306,12 @@ func (f *fig2Server) serve(w http.ResponseWriter, r *http.Request) {
 			case <-stream.Context().Done():
 				stream.Finish(nil)
 				return
-			case rol := <-ss.rolOut:
-				if err := stream.Send(takproto.MarshalROL(rol)); err != nil {
+			case <-ss.rolOut.Ready():
+				rol, ok := ss.rolOut.Next()
+				if !ok {
+					continue
+				}
+				if err := stream.Send(rol.Data); err != nil {
 					stream.Finish(err)
 					return
 				}
@@ -390,12 +400,15 @@ func (f *fig2Server) streamEvents(st *grpcx.ServerStream, ss *fig2Session) error
 			return nil
 		case <-ss.c.closed:
 			return grpcx.Errorf(grpcx.Unavailable, "federate closed")
-		case m := <-ss.c.out:
+		case <-ss.c.out.Ready():
+			m, ok := ss.c.out.Next()
+			if !ok {
+				continue
+			}
 			if isFileShare(m.Event) && !m.fedReady {
 				if rol, ok, fallback := f.s.packageAnnounceROL(ss.c, m); ok {
-					select {
-					case ss.rolOut <- rol:
-					default:
+					if !ss.rolOut.Offer(memory.NewPacket(takproto.MarshalROL(rol))) {
+						f.s.log.Warn("a data package was not federated because the partner reads too slowly", "federate", ss.name)
 					}
 					continue
 				} else if !fallback {
@@ -418,7 +431,7 @@ type fig2Link struct {
 	c       *Client
 	allowed []string
 	inOnly  bool
-	rolOut  chan takproto.ROL
+	rolOut  *memory.Queue[*memory.Packet]
 	done    chan struct{}
 	node    string
 }
@@ -563,7 +576,7 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 		c:       c,
 		allowed: allowed,
 		inOnly:  strings.EqualFold(l.cfg.Direction, "in"),
-		rolOut:  make(chan takproto.ROL, rolQueue),
+		rolOut:  memory.NewQueue[*memory.Packet](memory.Waiting, rolQueue),
 		done:    make(chan struct{}),
 		node:    remoteNode,
 	}
@@ -574,6 +587,7 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 	l.mu.Unlock()
 	defer func() {
 		close(link.done)
+		link.rolOut.Close()
 		s.fig2Out.Delete(l)
 		s.fed.remove(c)
 		s.hub.Remove(c)
@@ -603,7 +617,11 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 		}
 	}
 	open := func(method string) (*grpcx.ClientStream, error) {
-		return grpcx.Open(ctx, httpClient, base, figService+method, hdr, max)
+		cs, err := grpcx.Open(ctx, httpClient, base, figService+method, hdr, max)
+		if err == nil {
+			cs.Memory = memory.Reading.Hold(false, cs.Close)
+		}
+		return cs, err
 	}
 	serverStream := func(method string, handle func([]byte)) error {
 		cs, err := open(method)
@@ -687,7 +705,11 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 			case <-c.closed:
 				fail(errors.New("federation link closed"))
 				return
-			case m := <-c.out:
+			case <-c.out.Ready():
+				m, ok := c.out.Next()
+				if !ok {
+					continue
+				}
 				if isFileShare(m.Event) && !m.fedReady && !link.inOnly {
 					handled, err := s.announcePackage(c, m, rolStream)
 					if err != nil {
@@ -707,8 +729,12 @@ func (s *Server) connectFederationV2(ctx context.Context, l *peerLink, u *url.UR
 					return
 				}
 				c.Sent()
-			case rol := <-link.rolOut:
-				if err := rolStream.Send(takproto.MarshalROL(rol)); err != nil {
+			case <-link.rolOut.Ready():
+				rol, ok := link.rolOut.Next()
+				if !ok {
+					continue
+				}
+				if err := rolStream.Send(rol.Data); err != nil {
 					fail(err)
 					return
 				}

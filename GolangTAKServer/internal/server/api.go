@@ -310,6 +310,9 @@ func (s *Server) apiPackage(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
+// maxLinksPerUser is how many unused links with a connection package a user may have at a time.
+const maxLinksPerUser = 100
+
 type downloadLink struct {
 	kind    PackageKind
 	user    string
@@ -367,6 +370,7 @@ func (s *Server) packageLink(kind PackageKind, user, host string, minutes int, p
 			delete(s.links, k)
 		}
 	}
+	dropFirstToEnd(s.links, maxLinksPerUser-1, func(l *downloadLink) (bool, time.Time) { return l.user == user, l.expires })
 	s.links[tok] = &downloadLink{
 		kind:    kind,
 		user:    user,
@@ -583,24 +587,18 @@ func viewOf(m *Message, withXML bool) eventView {
 }
 
 func (s *Server) apiLatest(w http.ResponseWriter, r *http.Request) {
-	id := identityOf(r)
 	q := r.URL.Query()
 	prefix := q.Get("type")
 	withXML := boolParam(r, "xml")
-	out := []eventView{}
-	for _, m := range s.mapEvents() {
-		if !s.messageVisible(id, m) {
-			continue
+	uid := q.Get("uid")
+	writeJSONList(w, func(yield func(eventView) bool) {
+		for m := range s.visibleMessages(r, s.mapEvents()) {
+			isWanted := strings.HasPrefix(m.Event.Type, prefix) && (uid == "" || m.Event.UID == uid)
+			if isWanted && !yield(s.mapViewOf(m, withXML)) {
+				return
+			}
 		}
-		if prefix != "" && !strings.HasPrefix(m.Event.Type, prefix) {
-			continue
-		}
-		if uid := q.Get("uid"); uid != "" && m.Event.UID != uid {
-			continue
-		}
-		out = append(out, s.mapViewOf(m, withXML))
-	}
-	writeJSON(w, http.StatusOK, out)
+	})
 }
 
 func (s *Server) apiHistory(w http.ResponseWriter, r *http.Request) {
@@ -610,31 +608,31 @@ func (s *Server) apiHistory(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > maxHistoryRows {
 		limit = 1000
 	}
-	events := s.history.Query(
-		historyQuery{
-			UID:   q.Get("uid"),
-			Type:  q.Get("type"),
-			Start: since,
-			End:   until,
-			Limit: limit,
-			Can:   s.historyFilter(identityOf(r)),
-		},
-	)
-	if q.Get("format") == "xml" {
-		var b strings.Builder
-		b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><events>`)
-		for _, e := range events {
-			b.Write(e.XML())
-		}
-		b.WriteString("</events>")
-		writeXML(w, http.StatusOK, b.String())
+	found, err := s.history.Query(historyQuery{
+		UID:    q.Get("uid"),
+		Type:   q.Get("type"),
+		Start:  since,
+		End:    until,
+		Limit:  limit,
+		Can:    s.historyFilter(identityOf(r)),
+		Memory: requestMemoryOf(r.Context()),
+	})
+	if err != nil {
+		apiError(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	out := make([]eventView, 0, len(events))
-	for _, e := range events {
-		out = append(out, viewOf(&Message{Event: e}, boolParam(r, "xml")))
+	if q.Get("format") == "xml" {
+		writeEvents(w, eventTexts(found.All()))
+		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	withXML := boolParam(r, "xml")
+	writeJSONList(w, func(yield func(eventView) bool) {
+		for e := range found.All() {
+			if !yield(viewOf(&Message{Event: e}, withXML)) {
+				return
+			}
+		}
+	})
 }
 
 func (s *Server) apiTracks(w http.ResponseWriter, r *http.Request) {
@@ -673,7 +671,7 @@ func (s *Server) apiKML(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/vnd.google-earth.kml+xml")
 	w.Header().Set("Content-Disposition", `attachment; filename="tracks.kml"`)
-	w.Write([]byte(s.tracksKML(uids, since, until, s.historyFilter(identityOf(r)))))
+	s.writeTracksKML(w, r, uids, since, until)
 }
 
 func (s *Server) martiExportKML(w http.ResponseWriter, r *http.Request) {
@@ -695,7 +693,7 @@ func (s *Server) martiExportKML(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/vnd.google-earth.kml+xml")
 	w.Header().Set("Content-Disposition", `attachment; filename="export.kml"`)
-	w.Write([]byte(s.tracksKML(uids, start, end, s.historyFilter(identityOf(r)))))
+	s.writeTracksKML(w, r, uids, start, end)
 }
 
 func (s *Server) apiPostCoT(w http.ResponseWriter, r *http.Request) {
@@ -854,7 +852,11 @@ func (s *Server) apiStream(w http.ResponseWriter, r *http.Request) {
 			if conn.Ping(nil) != nil {
 				return
 			}
-		case m := <-sub.C:
+		case <-sub.Ready():
+			m, ok := sub.Next()
+			if !ok {
+				continue
+			}
 			var err error
 			if format == "xml" {
 				err = conn.WriteText(string(m.XML()))

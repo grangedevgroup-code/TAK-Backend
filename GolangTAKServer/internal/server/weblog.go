@@ -52,9 +52,15 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status int
 	bytes  int64
+	memory *requestMemory
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
+	if code >= http.StatusBadRequest && r.memory != nil && r.memory.wasShort() {
+		// The request was refused because it could not be read, which is not a fault of the client.
+		code = http.StatusServiceUnavailable
+		r.Header().Set("Retry-After", retryAfterSeconds)
+	}
 	if r.status == 0 {
 		r.status = code
 	}
@@ -64,6 +70,12 @@ func (r *statusRecorder) WriteHeader(code int) {
 func (r *statusRecorder) Write(b []byte) (int, error) {
 	if r.status == 0 {
 		r.status = http.StatusOK
+	}
+	if len(b) > largeAnswerBytes {
+		if err := r.memory.change(func() { r.memory.answer = int64(len(b)) }); err != nil {
+			return 0, err
+		}
+		defer r.memory.change(func() { r.memory.answer = 0 })
 	}
 	n, err := r.ResponseWriter.Write(b)
 	r.bytes += int64(n)

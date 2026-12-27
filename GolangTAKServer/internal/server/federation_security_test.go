@@ -108,9 +108,9 @@ func TestAFederateCannotRemoveAnotherContact(t *testing.T) {
 	watcher, local := dialTCP(t, s), dialTCP(t, s)
 	watcher.send(saXML("WATCHER", "Watcher", 1, 1))
 	local.send(saXML("LOCAL", "Local", 2, 2))
-	waitFor(t, "the local device", 5*time.Second, func() bool { return s.hub.CachedEvent("LOCAL") != nil })
+	waitFor(t, "the local device", 5*time.Second, func() bool { return s.hub.CachedEvent("LOCAL", anyMessage) != nil })
 	s.federatedIn(fed, &takproto.FedEvent{Contact: &takproto.ContactEntry{UID: "LOCAL", Operation: takproto.CRUDDelete}})
-	if s.hub.CachedEvent("LOCAL") == nil {
+	if s.hub.CachedEvent("LOCAL", anyMessage) == nil {
 		t.Error("the federate removed a local device from the map")
 	}
 }

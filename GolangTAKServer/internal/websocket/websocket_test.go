@@ -169,7 +169,7 @@ func TestAQuietConnectionStillAnswersPings(t *testing.T) {
 	if _, text, err := client.ReadMessage(); err != nil || string(text) != "welcome" {
 		t.Fatalf("got %q, %v", text, err)
 	}
-	pong, err := client.readFrame(client.MaxMessage)
+	pong, err := client.readFrame(0)
 	if err != nil || pong.op != OpPong || string(pong.payload) != "still there" {
 		t.Fatalf("the ping was answered with %+v, %v", pong, err)
 	}

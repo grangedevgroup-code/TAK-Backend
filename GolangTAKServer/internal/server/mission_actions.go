@@ -1,20 +1,21 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 )
 
-// missionArchiveBytes packs a mission, where objects it kept no copy of come from what this person's groups may see.
-func (s *Server) missionArchiveBytes(m Mission, id *Identity) ([]byte, error) {
+// missionArchive lists what the package of a mission holds, where objects it kept no copy of come from what this person's groups may see.
+func (s *Server) missionArchive(r *http.Request, m Mission) ([]zipEntry, error) {
 	var entries []zipEntry
 	var names []string
 	for _, c := range m.Contents {
@@ -22,13 +23,11 @@ func (s *Server) missionArchiveBytes(m Mission, id *Identity) ([]byte, error) {
 		if !ok {
 			continue
 		}
-		data, err := s.res.blobs.Read(res.Hash)
-		if err != nil {
-			continue
-		}
 		name := res.Hash[:16] + "/" + safeFileName(res.Name)
-		entries = append(entries, zipEntry{name, data})
-		names = append(names, name)
+		if entry, ok := storedEntry(name, s.res.blobs, res.Hash); ok {
+			entries = append(entries, entry)
+			names = append(names, name)
+		}
 	}
 	kept := map[string][]byte{}
 	var missing []string
@@ -39,18 +38,20 @@ func (s *Server) missionArchiveBytes(m Mission, id *Identity) ([]byte, error) {
 			missing = append(missing, it.UID)
 		}
 	}
-	for uid, e := range s.missionCopies(id, missing) {
-		kept[uid] = e.XML()
+	copies, err := s.missionCopies(r, missing)
+	if err != nil {
+		return nil, err
 	}
+	maps.Copy(kept, copies)
 	for _, it := range m.Items {
 		if x := kept[it.UID]; x != nil {
 			name := "cot/" + safeFileName(it.UID) + ".cot"
-			entries = append(entries, zipEntry{name, x})
+			entries = append(entries, zipEntry{Name: name, Data: x})
 			names = append(names, name)
 		}
 	}
 	manifest := manifestXML(m.GUID, m.Name, false, names)
-	return buildZip(append([]zipEntry{{"MANIFEST/manifest.xml", []byte(manifest)}}, entries...))
+	return append([]zipEntry{{Name: "MANIFEST/manifest.xml", Data: []byte(manifest)}}, entries...), nil
 }
 
 func (s *Server) missionSend(w http.ResponseWriter, r *http.Request) {
@@ -66,15 +67,15 @@ func (s *Server) missionSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "empty contacts array"})
 		return
 	}
-	data, err := s.missionArchiveBytes(m, identityOf(r))
+	entries, err := s.missionArchive(r, m)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		apiError(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	id := identityOf(r)
 	name := safeFileName(m.Name) + ".zip"
 	mine := func(old Resource) bool { return s.canEdit(id, old) }
-	res, err := s.res.Add(bytes.NewReader(data), s.uploadLimit(), mine, func(hash string, _ int64) (Resource, error) {
+	res, err := s.res.Add(zipReader(r.Context(), entries), s.uploadLimit(), mine, func(hash string, _ int64) (Resource, error) {
 		return Resource{
 			UID:        hash,
 			Name:       name,
@@ -104,7 +105,7 @@ func (s *Server) missionSend(w http.ResponseWriter, r *http.Request) {
 		"senderUrl",
 		url,
 		"sizeInBytes",
-		itoa(int(res.Size)),
+		strconv.FormatInt(res.Size, 10),
 		"sha256",
 		hash,
 		"senderUid",
@@ -198,7 +199,7 @@ func (s *Server) missionCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, it := range src.Items {
 		if x, ok := s.missions.CoT(src.Name, it.UID); ok {
-			s.missions.SetCoT(m.Name, it.UID, []byte(x))
+			s.keepMissionCopy(m.Name, it.UID, []byte(x))
 		}
 	}
 	s.log.Info("mission copied", "from", src.Name, "to", m.Name, "by", id.Name)

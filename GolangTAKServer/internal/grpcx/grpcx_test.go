@@ -48,7 +48,7 @@ func compressed(t *testing.T, msg []byte) []byte {
 func TestMessagesAreReadWithinTheLimit(t *testing.T) {
 	long := bytes.Repeat([]byte("x"), testLimit+1)
 	read := func(b []byte, encoding string) ([]byte, error) {
-		return ReadMessage(bufio.NewReader(bytes.NewReader(b)), testLimit, encoding)
+		return ReadMessage(bufio.NewReader(bytes.NewReader(b)), testLimit, encoding, nil)
 	}
 	for name, c := range map[string]struct {
 		frame    []byte

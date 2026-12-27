@@ -473,8 +473,8 @@ func (s *Server) fedContacts(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		fc.c.mu.Lock()
-		for uid, cs := range fc.c.remote {
-			out = append(out, map[string]any{"uid": uid, "callsign": cs, "federateId": firstNonEmpty(f.ID, id)})
+		for uid, contact := range fc.c.remote {
+			out = append(out, map[string]any{"uid": uid, "callsign": contact.callsign, "federateId": firstNonEmpty(f.ID, id)})
 		}
 		fc.c.mu.Unlock()
 	}

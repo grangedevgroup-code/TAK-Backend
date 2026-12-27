@@ -2,6 +2,7 @@ package server
 
 import (
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
@@ -13,6 +14,7 @@ const (
 	alertKeptAfterSenderLeft = 24 * time.Hour
 	// alertSavedEvery keeps a device that sends its alert again every few seconds from making the server write each time.
 	alertSavedEvery = 30 * time.Second
+	alertKeyBytes   = 8
 )
 
 // StoredAlert is an active alert as it is kept for the next start of the server.
@@ -39,86 +41,70 @@ func (m *Message) sender() string {
 	return id.Name
 }
 
-// mayEndAlert reports whether a message comes from the sender of an alert or reaches a group that receives it.
-func mayEndAlert(m, alert *Message) bool {
-	return mayClear(m, alert) || (alert != nil && m.sender() != "" && m.sender() == alert.sender())
+// replaces reports whether a message takes the place of an earlier one with its uid, which people in other groups cannot do.
+func (m *Message) replaces(earlier *Message) bool {
+	return m.sharesGroups(earlier) || (m.sender() != "" && m.sender() == earlier.sender())
 }
 
-// raiseAlert keeps an alert until somebody cancels it, unless another group already has one with this uid.
+// raiseAlert keeps an alert until somebody cancels it.
 func (h *Hub) raiseAlert(m *Message) {
-	uid := m.Event.UID
 	h.emu.Lock()
 	defer h.emu.Unlock()
-	current := h.emergency[uid]
-	if current != nil && !mayEndAlert(m, current) {
-		return
+	for _, earlier := range h.emergency.remove(m.Event.UID, m.replaces) {
+		if m.savedAs == "" {
+			m.savedAs = earlier.savedAs
+		} else {
+			h.alertEnded(earlier)
+		}
 	}
-	if current == nil && len(h.emergency) >= h.cacheLimit {
-		h.endOldestAlertLocked()
+	for _, dropped := range h.emergency.put(m) {
+		h.log.Warn("ended an old alert because there are too many", "uid", dropped.Event.UID, "sender", dropped.sender())
+		h.alertEnded(dropped)
 	}
-	h.emergency[uid] = m
 	if h.OnAlert != nil {
 		h.OnAlert(m)
 	}
 }
 
-func (h *Hub) endOldestAlertLocked() {
-	oldest := ""
-	for uid, m := range h.emergency {
-		if oldest == "" || m.Received.Before(h.emergency[oldest].Received) {
-			oldest = uid
-		}
-	}
-	h.endAlertLocked(oldest)
-}
-
-func (h *Hub) endAlertLocked(uid string) {
-	if _, active := h.emergency[uid]; !active {
-		return
-	}
-	delete(h.emergency, uid)
+func (h *Hub) alertEnded(alert *Message) {
 	if h.OnAlertEnd != nil {
-		h.OnAlertEnd(uid)
+		h.OnAlertEnd(alert)
 	}
 }
 
 // clearAlert ends an alert and takes it off the map when the message may do that.
 func (h *Hub) clearAlert(m *Message, uid string) {
-	h.endAlert(uid, func(alert *Message) bool { return mayEndAlert(m, alert) })
-}
-
-func (h *Hub) cancelEmergency(uid string) {
-	h.endAlert(uid, func(*Message) bool { return true })
+	h.endAlert(uid, m.replaces)
 }
 
 func (h *Hub) endAlert(uid string, may func(alert *Message) bool) {
 	h.emu.Lock()
-	if alert := h.emergency[uid]; alert != nil && may(alert) {
-		h.endAlertLocked(uid)
+	for _, alert := range h.emergency.remove(uid, may) {
+		h.alertEnded(alert)
 	}
 	h.emu.Unlock()
 	h.cmu.Lock()
 	// The uid may be that of the sender, whose position stays on the map.
-	if shown := h.cache[uid]; shown != nil && shown.Event.Is("b-a-") && may(shown) {
-		delete(h.cache, uid)
-	}
+	h.cache.remove(uid, func(shown *Message) bool { return shown.Event.Is("b-a-") && may(shown) })
 	h.cmu.Unlock()
 }
 
-func (h *Hub) isActiveAlert(uid string) bool {
+// isActiveAlert reports whether an event is or belongs to an alert that nobody cancelled.
+func (h *Hub) isActiveAlert(m *Message) bool {
 	h.emu.Lock()
 	defer h.emu.Unlock()
-	return h.emergency[uid] != nil
+	return h.emergency.newest(m.Event.UID, m.sharesGroups) != nil
 }
 
 // endAbandonedAlerts ends the alerts that expired a day ago and whose sender is gone.
 func (h *Hub) endAbandonedAlerts(now time.Time) {
 	h.emu.Lock()
 	defer h.emu.Unlock()
-	for uid, m := range h.emergency {
+	for _, m := range h.emergency.all() {
 		isSenderGone := m.Source == nil || m.Source.IsClosed()
 		if isSenderGone && isAbandoned(m.Event, m.Received, now) {
-			h.endAlertLocked(uid)
+			h.emergency.removeOne(m)
+			h.alertEnded(m)
 		}
 	}
 }
@@ -139,21 +125,24 @@ func (s *Server) openAlerts() error {
 	}
 	s.alerts = alerts
 	now := time.Now()
-	for _, uid := range alerts.Keys() {
-		saved, _ := alerts.Get(uid)
+	for _, key := range alerts.Keys() {
+		saved, _ := alerts.Get(key)
 		e, err := cot.Parse([]byte(saved.XML))
 		if err != nil || isAbandoned(e, saved.Received, now) {
-			if err := alerts.Delete(uid); err != nil {
-				s.log.Warn("could not delete an old alert", "uid", uid, "err", err)
+			if err := alerts.Delete(key); err != nil {
+				s.log.Warn("could not delete an old alert", "alert", key, "err", err)
 			}
 			continue
 		}
 		m := NewMessage(e, nil, s.dir.Mask(saved.Groups))
 		m.Everyone, m.direct, m.readers, m.Received = saved.Everyone, saved.Direct, saved.Readers, saved.Received
+		m.savedAs = key
 		if saved.User != "" {
 			m.Author = &Identity{Name: saved.User}
 		}
-		s.hub.emergency[uid] = m
+		for _, dropped := range s.hub.emergency.put(m) {
+			s.forgetAlert(dropped)
+		}
 	}
 	s.hub.OnAlert = s.saveAlert
 	s.hub.OnAlertEnd = s.forgetAlert
@@ -163,7 +152,13 @@ func (s *Server) openAlerts() error {
 func (s *Server) saveAlert(m *Message) {
 	uid := m.Event.UID
 	now := time.Now()
-	if saved, ok := s.alerts.Get(uid); ok && now.Sub(saved.Saved) < alertSavedEvery {
+	if m.savedAs == "" {
+		m.savedAs = uid
+		if s.alerts.Has(uid) {
+			// Another group has an alert with the same uid.
+			m.savedAs += "\n" + NewSecret(alertKeyBytes)
+		}
+	} else if saved, ok := s.alerts.Get(m.savedAs); ok && now.Sub(saved.Saved) < alertSavedEvery {
 		return
 	}
 	alert := StoredAlert{
@@ -176,26 +171,26 @@ func (s *Server) saveAlert(m *Message) {
 		Received: m.Received,
 		Saved:    now,
 	}
-	if err := s.alerts.Put(uid, alert); err != nil {
+	if err := s.alerts.Put(m.savedAs, alert); err != nil {
 		s.log.Error("could not save an active alert, so it would end if the server restarted", "uid", uid, "err", err)
 	}
 }
 
-func (s *Server) forgetAlert(uid string) {
-	if err := s.alerts.Delete(uid); err != nil {
-		s.log.Error("could not delete an ended alert, so it would come back if the server restarted", "uid", uid, "err", err)
+func (s *Server) forgetAlert(alert *Message) {
+	if err := s.alerts.Delete(alert.savedAs); err != nil {
+		s.log.Error("could not delete an ended alert, so it would come back if the server restarted", "uid", alert.Event.UID, "err", err)
 	}
 }
 
 // mapEvents returns the latest events and every active alert, which stays on the map after its own message expired.
 func (s *Server) mapEvents() []*Message {
 	events := s.hub.Cached()
-	shown := make(map[string]bool, len(events))
+	shown := make(map[string][]*Message, len(events))
 	for _, m := range events {
-		shown[m.Event.UID] = true
+		shown[m.Event.UID] = append(shown[m.Event.UID], m)
 	}
 	for _, alert := range s.hub.Emergencies() {
-		if !shown[alert.Event.UID] {
+		if !slices.ContainsFunc(shown[alert.Event.UID], alert.sharesGroups) {
 			events = append(events, alert)
 		}
 	}
@@ -205,6 +200,6 @@ func (s *Server) mapEvents() []*Message {
 // mapViewOf describes an event for the map, where an active alert is never out of date.
 func (s *Server) mapViewOf(m *Message, withXML bool) eventView {
 	v := viewOf(m, withXML)
-	v.Active = m.Event.IsEmergency() && s.hub.isActiveAlert(m.Event.UID)
+	v.Active = m.Event.IsEmergency() && s.hub.isActiveAlert(m)
 	return v
 }

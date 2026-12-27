@@ -243,7 +243,7 @@ func TestPartnerRulesComeFromTheAuthorityAndThePartner(t *testing.T) {
 		}
 	}
 	s.federatedIn(fed, &takproto.FedEvent{Event: testEvent(t, "REFUSED", "REFUSED"), Groups: []string{"Other"}})
-	if s.hub.CachedEvent("REFUSED") != nil {
+	if s.hub.CachedEvent("REFUSED", anyMessage) != nil {
 		t.Error("an event for an unmapped group was taken")
 	}
 	changePolicy(fed, func(p *fedPolicy) { p.fallback = true })
@@ -268,12 +268,8 @@ func TestPartnerEventsKeepTheirFeedAndArchiveRules(t *testing.T) {
 		f := &takproto.FedEvent{Event: testEvent(t, uid, uid), Groups: []string{"Blue"}, CurrentHops: 2}
 		change(f)
 		s.federatedIn(fed, f)
-		select {
-		case m := <-arrived.C:
-			return m
-		default:
-			return nil
-		}
+		m, _ := arrived.Next()
+		return m
 	}
 	if m := send("OPEN", func(f *takproto.FedEvent) { f.FeedUID = "open" }); m == nil || m.Feed != "open" || m.Hops != 2 || m.NoHistory {
 		t.Errorf("an event of a shared feed arrived as %+v", m)
@@ -378,8 +374,8 @@ func TestEveryCallOfAPartnerIsAnswered(t *testing.T) {
 	}
 	partner.refused(t, grpcx.Unimplemented, "NoSuchCall", nil)
 	got := map[string]bool{}
-	for len(arrived.C) > 0 {
-		got[(<-arrived.C).Event.UID] = true
+	for m, ok := arrived.Next(); ok; m, ok = arrived.Next() {
+		got[m.Event.UID] = true
 	}
 	if !got["ONE"] || !got["STREAMED"] {
 		t.Errorf("only %v arrived", got)

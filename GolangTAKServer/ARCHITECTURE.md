@@ -12,6 +12,7 @@ GolangTAKServer is one Go program built from the standard library. TLS, HTTP, th
 | `internal/pki/`, `internal/acme/`, `internal/revocation/` | The certificate authority, Let's Encrypt and certificate revocation checks |
 | `internal/media/`, `internal/mumble/`, `internal/turn/` | Video streaming and recording, Mumble voice, the TURN relay for calls |
 | `internal/mqtt/`, `internal/meshtastic/`, `internal/quic/`, `internal/websocket/`, `internal/grpcx/` | Protocols the server speaks |
+| `internal/memory/`, `internal/guard/`, `internal/slowlink/` | Shares of memory, the number of open connections and sending to clients on slow links |
 | `internal/ldap/`, `internal/aws/`, `internal/firewall/`, `internal/service/`, `internal/update/` | Directory login, AWS signing, firewall rules, the system service and self update |
 | `pkg/plugin/` | The library server plugins import |
 | `web/static/` | The dashboard: `app.js` (pages), `map.js` (map), `symbols.js` (military symbols), `style.css`, `i18n/` translations |

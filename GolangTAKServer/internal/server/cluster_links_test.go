@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 func TestClusterCodesAreChecked(t *testing.T) {
@@ -141,7 +142,7 @@ func TestChangesFromOtherNodes(t *testing.T) {
 		t.Error("an old deletion was kept")
 	}
 
-	slow := &clusterLink{node: "slow", name: "slow", out: make(chan []byte), done: make(chan struct{})}
+	slow := &clusterLink{node: "slow", name: "slow", out: memory.NewQueue[*memory.Packet](memory.Waiting, 0), done: make(chan struct{})}
 	s.cluster.mu.Lock()
 	s.cluster.links["slow"] = slow
 	s.cluster.mu.Unlock()

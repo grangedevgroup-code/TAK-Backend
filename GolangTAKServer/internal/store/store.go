@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var ErrNotFound = errors.New("store: not found")
@@ -34,9 +35,12 @@ type record struct {
 }
 
 type Collection[T any] struct {
-	mu      sync.RWMutex
-	path    string
-	raw     map[string][]byte
+	mu   sync.RWMutex
+	path string
+	raw  map[string][]byte
+	// bytes is the length of all keys and values, which most limits when it is set.
+	bytes   int64
+	most    func() int64
 	f       *os.File
 	w       *bufio.Writer
 	writes  int
@@ -48,6 +52,39 @@ type Collection[T any] struct {
 
 	// behind is set while memory holds changes that a failed write kept out of the file.
 	behind bool
+}
+
+// ErrFull means that a collection holds as much as it may keep in memory.
+var ErrFull = errors.New("store: there is no room for more; delete something or give the server more memory")
+
+// Limit refuses new values once all of them together take this many bytes.
+func (c *Collection[T]) Limit(most func() int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.most = most
+}
+
+// isTooMuch reports whether a value would make the collection grow past its limit.
+func (c *Collection[T]) isTooMuch(key string, value []byte) bool {
+	old, exists := c.raw[key]
+	more := int64(len(value) - len(old))
+	if !exists {
+		more += int64(len(key))
+	}
+	return c.most != nil && more > 0 && c.bytes+more > c.most()
+}
+
+func (c *Collection[T]) set(key string, value []byte) {
+	c.remove(key)
+	c.raw[key] = value
+	c.bytes += int64(len(key) + len(value))
+}
+
+func (c *Collection[T]) remove(key string) {
+	if old, exists := c.raw[key]; exists {
+		c.bytes -= int64(len(key) + len(old))
+		delete(c.raw, key)
+	}
 }
 
 func (c *Collection[T]) SetOnChange(fn func(key string, raw []byte, deleted bool)) {
@@ -75,7 +112,7 @@ func (c *Collection[T]) ApplyRaw(key string, raw []byte, deleted bool) error {
 		if _, ok := c.raw[key]; !ok {
 			return nil
 		}
-		delete(c.raw, key)
+		c.remove(key)
 		return c.appendLocked(record{K: key, D: true})
 	}
 	if !json.Valid(raw) {
@@ -84,8 +121,11 @@ func (c *Collection[T]) ApplyRaw(key string, raw []byte, deleted bool) error {
 	if old, ok := c.raw[key]; ok && bytes.Equal(old, raw) {
 		return nil
 	}
+	if c.isTooMuch(key, raw) {
+		return ErrFull
+	}
 	b := append([]byte(nil), raw...)
-	c.raw[key] = b
+	c.set(key, b)
 	return c.appendLocked(record{K: key, V: b})
 }
 
@@ -148,9 +188,9 @@ func (c *Collection[T]) load() error {
 			} else {
 				c.writes++
 				if rec.D {
-					delete(c.raw, rec.K)
+					c.remove(rec.K)
 				} else {
-					c.raw[rec.K] = append([]byte(nil), rec.V...)
+					c.set(rec.K, append([]byte(nil), rec.V...))
 				}
 				if !complete {
 					// A whole record without its line break stays, and the next write starts by rewriting the file.
@@ -325,7 +365,11 @@ func (c *Collection[T]) Put(key string, v T) error {
 		c.mu.Unlock()
 		return nil
 	}
-	c.raw[key] = b
+	if c.isTooMuch(key, b) {
+		c.mu.Unlock()
+		return ErrFull
+	}
+	c.set(key, b)
 	err = c.appendLocked(record{K: key, V: b})
 	c.mu.Unlock()
 	c.changed(key, b, false)
@@ -338,7 +382,7 @@ func (c *Collection[T]) Delete(key string) error {
 		c.mu.Unlock()
 		return nil
 	}
-	delete(c.raw, key)
+	c.remove(key)
 	err := c.appendLocked(record{K: key, D: true})
 	c.mu.Unlock()
 	c.changed(key, nil, true)
@@ -369,7 +413,7 @@ func (c *Collection[T]) Update(key string, fn func(v T, exists bool) (T, bool, e
 	}
 	if !keep {
 		if exists {
-			delete(c.raw, key)
+			c.remove(key)
 			notify = func() { c.changed(key, nil, true) }
 			return next, c.appendLocked(record{K: key, D: true})
 		}
@@ -382,7 +426,10 @@ func (c *Collection[T]) Update(key string, fn func(v T, exists bool) (T, bool, e
 	if exists && bytes.Equal(nb, b) {
 		return next, nil
 	}
-	c.raw[key] = nb
+	if c.isTooMuch(key, nb) {
+		return cur, ErrFull
+	}
+	c.set(key, nb)
 	notify = func() { c.changed(key, nb, false) }
 	return next, c.appendLocked(record{K: key, V: nb})
 }
@@ -496,6 +543,29 @@ func OpenBlobs(dir string) (*Blobs, error) {
 	return &Blobs{dir: dir, held: map[string]int{}}, nil
 }
 
+// unfinishedPrefix starts the names of files that are still being uploaded.
+const unfinishedPrefix = ".upload-"
+
+// RemoveUnfinished deletes what is left of uploads that nothing was added to for this long, because the server was stopped in the middle of them.
+func (b *Blobs) RemoveUnfinished(silence time.Duration) (int, error) {
+	entries, err := os.ReadDir(b.dir)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || !strings.HasPrefix(entry.Name(), unfinishedPrefix) || time.Since(info.ModTime()) < silence {
+			continue
+		}
+		if err := os.Remove(filepath.Join(b.dir, entry.Name())); err != nil {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
+}
+
 func ValidHash(h string) bool {
 	if len(h) != 64 {
 		return false
@@ -536,7 +606,7 @@ func (b *Blobs) Release(hash string) {
 
 // PutHeld stores content that Delete leaves alone until Release is called.
 func (b *Blobs) PutHeld(r io.Reader, limit int64) (string, int64, error) {
-	tmp, err := os.CreateTemp(b.dir, ".upload-*")
+	tmp, err := os.CreateTemp(b.dir, unfinishedPrefix+"*")
 	if err != nil {
 		return "", 0, err
 	}

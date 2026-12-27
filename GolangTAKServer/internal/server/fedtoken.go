@@ -15,6 +15,7 @@ import (
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/grpcx"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
@@ -128,6 +129,7 @@ func (s *Server) startFederationToken() error {
 		MaxHeaderBytes:    1 << 20,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		BaseContext:       func(net.Listener) context.Context { return s.ctx },
+		ConnContext:       withConnection,
 	}
 	s.lmu.Lock()
 	s.https = append(s.https, hs)
@@ -211,6 +213,7 @@ func (f *fig2Server) tokenSession(r *http.Request) (*fig2Session, error) {
 	if err := f.s.fedTokenAllowed(claims); err != nil {
 		return nil, grpcx.Errorf(grpcx.PermissionDenied, "%v", err)
 	}
+	keepConnection(r)
 	key := "token:" + firstNonEmpty(claims.Fingerprint, claims.Jti)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -234,7 +237,7 @@ func (f *fig2Server) tokenSession(r *http.Request) (*fig2Session, error) {
 		allowed: pol.out,
 		refs:    1,
 		since:   time.Now(),
-		rolOut:  make(chan takproto.ROL, rolQueue),
+		rolOut:  memory.NewQueue[*memory.Packet](memory.Waiting, rolQueue),
 		done:    make(chan struct{}),
 	}
 	f.sessions[key] = ss

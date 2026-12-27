@@ -184,6 +184,35 @@ func (n *Node) Walk(fn func(*Node) bool) {
 	}
 }
 
+// What the parts of a document take in memory beside their text.
+const (
+	nodeBytes      = 96
+	attributeBytes = 80
+	// textUnitBytes is the smallest piece of memory that a text takes.
+	textUnitBytes = 16
+	// markupBytes is about what the signs around a name or value take in a written document.
+	markupBytes = 4
+)
+
+// Size returns about how many bytes the element takes in memory and how many when it is written.
+func (n *Node) Size() (inMemory, written int64) {
+	n.Walk(func(part *Node) bool {
+		text := int64(len(part.Name)+len(part.Text)) + markupBytes
+		for _, a := range part.Attrs {
+			text += int64(len(a.Name)+len(a.Value)) + markupBytes
+		}
+		inMemory += nodeBytes + int64(len(part.Attrs))*attributeBytes + text
+		written += text
+		return true
+	})
+	return inMemory, written
+}
+
+// ParsedBytes estimates what the parts of a document take in memory once it is parsed, beside its text.
+func ParsedBytes(document []byte) int64 {
+	return int64(bytes.Count(document, []byte{'<'}))*(nodeBytes+textUnitBytes) + int64(bytes.Count(document, []byte{'='}))*attributeBytes
+}
+
 func (n *Node) Leaf() bool {
 	return len(n.Children) == 0 && n.Text == ""
 }

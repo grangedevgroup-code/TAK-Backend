@@ -263,6 +263,7 @@ var errNotYourTransfer = errors.New("another user already sent a file with this 
 
 func (s *Server) xmppPut(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("uid") + "/" + safeFileName(r.PathValue("filename"))
+	passOn(r)
 	hash, size, err := s.xmpp.blobs.PutHeld(http.MaxBytesReader(w, r.Body, s.uploadLimit()), s.uploadLimit())
 	if err != nil {
 		writeText(w, http.StatusBadRequest, err.Error())

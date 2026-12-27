@@ -711,7 +711,8 @@ func (s *Server) oidcIdentity(token string) (*Identity, error) {
 	return s.dir.Identity(name, viaOAuth)
 }
 
-func (s *Server) tokenIdentity(token string) (*Identity, error) {
+// jwtIdentity is who a token of a sign-in stands for, here or at the company's sign-in service.
+func (s *Server) jwtIdentity(token string) (*Identity, error) {
 	if c, err := s.parseOAuthToken(token); err == nil {
 		return s.oauthIdentity(c)
 	}

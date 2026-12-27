@@ -170,17 +170,16 @@ func (s *Server) martiMakeKeyStore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) martiEnrollmentProfile(w http.ResponseWriter, r *http.Request) {
-	data, err := s.buildProfile(r, true, 0)
+	entries, err := s.buildProfile(r, true, 0)
 	if err != nil {
 		writeText(w, http.StatusInternalServerError, "could not build enrollment profile")
 		return
 	}
-	if data == nil {
+	if entries == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Write(data)
+	s.answerZip(w, r, "profile.zip", entries)
 }
 
 func (s *Server) martiConnectionProfile(w http.ResponseWriter, r *http.Request) {
@@ -190,17 +189,16 @@ func (s *Server) martiConnectionProfile(w http.ResponseWriter, r *http.Request) 
 			secago = n
 		}
 	}
-	data, err := s.buildProfile(r, false, secago)
+	entries, err := s.buildProfile(r, false, secago)
 	if err != nil {
 		writeText(w, http.StatusInternalServerError, "could not build connection profile")
 		return
 	}
-	if data == nil {
+	if entries == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Write(data)
+	s.answerZip(w, r, "profile.zip", entries)
 }
 
 func (s *Server) martiToolProfile(w http.ResponseWriter, r *http.Request) {
@@ -220,8 +218,8 @@ func (s *Server) martiToolProfile(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if it.Kind == "file" {
-			if data, err := s.res.blobs.Read(it.Hash); err == nil {
-				files = append(files, zipEntry{safeFileName(it.Name), data})
+			if entry, ok := storedEntry(safeFileName(it.Name), s.res.blobs, it.Hash); ok {
+				files = append(files, entry)
 			}
 			continue
 		}
@@ -237,39 +235,21 @@ func (s *Server) martiToolProfile(w http.ResponseWriter, r *http.Request) {
 	if len(prefs) > 0 {
 		entries = append(
 			entries,
-			zipEntry{
-				folder + "/preference.pref",
-				[]byte(
-					prefsXML(
-						map[string][]prefEntry{"com.atakmap.app_preferences": prefs},
-						[]string{"com.atakmap.app_preferences"},
-					),
+			zipEntry{Name: folder + "/preference.pref", Data: []byte(
+				prefsXML(
+					map[string][]prefEntry{"com.atakmap.app_preferences": prefs},
+					[]string{"com.atakmap.app_preferences"},
 				),
-			},
+			)},
 		)
 	}
 	for _, f := range files {
-		entries = append(entries, zipEntry{folder + "/" + f.Name, f.Data})
+		entries = append(entries, zipEntry{Name: folder + "/" + f.Name, Data: f.Data, Path: f.Path})
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
 		names = append(names, e.Name)
 	}
-	data, err := buildZip(
-		append(
-			[]zipEntry{
-				{
-					"MANIFEST/manifest.xml",
-					[]byte(manifestXML(cot.NewUID(), s.Config().Name+" "+tool+" profile", true, names)),
-				},
-			},
-			entries...),
-	)
-	if err != nil {
-		writeText(w, http.StatusInternalServerError, "could not build the profile")
-		return
-	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="profile.zip"`)
-	w.Write(data)
+	manifest := zipEntry{Name: "MANIFEST/manifest.xml", Data: []byte(manifestXML(cot.NewUID(), s.Config().Name+" "+tool+" profile", true, names))}
+	s.answerZip(w, r, "profile.zip", append([]zipEntry{manifest}, entries...))
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"math"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
@@ -47,6 +49,8 @@ type Message struct {
 	passed      []takproto.Provenance
 	Feed        string
 	fedReady    bool
+	sizeOnce    sync.Once
+	size        memory.Size
 	xmlOnce     sync.Once
 	xml         []byte
 	pbOnce      sync.Once
@@ -55,6 +59,8 @@ type Message struct {
 	frame       []byte
 	hubOnce     sync.Once
 	hubGroups   []string
+	// savedAs is the key under which an active alert is stored.
+	savedAs string
 }
 
 func NewMessage(e *cot.Event, src *Client, groups GroupMask) *Message {
@@ -79,6 +85,21 @@ func (m *Message) StreamFrame() []byte {
 	return m.frame
 }
 
+// eventBytes is about what an event without details takes, together with its written forms.
+const eventBytes = 2 << 10
+
+// writtenForms is how many written forms of a message are kept, as XML, as protobuf and with the header of a stream.
+const writtenForms = 3
+
+// MemorySize is about what the message takes with everything that is kept for sending it.
+func (m *Message) MemorySize() *memory.Size {
+	m.sizeOnce.Do(func() {
+		inMemory, written := m.Event.Detail.Size()
+		m.size.Bytes = eventBytes + inMemory + writtenForms*written
+	})
+	return &m.size
+}
+
 type ClientInfo struct {
 	UID      string    `json:"uid"`
 	Callsign string    `json:"callsign"`
@@ -100,6 +121,8 @@ type ClientInfo struct {
 }
 
 type Client struct {
+	// conn is the connection itself, or nil for clients that come in through a web page or a plugin.
+	conn       net.Conn
 	enrollOnce sync.Once
 	enrollUID  string
 	ID         uint64
@@ -113,8 +136,10 @@ type Client struct {
 	mu         sync.Mutex
 	info       ClientInfo
 	lastSA     *Message
-	remote     map[string]string
-	out        chan *Message
+	remote     map[string]remoteContact
+	out        *memory.Queue[*Message]
+	// reading holds memory for the message that is being received, and is nil for clients without a connection of their own.
+	reading    *memory.Holding
 	closed     chan struct{}
 	closeOnce  sync.Once
 	onClose    func()
@@ -269,6 +294,7 @@ func (c *Client) IsClosed() bool {
 func (c *Client) Close() {
 	c.closeOnce.Do(func() {
 		close(c.closed)
+		c.out.Close()
 		if c.onClose != nil {
 			c.onClose()
 		}
@@ -282,21 +308,15 @@ func (c *Client) Send(m *Message) bool {
 	if g := c.geo.Load(); g != nil && !g.passes(m) {
 		return false
 	}
-	select {
-	case <-c.closed:
+	if c.IsClosed() {
 		return false
-	default:
 	}
-	select {
-	case c.out <- m:
-		return true
-	default:
+	isAdded := c.out.Offer(m)
+	if !isAdded {
 		c.drops.Add(1)
-		return false
 	}
+	return isAdded
 }
-
-func (c *Client) Out() <-chan *Message { return c.out }
 
 func (c *Client) touch() {
 	c.lastRx.Store(time.Now().UnixNano())

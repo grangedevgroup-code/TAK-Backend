@@ -50,7 +50,7 @@ func TestSearchesFindEventsInAnArea(t *testing.T) {
 		e.Point.Lat, e.Point.Lon = at[0], at[1]
 		s.hub.Publish(NewMessage(e, nil, s.dir.Mask([]string{"__ANON__"})))
 	}
-	waitFor(t, "the events to be saved", 5*time.Second, func() bool { return len(s.history.Query(historyQuery{Limit: 10})) >= 3 })
+	waitFor(t, "the events to be saved", 5*time.Second, func() bool { return len(storedEvents(t, s.history, historyQuery{Limit: 10})) >= 3 })
 	for name, c := range map[string]struct {
 		form url.Values
 		want string
@@ -89,8 +89,12 @@ func TestSearchResultsGoOutByUDPAndFailuresAreShown(t *testing.T) {
 	defer pc.Close()
 	events := []*cot.Event{cot.New("FIRST", "a-f-G", "m-g", time.Minute), cot.New("SECOND", "a-f-G", "m-g", time.Minute)}
 	events[1].Time = events[0].Time.Add(100 * time.Millisecond)
+	var found historyHits
+	for _, e := range events {
+		found.hits = append(found.hits, historyHit{uid: e.UID, xml: e.String(), time: e.Time})
+	}
 	s.cotSearch.put(&cotSearch{ID: "udp", Active: true})
-	s.deliverCotSearch("udp", "udp", pc.LocalAddr().String(), events, true, 1)
+	s.deliverCotSearch(t.Context(), "udp", "udp", pc.LocalAddr().String(), found, true, 1)
 	buf := make([]byte, maxUDPTestBytes)
 	for _, e := range events {
 		pc.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -100,7 +104,7 @@ func TestSearchResultsGoOutByUDPAndFailuresAreShown(t *testing.T) {
 		}
 	}
 	s.cotSearch.put(&cotSearch{ID: "closed", Active: true})
-	s.deliverCotSearch("closed", "tcp", "127.0.0.1:"+strconv.Itoa(freePort(t)), events, false, 1)
+	s.deliverCotSearch(t.Context(), "closed", "tcp", "127.0.0.1:"+strconv.Itoa(freePort(t)), found, false, 1)
 	states := map[string]cotSearch{}
 	for _, c := range s.cotSearch.snapshot() {
 		states[c.ID] = c

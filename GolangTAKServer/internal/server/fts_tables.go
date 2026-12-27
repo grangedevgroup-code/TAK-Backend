@@ -58,7 +58,7 @@ func (s *Server) ftsExCheckTable(w http.ResponseWriter, r *http.Request) {
 	templates := []map[string]any{}
 	if tm, ok := s.missions.Get(exTemplates); ok {
 		for _, c := range tm.Contents {
-			n, res, ok := s.loadXMLResource(c.UID)
+			n, res, ok := s.loadXMLResource(r, c.UID)
 			if !ok || !s.resourceVisible(id, res) {
 				continue
 			}

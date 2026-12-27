@@ -1,6 +1,8 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,13 +47,10 @@ func TestDeviceProfilePages(t *testing.T) {
 		{"POST", base + "Field%20kit/send", "[]", 400, "client UIDs"}, {"POST", base + "other/send", `["PHONE-1"]`, 400, "has no files"},
 		{"POST", base + "Field%20kit/send", `["Mia"," "]`, 200, ""},
 	})
-	select {
-	case m := <-device.out:
-		if m.Event.Type != "b-f-t-r" || !strings.Contains(m.Event.String(), "Field kit.zip") {
-			t.Errorf("the device received %s", m.Event)
-		}
-	default:
+	if m, ok := device.out.Next(); !ok {
 		t.Error("the profile was not sent to the device")
+	} else if m.Event.Type != "b-f-t-r" || !strings.Contains(m.Event.String(), "Field kit.zip") {
+		t.Errorf("the device received %s", m.Event)
 	}
 	connected := plainURL(s, base+"connection?clientUid=PHONE-1&syncSecago=60")
 	if st, body := doReq(t, http.DefaultClient, "GET", connected, nil, member); st != 200 || !strings.Contains(string(body), "area.kml") {
@@ -73,4 +72,36 @@ func TestDeviceProfilePages(t *testing.T) {
 	runCalls(t, s, admin, []apiCall{
 		{"POST", base + "late", "", 500, "error"}, {"PUT", base + "other", "{}", 500, "error"}, {"PUT", base + "other/file?filename=a", "a", 500, "error"},
 	})
+}
+
+func TestAFileThatCannotBeReadDoesNotSpoilAProfile(t *testing.T) {
+	s := newTestServer(t, nil)
+	admin := adminHeaders(t, s)
+	folder := filepath.Join(s.profileDirRoot(), "maps")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range map[string]os.FileMode{"area.kml": 0o600, "locked.kml": 0} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range map[string]string{"folder": t.TempDir(), "gone": filepath.Join(folder, "none")} {
+		if err := os.Symlink(target, filepath.Join(folder, name)); err != nil {
+			t.Log("this system makes no links:", err)
+		}
+	}
+	const base = "/Marti/api/device/profile/kit"
+	runCalls(t, s, admin, []apiCall{{"POST", base, "", 200, ""}, {"PUT", base + "/directories/maps", "", 200, "maps"}})
+	status, body := doReq(t, http.DefaultClient, "GET", plainURL(s, base+"/missionpackage"), nil, admin)
+	archive, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if status != http.StatusOK || err != nil {
+		t.Fatalf("the package is %d with %d bytes: %v", status, len(body), err)
+	}
+	if _, err := archive.Open("maps/area.kml"); err != nil {
+		t.Error("the file that can be read is missing:", err)
+	}
+	if _, err := archive.Open("maps/gone"); err == nil {
+		t.Error("a link to nothing is in the package")
+	}
 }

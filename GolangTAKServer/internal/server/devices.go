@@ -2,12 +2,16 @@ package server
 
 import (
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
+
+// maxDevicesPerUser is how many devices the server remembers for one user, and for all guests together.
+const maxDevicesPerUser = 10_000
 
 type Device struct {
 	UID        string    `json:"uid"`
@@ -35,6 +39,8 @@ type Devices struct {
 	db    *store.Collection[Device]
 	live  map[string]Device
 	dirty map[string]bool
+	// perUser counts the devices of each user, with the guests as one.
+	perUser map[string]int
 }
 
 func OpenDevices(dir string) (*Devices, error) {
@@ -42,12 +48,12 @@ func OpenDevices(dir string) (*Devices, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &Devices{db: db, live: map[string]Device{}, dirty: map[string]bool{}}
+	d := &Devices{db: db, live: map[string]Device{}, dirty: map[string]bool{}, perUser: map[string]int{}}
 	for _, dev := range db.All() {
 		if dev.LastStatus == "Connected" {
 			dev.LastStatus = "Disconnected"
 		}
-		d.live[dev.UID] = dev
+		d.set(dev)
 	}
 	return d, nil
 }
@@ -80,12 +86,55 @@ func (d *Devices) Seen(c *Client, status string) {
 	dev.LastSeen = now
 	changed := dev.LastStatus != status
 	dev.LastStatus = status
-	d.live[dev.UID] = dev
+	d.set(dev)
 	d.dirty[dev.UID] = true
+	gone := d.dropOldest(dev.User)
 	d.mu.Unlock()
+	for _, uid := range gone {
+		d.db.Delete(uid)
+	}
 	if changed {
 		d.Flush()
 	}
+}
+
+// set records a device and counts it for its user.
+func (d *Devices) set(dev Device) {
+	d.remove(dev.UID)
+	d.live[dev.UID] = dev
+	d.perUser[dev.User]++
+}
+
+func (d *Devices) remove(uid string) {
+	dev, isKnown := d.live[uid]
+	if !isKnown {
+		return
+	}
+	delete(d.live, uid)
+	if d.perUser[dev.User]--; d.perUser[dev.User] == 0 {
+		delete(d.perUser, dev.User)
+	}
+}
+
+// dropOldest forgets the devices that a user with too many of them used longest ago, and returns their UIDs.
+func (d *Devices) dropOldest(user string) []string {
+	if d.perUser[user] <= maxDevicesPerUser {
+		return nil
+	}
+	var idle []Device
+	for _, dev := range d.live {
+		if dev.User == user && dev.LastStatus != "Connected" {
+			idle = append(idle, dev)
+		}
+	}
+	slices.SortFunc(idle, func(a, b Device) int { return a.LastSeen.Compare(b.LastSeen) })
+	var gone []string
+	for _, dev := range idle[:min(len(idle), maxDevicesPerUser/shareFreed)] {
+		d.remove(dev.UID)
+		delete(d.dirty, dev.UID)
+		gone = append(gone, dev.UID)
+	}
+	return gone
 }
 
 func (d *Devices) Flush() {
@@ -134,7 +183,7 @@ func (d *Devices) All() []Device {
 
 func (d *Devices) Delete(uid string) error {
 	d.mu.Lock()
-	delete(d.live, uid)
+	d.remove(uid)
 	delete(d.dirty, uid)
 	d.mu.Unlock()
 	return d.db.Delete(uid)
@@ -147,7 +196,7 @@ func (d *Devices) Prune(maxAge time.Duration) {
 	for uid, dev := range d.live {
 		if dev.LastStatus != "Connected" && dev.LastSeen.Before(cut) {
 			gone = append(gone, uid)
-			delete(d.live, uid)
+			d.remove(uid)
 			delete(d.dirty, uid)
 		}
 	}

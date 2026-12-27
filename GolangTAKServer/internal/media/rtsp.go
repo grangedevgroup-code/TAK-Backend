@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 const (
@@ -77,7 +79,7 @@ func readHeaderLines(br *bufio.Reader) (first string, h map[string]string, err e
 	}
 }
 
-func readBody(br *bufio.Reader, h map[string]string) ([]byte, error) {
+func readBody(br *bufio.Reader, h map[string]string, held *memory.Holding) ([]byte, error) {
 	cl := h["content-length"]
 	if cl == "" {
 		return nil, nil
@@ -86,12 +88,11 @@ func readBody(br *bufio.Reader, h map[string]string) ([]byte, error) {
 	if err != nil || n < 0 || n > maxRTSPBodyBytes {
 		return nil, errors.New("bad rtsp content length")
 	}
-	body := make([]byte, n)
-	_, err = io.ReadFull(br, body)
-	return body, err
+	return held.Read(br, n, 0)
 }
 
-func ReadRequest(br *bufio.Reader) (*Request, error) {
+// ReadRequest reads a request and holds memory for its body, unless there is no holding.
+func ReadRequest(br *bufio.Reader, held *memory.Holding) (*Request, error) {
 	first, h, err := readHeaderLines(br)
 	if err != nil {
 		return nil, err
@@ -100,7 +101,7 @@ func ReadRequest(br *bufio.Reader) (*Request, error) {
 	if len(f) != 3 || !strings.HasPrefix(f[2], "RTSP/") {
 		return nil, fmt.Errorf("bad rtsp request line %q", first)
 	}
-	body, err := readBody(br, h)
+	body, err := readBody(br, h, held)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +125,7 @@ func ReadResponse(br *bufio.Reader) (*Response, error) {
 	if len(f) == 3 {
 		resp.Reason = f[2]
 	}
-	resp.Body, err = readBody(br, h)
+	resp.Body, err = readBody(br, h, nil)
 	return resp, err
 }
 

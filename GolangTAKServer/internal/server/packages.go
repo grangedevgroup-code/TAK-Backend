@@ -3,37 +3,95 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
 
+// zipEntry is a file for an archive, either as data or as a file on disk.
 type zipEntry struct {
 	Name string
 	Data []byte
+	// Path is read when the archive is written, so a large file does not have to fit in memory.
+	Path string
 }
 
-func buildZip(entries []zipEntry) ([]byte, error) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+// storedEntry returns a stored file for an archive, unless its content is missing.
+func storedEntry(name string, blobs *store.Blobs, hash string) (zipEntry, bool) {
+	return zipEntry{Name: name, Path: blobs.Path(hash)}, blobs.Exists(hash)
+}
+
+func (e zipEntry) writeTo(w io.Writer) error {
+	if e.Path == "" {
+		_, err := w.Write(e.Data)
+		return err
+	}
+	f, err := os.Open(e.Path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(w, f)
+	return err
+}
+
+func writeZip(to io.Writer, entries []zipEntry) error {
+	zw := zip.NewWriter(to)
 	for _, e := range entries {
 		w, err := zw.CreateHeader(&zip.FileHeader{Name: e.Name, Method: zip.Deflate, Modified: time.Now()})
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if _, err := w.Write(e.Data); err != nil {
-			return nil, err
+		if err := e.writeTo(w); err != nil {
+			return err
 		}
 	}
-	if err := zw.Close(); err != nil {
-		return nil, err
+	return zw.Close()
+}
+
+// buildZip makes a small archive in memory.
+func buildZip(entries []zipEntry) ([]byte, error) {
+	var buf bytes.Buffer
+	err := writeZip(&buf, entries)
+	return buf.Bytes(), err
+}
+
+// zipReader makes an archive while it is read, until the context ends.
+func zipReader(ctx context.Context, entries []zipEntry) io.Reader {
+	r, w := io.Pipe()
+	stop := context.AfterFunc(ctx, func() { r.CloseWithError(context.Cause(ctx)) })
+	go func() {
+		w.CloseWithError(writeZip(w, entries))
+		stop()
+	}()
+	return r
+}
+
+// answerFile sends a file without reading all of it first, and ends the connection when the rest cannot be read.
+func (s *Server) answerFile(w http.ResponseWriter, r *http.Request, f io.Reader) {
+	if _, err := io.Copy(w, f); err != nil {
+		s.log.Debug("a file was not sent completely", "path", r.URL.Path, "remote", r.RemoteAddr, "err", err)
+		requestMemoryOf(r.Context()).cut()
 	}
-	return buf.Bytes(), nil
+}
+
+// answerZip sends an archive while it is made, and ends the connection when a file cannot be read.
+func (s *Server) answerZip(w http.ResponseWriter, r *http.Request, name string, entries []zipEntry) {
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	if err := writeZip(w, entries); err != nil {
+		s.log.Warn("an archive could not be sent", "name", name, "err", err)
+		requestMemoryOf(r.Context()).cut()
+	}
 }
 
 func manifestXML(uid, name string, onReceiveDelete bool, entries []string) string {
@@ -161,7 +219,7 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 			prefString("caLocation0", "cert/"+trustName),
 			prefString("caPassword0", pw))
 		app = append(app, prefString("caLocation", "cert/"+appWideCopy+trustName), prefString("caPassword", pw))
-		entries = append(entries, zipEntry{"certs/" + trustName, trust}, zipEntry{"certs/" + appWideCopy + trustName, trust})
+		entries = append(entries, zipEntry{Name: "certs/" + trustName, Data: trust}, zipEntry{Name: "certs/" + appWideCopy + trustName, Data: trust})
 		if kind == PackageEnroll {
 			streams = append(streams,
 				prefBool("enrollForCertificateWithTrust0", true),
@@ -189,7 +247,7 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 				prefString("certificateLocation0", "cert/"+userFile),
 				prefString("clientPassword0", pw))
 			app = append(app, prefString("certificateLocation", "cert/"+appWideCopy+userFile), prefString("clientPassword", pw))
-			entries = append(entries, zipEntry{"certs/" + userFile, p12}, zipEntry{"certs/" + appWideCopy + userFile, p12})
+			entries = append(entries, zipEntry{Name: "certs/" + userFile, Data: p12}, zipEntry{Name: "certs/" + appWideCopy + userFile, Data: p12})
 		}
 	default:
 		return nil, "", fmt.Errorf("unknown package type %q", kind)
@@ -209,7 +267,7 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 		map[string][]prefEntry{"cot_streams": streams, "com.atakmap.app_preferences": app},
 		[]string{"cot_streams", "com.atakmap.app_preferences"},
 	)
-	entries = append([]zipEntry{{"certs/" + prefName, []byte(pref)}}, entries...)
+	entries = append([]zipEntry{{Name: "certs/" + prefName, Data: []byte(pref)}}, entries...)
 	var names []string
 	for _, e := range entries {
 		names = append(names, e.Name)
@@ -219,7 +277,7 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 		title = name + " - " + user
 	}
 	manifest := manifestXML(cot.NewUID(), title, true, names)
-	entries = append([]zipEntry{{"MANIFEST/manifest.xml", []byte(manifest)}}, entries...)
+	entries = append([]zipEntry{{Name: "MANIFEST/manifest.xml", Data: []byte(manifest)}}, entries...)
 	data, err := buildZip(entries)
 	if err != nil {
 		return nil, "", err
@@ -237,7 +295,8 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 	return data, file + ".zip", nil
 }
 
-func (s *Server) buildProfile(r *http.Request, enrollment bool, secago int64) ([]byte, error) {
+// buildProfile lists what a device gets when it enrolls or connects, or nothing when there is nothing for it.
+func (s *Server) buildProfile(r *http.Request, enrollment bool, secago int64) ([]zipEntry, error) {
 	cfg := s.Config()
 	host := s.hostOf(r)
 	trust, err := s.pki.TrustStore()
@@ -269,9 +328,9 @@ func (s *Server) buildProfile(r *http.Request, enrollment bool, secago int64) ([
 		map[string][]prefEntry{"com.atakmap.app_preferences": app},
 		[]string{"com.atakmap.app_preferences"},
 	)
-	entries := []zipEntry{{folder + "/preference.pref", []byte(pref)}, {trustPath, trust}}
+	entries := []zipEntry{{Name: folder + "/preference.pref", Data: []byte(pref)}, {Name: trustPath, Data: trust}}
 	for _, f := range profiles.files {
-		entries = append(entries, zipEntry{folder + "/" + f.Name, f.Data})
+		entries = append(entries, zipEntry{Name: folder + "/" + f.Name, Data: f.Data, Path: f.Path})
 	}
 	var names []string
 	for _, e := range entries {
@@ -282,7 +341,7 @@ func (s *Server) buildProfile(r *http.Request, enrollment bool, secago int64) ([
 		label = "Enrollment Profile"
 	}
 	manifest := manifestXML(cot.NewUID(), cfg.Name+" "+label, true, names)
-	return buildZip(append([]zipEntry{{"MANIFEST/manifest.xml", []byte(manifest)}}, entries...))
+	return append([]zipEntry{{Name: "MANIFEST/manifest.xml", Data: []byte(manifest)}}, entries...), nil
 }
 
 func (s *Server) ATAKEnrollURI(host, user, token string) string {

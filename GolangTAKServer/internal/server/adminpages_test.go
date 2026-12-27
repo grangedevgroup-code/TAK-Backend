@@ -55,6 +55,30 @@ func TestAdminManagesUsers(t *testing.T) {
 	})
 }
 
+func TestGroupsOfAnAccountCountForBothDirections(t *testing.T) {
+	s := newTestServer(t, nil)
+	admin := adminHeaders(t, s)
+	for _, step := range []struct {
+		method, path, body string
+		in, out            []string
+	}{
+		{"POST", "/api/users", `{"name":"mia","password":"mia-password","groups":["Night"]}`, []string{"Night"}, []string{"Night"}},
+		{"PUT", "/api/users/mia", `{"groups":["Day"]}`, []string{"Day"}, []string{"Day"}},
+		{"PUT", "/api/users/mia", `{"groups":["Day"],"out":["Night"]}`, []string{"Day"}, []string{"Night"}},
+		{"PUT", "/api/users/mia", `{"note":"days"}`, []string{"Day"}, []string{"Night"}},
+		{"DELETE", "/api/users/mia", "", nil, nil},
+		{"POST", "/api/users", `{"name":"mia","password":"mia-password","in":["Day"],"out":["Night"],"disabled":true}`, []string{"Day"}, []string{"Night"}},
+	} {
+		runCalls(t, s, admin, []apiCall{{step.method, step.path, step.body, http.StatusOK, ""}})
+		if u, _ := s.dir.User("mia"); !slices.Equal(u.In, step.in) || !slices.Equal(u.Out, step.out) {
+			t.Errorf("%s %s: receives from %v and sends to %v", step.method, step.body, u.In, u.Out)
+		}
+	}
+	if u, _ := s.dir.User("mia"); !u.Disabled {
+		t.Error("an account that is made as a disabled one can sign in")
+	}
+}
+
 func TestClosedAccountsAreDisconnected(t *testing.T) {
 	s := newTestServer(t, nil)
 	admin := adminHeaders(t, s)
@@ -167,7 +191,8 @@ func TestDashboardFiles(t *testing.T) {
 	signedInDevice(t, s, "boss", "boss-phone", "Boss")
 	runCalls(t, s, admin, []apiCall{{"POST", path + "/share", `{"to":["boss-phone","Someone",""],"host":"tak.example"}`, 200, "https://tak.example:"}})
 	select {
-	case m := <-shared.C:
+	case <-shared.Ready():
+		m, _ := shared.Next()
 		dests := m.Event.Dests()
 		if len(dests) != 2 || dests[0].UID != "boss-phone" || dests[1].Callsign != "Someone" || !m.Everyone {
 			t.Errorf("the share went to %+v", dests)
@@ -193,16 +218,26 @@ func TestDashboardMissions(t *testing.T) {
 	runCalls(t, s, blue, []apiCall{
 		{"GET", "/api/missions", "", 200, "[]"},
 		{"GET", "/api/missions/Storm", "", 404, ""},
-		{"DELETE", "/api/missions/Storm", "", 403, "only the mission creator"},
+		{"DELETE", "/api/missions/Storm", "", 404, "mission not found"},
 	})
 	runCalls(t, s, admin, []apiCall{
+		{"POST", "/api/users", `{"name":"rex","password":"password-rex","groups":["Red"]}`, 200, ""},
+		{"GET", "/api/missions/Storm", "", 200, `"mayDelete":true`},
 		{"POST", "/api/missions", `{"name":"Lost","groups":["Missing"]}`, 400, "no such group"},
 		{"GET", "/api/missions/Storm", "", 200, `"subscriptions":[]`},
 	})
 	if m, _ := s.missions.Get("Storm"); m.PasswordHash == "" || m.DefaultRole != RoleSubscriber || !slices.Equal(m.Groups, []string{"Red"}) {
 		t.Errorf("the mission was saved as %+v", m)
 	}
-	runCalls(t, s, red, []apiCall{{"DELETE", "/api/missions/Storm", "", 200, `"ok":true`}, {"DELETE", "/api/missions/Storm", "", 404, ""}})
+	runCalls(t, s, basicAuth("rex", "password-rex"), []apiCall{
+		{"GET", "/api/missions", "", 200, "Storm"},
+		{"DELETE", "/api/missions/Storm", "", 403, "only the mission creator"},
+	})
+	runCalls(t, s, red, []apiCall{
+		{"GET", "/api/missions/Storm", "", 200, `"mayDelete":true`},
+		{"DELETE", "/api/missions/Storm", "", 200, `"ok":true`},
+		{"DELETE", "/api/missions/Storm", "", 404, ""},
+	})
 }
 
 func TestDashboardVideos(t *testing.T) {
@@ -220,7 +255,8 @@ func TestDashboardVideos(t *testing.T) {
 	defer s.hub.Unsubscribe(sent)
 	runCalls(t, s, admin, []apiCall{{"POST", "/api/video/" + feed.UID + "/share", "", 200, `"ok":true`}, {"DELETE", "/api/video/" + feed.UID, "", 200, ""}})
 	select {
-	case m := <-sent.C:
+	case <-sent.Ready():
+		m, _ := sent.Next()
 		if m.Everyone {
 			t.Error("a group's video was shared with everyone")
 		}

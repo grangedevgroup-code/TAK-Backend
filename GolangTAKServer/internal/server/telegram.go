@@ -355,7 +355,11 @@ func (b *telegramBridge) sendLoop() {
 		select {
 		case <-b.s.ctx.Done():
 			return
-		case m := <-sub.C:
+		case <-sub.Ready():
+			m, ok := sub.Next()
+			if !ok {
+				continue
+			}
 			e := m.Event
 			var text string
 			if e.IsChat() {

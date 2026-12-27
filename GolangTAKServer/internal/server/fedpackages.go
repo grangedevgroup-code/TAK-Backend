@@ -93,6 +93,10 @@ func (s *Server) federateFromTLS(r *http.Request) (*fedPolicy, *x509.Certificate
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 		return nil, nil
 	}
+	keepConnection(r)
+	if used := requestMemoryOf(r.Context()); used != nil {
+		used.held.SignedIn()
+	}
 	cert := r.TLS.PeerCertificates[0]
 	name := cert.Subject.CommonName
 	if cert.Issuer.CommonName != "" {
@@ -146,6 +150,7 @@ func (s *Server) startFederationHTTPS() error {
 		MaxHeaderBytes:    1 << 20,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		BaseContext:       func(net.Listener) context.Context { return s.ctx },
+		ConnContext:       withConnection,
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
 	}
 	s.lmu.Lock()
@@ -209,8 +214,8 @@ func (s *Server) fedMissionUpload(w http.ResponseWriter, r *http.Request) {
 		if hash != "" && got != hash {
 			return errors.New("the uploaded file does not match its hash")
 		}
-		data, err := s.res.blobs.Read(got)
-		if err == nil && s.fileBlocked(name, data) {
+		inside, err := s.namesInStored(got)
+		if err == nil && s.fileBlocked(name, inside) {
 			return errors.New("file type blocked by the federation file filter")
 		}
 		return err
@@ -304,12 +309,13 @@ func (s *Server) pushV1Package(c *Client, host string, m *Message) {
 		out(m)
 		return
 	}
-	data, err := s.res.blobs.Read(res.Hash)
+	inside, err := s.namesInStored(res.Hash)
 	if err != nil {
+		s.log.Warn("could not read a data package for the federate", "federate", c.Name, "name", res.Name, "err", err)
 		out(m)
 		return
 	}
-	if s.fileBlocked(res.Name, data) {
+	if s.fileBlocked(res.Name, inside) {
 		s.log.Info("data package not federated: blocked by the file filter", "name", res.Name)
 		return
 	}
@@ -324,13 +330,8 @@ func (s *Server) pushV1Package(c *Client, host string, m *Message) {
 		}
 	}
 	if target == "" {
-		var buf bytes.Buffer
-		mw := multipart.NewWriter(&buf)
-		part, _ := mw.CreateFormFile("assetfile", res.Name)
-		part.Write(data)
-		mw.Close()
 		u := base + "/Marti/sync/missionupload?hash=" + url.QueryEscape(hash) + "&filename=" + url.QueryEscape(res.Name)
-		resp, err := hc.Post(u, mw.FormDataContentType(), &buf)
+		resp, err := s.uploadStored(hc, u, "assetfile", res)
 		if err != nil {
 			s.log.Warn("could not send the data package to the federate", "federate", c.Name, "err", err)
 			out(m)
@@ -352,6 +353,29 @@ func (s *Server) pushV1Package(c *Client, host string, m *Message) {
 	out(nm)
 }
 
+// uploadStored sends a stored file as a web form while it is read.
+func (s *Server) uploadStored(hc *http.Client, to, field string, res Resource) (*http.Response, error) {
+	f, err := s.res.blobs.Open(res.Hash)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var head, end bytes.Buffer
+	form := multipart.NewWriter(&head)
+	if _, err := form.CreateFormFile(field, res.Name); err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(&end, "\r\n--%s--\r\n", form.Boundary())
+	size := int64(head.Len()+end.Len()) + s.res.blobs.Size(res.Hash)
+	req, err := http.NewRequestWithContext(s.ctx, http.MethodPost, to, io.MultiReader(&head, f, &end))
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	return hc.Do(req)
+}
+
 type packageDests struct {
 	Callsigns []string `json:"callsigns"`
 	UIDs      []string `json:"uids"`
@@ -364,11 +388,18 @@ func (s *Server) packageAnnounceROL(c *Client, m *Message) (takproto.ROL, bool, 
 	if !ok {
 		return takproto.ROL{}, false, true
 	}
-	data, err := s.res.blobs.Read(res.Hash)
-	if err != nil || len(data) > s.Config().Limits.MaxMessageBytes-64<<10 {
+	if s.res.blobs.Size(res.Hash) > int64(s.Config().Limits.MaxMessageBytes-64<<10) {
 		return takproto.ROL{}, false, true
 	}
-	if s.fileBlocked(res.Name, data) {
+	data, err := s.res.blobs.Read(res.Hash)
+	if err != nil {
+		return takproto.ROL{}, false, true
+	}
+	inside, err := s.namesInside(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return takproto.ROL{}, false, true
+	}
+	if s.fileBlocked(res.Name, inside) {
 		s.log.Info("data package not federated: blocked by the file filter", "name", res.Name)
 		return takproto.ROL{}, false, false
 	}
@@ -450,11 +481,15 @@ func (s *Server) rolPackageAnnounce(src *Client, op string, params []byte, rol t
 			s.log.Warn("federated data package does not match its hash", "from", src.Name, "name", name)
 			return
 		}
-		if s.fileBlocked(name, data) {
+		inside, err := s.namesInside(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			s.log.Warn("could not look into a federated data package", "from", src.Name, "name", name, "err", err)
+			return
+		}
+		if s.fileBlocked(name, inside) {
 			s.log.Info("federated data package blocked by the file filter", "from", src.Name, "name", name)
 			return
 		}
-		var err error
 		res, err = s.res.Add(bytes.NewReader(data), 0, shared, func(got string, _ int64) (Resource, error) {
 			return Resource{
 				UID:        got,

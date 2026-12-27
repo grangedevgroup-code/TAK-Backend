@@ -253,9 +253,9 @@ func TestInputsAreCheckedAndManaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the event to reach the history", 5*time.Second, func() bool {
-		return len(s.history.Query(historyQuery{UID: "KEPT", Limit: 1})) == 1
+		return len(storedEvents(t, s.history, historyQuery{UID: "KEPT", Limit: 1})) == 1
 	})
-	if s.hub.CachedEvent("KEPT") != nil {
+	if s.hub.CachedEvent("KEPT", anyMessage) != nil {
 		t.Error("an archive-only input sent its event to devices")
 	}
 	runCalls(t, s, admin, []apiCall{{"DELETE", path + "/north", "", 200, ""}, {"GET", path + "/north", "", 404, ""}})

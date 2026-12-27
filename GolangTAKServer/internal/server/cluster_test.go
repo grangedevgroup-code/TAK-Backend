@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
@@ -192,7 +193,7 @@ func TestJoiningNodeTakesOverTheClustersRecords(t *testing.T) {
 	}
 	b.clusterStamp()
 	link := func() *clusterLink {
-		return &clusterLink{out: make(chan []byte, clusterLinkQueue), bulk: make(chan []byte, clusterLinkQueue), done: make(chan struct{})}
+		return &clusterLink{out: memory.NewQueue[*memory.Packet](memory.Waiting, clusterLinkQueue), bulk: make(chan []byte, clusterLinkQueue), done: make(chan struct{})}
 	}
 	copyTo := func(from, to *Server) {
 		l := link()
@@ -248,7 +249,8 @@ func TestOtherNodesHandleAFederatedMessageTheSameWay(t *testing.T) {
 	sent.Hops, sent.NoHistory, sent.passed = 2, true, []takproto.Provenance{{ServerID: "first", ServerName: "First"}, {ServerID: "second"}}
 	b.clusterReceive(link, a.clusterEvent(sent))
 	select {
-	case got := <-partner.Out():
+	case <-partner.out.Ready():
+		got, _ := partner.out.Next()
 		if got.Hops != sent.Hops || !got.NoHistory || !slices.Equal(got.passed, sent.passed) {
 			t.Errorf("the other node has it after %d hops through %v, kept out of history: %v", got.Hops, got.passed, got.NoHistory)
 		}

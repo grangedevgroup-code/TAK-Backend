@@ -83,7 +83,9 @@ func TestOpenConnectionsEndWhenTheAccountChanges(t *testing.T) {
 			untouched := openUserSocket(t, s, "/api/stream", other)
 			device := dialTCP(t, s)
 			device.send(`<auth><cot username="blue" password="blue-password" uid="B-1"/></auth>` + saXML("B-1", "BLUE", 1, 1))
-			waitFor(t, "the device to sign in", linkWait, func() bool { return s.hub.CachedEvent("B-1") != nil && clientFor(s, "B-1").Identity().Name == "blue" })
+			waitFor(t, "the device to sign in", linkWait, func() bool {
+				return s.hub.CachedEvent("B-1", anyMessage) != nil && clientFor(s, "B-1").Identity().Name == "blue"
+			})
 			if err := c.change(s); err != nil {
 				t.Fatal(err)
 			}

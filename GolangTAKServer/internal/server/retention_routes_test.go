@@ -242,7 +242,7 @@ func TestClientLogs(t *testing.T) {
 	})
 	admin := adminHeaders(t, s)
 	member := addMember(t, s, "mia", "Red")
-	zipped, err := buildZip([]zipEntry{{"MANIFEST/manifest.xml", []byte("skip")}, {"logs/crash.txt", []byte("stack trace")}, {"logs/device.bin", []byte("dump")}})
+	zipped, err := buildZip([]zipEntry{{Name: "MANIFEST/manifest.xml", Data: []byte("skip")}, {Name: "logs/crash.txt", Data: []byte("stack trace")}, {Name: "logs/device.bin", Data: []byte("dump")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestTAKServerInformationPages(t *testing.T) {
 	event := cot.New("PHONE-1", "a-f-G-U-C", "m-g", time.Minute)
 	event.Point.Lat = 47.25
 	s.hub.Publish(NewMessage(event, c, c.InMask()))
-	waitFor(t, "the stored event", 5*time.Second, func() bool { return s.hub.CachedEvent("PHONE-1") != nil })
+	waitFor(t, "the stored event", 5*time.Second, func() bool { return s.hub.CachedEvent("PHONE-1", anyMessage) != nil })
 	runCalls(t, s, member, []apiCall{
 		{"GET", "/Marti/api/version/config", "", 200, "ServerConfig"}, {"GET", "/Marti/api/version/info", "", 200, "ServerVersion"},
 		{"GET", "/Marti/api/security/isSecure", "", 200, "false"}, {"GET", "/Marti/api/ver", "", 200, ""},

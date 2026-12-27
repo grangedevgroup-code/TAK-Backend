@@ -296,8 +296,34 @@ func (s *Server) minuteTasks() {
 	s.missions.cots.Sync()
 }
 
+// abandonedAfter is how long nothing was added to an upload that will not be finished any more.
+const abandonedAfter = 6 * time.Hour
+
+func (s *Server) removeUnfinishedUploads() {
+	places := []*store.Blobs{s.res.blobs}
+	if s.icons != nil {
+		places = append(places, s.icons.blobs)
+	}
+	if s.clientLogs != nil {
+		places = append(places, s.clientLogs.blobs)
+	}
+	if s.devProfiles != nil {
+		places = append(places, s.devProfiles.blobs)
+	}
+	for _, blobs := range places {
+		removed, err := blobs.RemoveUnfinished(abandonedAfter)
+		if err != nil {
+			s.log.Warn("could not remove unfinished uploads", "err", err)
+		}
+		if removed > 0 {
+			s.log.Info("unfinished uploads removed", "files", removed)
+		}
+	}
+}
+
 func (s *Server) housekeeping() {
 	cfg := s.Config()
+	s.removeUnfinishedUploads()
 	s.expireResources()
 	s.expireMissions()
 	s.expireChats()

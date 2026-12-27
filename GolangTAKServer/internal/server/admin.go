@@ -1,17 +1,16 @@
 package server
 
 import (
-	"archive/zip"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,6 +109,42 @@ type userBody struct {
 	Note     *string   `json:"note"`
 }
 
+// groupsOr is what the account receives from and sends to, where groups stands for both directions, or what there is without a change.
+func (b userBody) groupsOr(in, out []string) ([]string, []string) {
+	if b.Groups != nil {
+		in, out = b.Groups, b.Groups
+	}
+	if b.In != nil {
+		in = *b.In
+	}
+	if b.Out != nil {
+		out = *b.Out
+	}
+	return in, out
+}
+
+// applyTo changes what was sent about an account, except for its password and groups.
+func (b userBody) applyTo(u *User) {
+	if b.Admin != nil {
+		u.Admin = *b.Admin
+	}
+	if b.Disabled != nil {
+		u.Disabled = *b.Disabled
+	}
+	if b.Callsign != nil {
+		u.Callsign = strings.TrimSpace(*b.Callsign)
+	}
+	if b.Team != nil {
+		u.Team = *b.Team
+	}
+	if b.TeamRole != nil {
+		u.TeamRole = *b.TeamRole
+	}
+	if b.Note != nil {
+		u.Note = *b.Note
+	}
+}
+
 func (s *Server) apiUserCreate(w http.ResponseWriter, r *http.Request) {
 	var body userBody
 	if err := decodeBody(r, &body); err != nil {
@@ -122,22 +157,15 @@ func (s *Server) apiUserCreate(w http.ResponseWriter, r *http.Request) {
 		body.Password = generated
 	}
 	admin := body.Admin != nil && *body.Admin
-	if _, err := s.dir.AddUser(body.Name, body.Password, admin, body.Groups); err != nil {
+	in, out := body.groupsOr(nil, nil)
+	if _, err := s.dir.AddUser(body.Name, body.Password, admin, slices.Concat(in, out)); err != nil {
 		apiError(w, http.StatusBadRequest, err)
 		return
 	}
 	_, err := s.dir.UpdateUser(body.Name, func(u *User) error {
-		if body.Callsign != nil {
-			u.Callsign = strings.TrimSpace(*body.Callsign)
-		}
-		if body.Team != nil {
-			u.Team = *body.Team
-		}
-		if body.TeamRole != nil {
-			u.TeamRole = *body.TeamRole
-		}
-		if body.Note != nil {
-			u.Note = *body.Note
+		body.applyTo(u)
+		if len(in)+len(out) > 0 {
+			u.In, u.Out = uniqueSorted(in), uniqueSorted(out)
 		}
 		return nil
 	})
@@ -181,43 +209,20 @@ func (s *Server) apiUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		s.forgetInitialPassword(name)
 	}
-	if body.In != nil || body.Out != nil {
+	if body.Groups != nil || body.In != nil || body.Out != nil {
 		u, ok := s.dir.User(name)
 		if !ok {
 			apiError(w, http.StatusNotFound, ErrNoUser)
 			return
 		}
-		in, out := u.In, u.Out
-		if body.In != nil {
-			in = *body.In
-		}
-		if body.Out != nil {
-			out = *body.Out
-		}
+		in, out := body.groupsOr(u.In, u.Out)
 		if err := s.dir.SetGroups(name, in, out); err != nil {
 			apiError(w, http.StatusBadRequest, err)
 			return
 		}
 	}
 	_, err := s.dir.UpdateUser(name, func(u *User) error {
-		if body.Admin != nil {
-			u.Admin = *body.Admin
-		}
-		if body.Disabled != nil {
-			u.Disabled = *body.Disabled
-		}
-		if body.Callsign != nil {
-			u.Callsign = strings.TrimSpace(*body.Callsign)
-		}
-		if body.Team != nil {
-			u.Team = *body.Team
-		}
-		if body.TeamRole != nil {
-			u.TeamRole = *body.TeamRole
-		}
-		if body.Note != nil {
-			u.Note = *body.Note
-		}
+		body.applyTo(u)
 		return nil
 	})
 	if err != nil {
@@ -532,7 +537,7 @@ func (s *Server) apiFileShare(w http.ResponseWriter, r *http.Request) {
 		"senderUrl",
 		url,
 		"sizeInBytes",
-		itoa(int(res.Size)),
+		strconv.FormatInt(res.Size, 10),
 		"sha256",
 		res.Hash,
 		"senderUid",
@@ -673,17 +678,24 @@ func (s *Server) apiMissionGet(w http.ResponseWriter, r *http.Request) {
 	}
 	j["subscriptions"] = subs
 	j["invitations"] = m.Invites
+	j["mayDelete"] = mayDeleteMission(identityOf(r), m)
 	writeJSON(w, http.StatusOK, j)
+}
+
+// mayDeleteMission reports whether the dashboard lets somebody delete a mission.
+func mayDeleteMission(id *Identity, m Mission) bool {
+	return id.Admin || m.CreatorUser == id.Name
 }
 
 func (s *Server) apiMissionDelete(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.missions.Get(r.PathValue("name"))
-	if !ok {
+	id := identityOf(r)
+	isKnown := ok && (s.missionVisible(id, m) || mayDeleteMission(id, m))
+	if !isKnown {
 		apiError(w, http.StatusNotFound, errMissionNotFound)
 		return
 	}
-	id := identityOf(r)
-	if !id.Admin && m.CreatorUser != id.Name {
+	if !mayDeleteMission(id, m) {
 		apiError(w, http.StatusForbidden, errors.New("only the mission creator or an administrator can delete it"))
 		return
 	}
@@ -890,10 +902,28 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err)
 		return
 	}
+	s.saveSettings(w, r, recordChanges{Changes: body})
+}
+
+// apiSettingsChange changes only the settings that were sent, and refuses a list that somebody else changed in the meantime.
+func (s *Server) apiSettingsChange(w http.ResponseWriter, r *http.Request) {
+	sent, err := readChanges(r)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.saveSettings(w, r, sent)
+}
+
+func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, sent recordChanges) {
 	before := s.Config()
 	next, err := s.UpdateConfig(func(c *Config) error {
 		oldPlugins := append([]PluginConfig(nil), c.Plugins...)
-		if err := applySettings(c, body); err != nil {
+		hideSecrets(c)
+		if err := sent.checkSeen(c); err != nil {
+			return err
+		}
+		if err := applySettings(c, sent.Changes); err != nil {
 			return err
 		}
 		for _, p := range c.Peers {
@@ -918,7 +948,7 @@ func (s *Server) apiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		return validateConfig(c)
 	})
 	if err != nil {
-		apiError(w, http.StatusBadRequest, err)
+		apiError(w, changeStatus(err), err)
 		return
 	}
 	fb, _ := json.Marshal(before.DataFeeds) // #nosec G117 -- compared, never sent
@@ -1165,42 +1195,13 @@ func (s *Server) apiBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().
 		Set("Content-Disposition", `attachment; filename="golangtakserver-backup-`+time.Now().UTC().Format("20060102-150405")+`.zip"`)
-	zw := zip.NewWriter(w)
-	defer zw.Close()
 	include := boolParam(r, "files")
 	s.minuteTasks()
 	s.devices.Flush()
-	filepath.WalkDir(s.DataDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		rel, _ := filepath.Rel(s.DataDir, path)
-		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			if rel == "logs" || rel == "history" || (rel == "files" && !include) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if strings.HasPrefix(d.Name(), ".tmp") || strings.HasPrefix(d.Name(), ".upload") || rel == "control.token" ||
-			rel == "golangtakserver.lock" {
-			return nil
-		}
-		f, err := os.Open(path) // #nosec G122 -- walks the server's own data directory
-		if err != nil {
-			return nil
-		}
-		defer f.Close()
-		hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
-		if info, err := d.Info(); err == nil {
-			hdr.Modified = info.ModTime()
-		}
-		zf, err := zw.CreateHeader(hdr)
-		if err != nil {
-			return err
-		}
-		io.Copy(zf, f)
-		return nil
-	})
+	if err := s.writeBackup(w, include); err != nil {
+		s.log.Error("a backup was stopped because it would not have been complete", "by", identityOf(r).Name, "err", err)
+		requestMemoryOf(r.Context()).cut()
+		return
+	}
 	s.log.Info("backup downloaded", "by", identityOf(r).Name, "includesFiles", include)
 }

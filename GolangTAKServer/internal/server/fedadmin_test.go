@@ -139,7 +139,7 @@ func TestSeenFederatesAreListedWithTheirContacts(t *testing.T) {
 	admin := adminHeaders(t, s)
 	partner := testFederate(t, s, "__ANON__")
 	partner.mu.Lock()
-	partner.remote = map[string]string{"FAR-1": "Faraway"}
+	partner.remote = map[string]remoteContact{"FAR-1": {callsign: "Faraway"}}
 	partner.mu.Unlock()
 	s.fed.add(&fedConn{c: partner, name: "Partner", dir: "inbound", since: time.Now(), version: "v1"})
 	if err := s.fedSeen.Put("ef56", seenFederate{ID: "ef56", Name: "Quiet"}); err != nil {

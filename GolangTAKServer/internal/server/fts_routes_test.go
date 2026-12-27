@@ -60,7 +60,7 @@ func TestFTSPlacesObjects(t *testing.T) {
 	mia := addMember(t, s, "mia", "Night")
 	event := func(uid string) *cot.Event {
 		t.Helper()
-		m := s.hub.CachedEvent(uid)
+		m := s.hub.CachedEvent(uid, anyMessage)
 		if m == nil {
 			t.Fatalf("%s was not published", uid)
 		}
@@ -126,20 +126,20 @@ func TestFTSDronesShowOnlyVideoTheirPilotMaySee(t *testing.T) {
 		{"POST", "/ManageVideoStream/postVideoStream", `{"streamAddress":"192.0.2.9","streamPort":554,"streamPath":"gate"}`, 201, "already exists"},
 	})
 	drone := `{"latitude":1,"longitude":2,"name":"Hawk","VideoURLUID":"` + feed + `"}`
-	own := s.hub.CachedEvent(ftsPost(t, s, mia, "/Sensor/postDrone", drone))
+	own := s.hub.CachedEvent(ftsPost(t, s, mia, "/Sensor/postDrone", drone), anyMessage)
 	if own == nil || !strings.Contains(own.Event.String(), "192.0.2.5") {
 		t.Error("the pilot's own video is missing")
 	}
-	other := s.hub.CachedEvent(ftsPost(t, s, otto, "/Sensor/postDrone", drone))
+	other := s.hub.CachedEvent(ftsPost(t, s, otto, "/Sensor/postDrone", drone), anyMessage)
 	if other == nil || strings.Contains(other.Event.String(), "192.0.2.5") {
 		t.Error("a drone shows the video address of another group")
 	}
 	pair := jsonMap(t, []byte(ftsPost(t, s, mia, "/Sensor/postDrone", `{"latitude":1,"longitude":2,"SPILatitude":3,"SPILongitude":4,"SPIName":"Target"}`)))
-	target := s.hub.CachedEvent(pair["SPI_uid"].(string))
+	target := s.hub.CachedEvent(pair["SPI_uid"].(string), anyMessage)
 	if target == nil || target.Event.Callsign() != "Target" || target.Event.Links()[0].UID != pair["uid"] {
 		t.Errorf("the point the drone looks at: %v", pair)
 	}
-	if uid := ftsPost(t, s, mia, "/Sensor/postSPI", `{"latitude":1,"longitude":2,"uid":"spot-1"}`); uid != "spot-1" || s.hub.CachedEvent(uid) == nil {
+	if uid := ftsPost(t, s, mia, "/Sensor/postSPI", `{"latitude":1,"longitude":2,"uid":"spot-1"}`); uid != "spot-1" || s.hub.CachedEvent(uid, anyMessage) == nil {
 		t.Errorf("a point of interest was stored as %s", uid)
 	}
 	runCallsAt(t, ftsBase(s), otto, []apiCall{{"DELETE", "/ManageVideoStream/deleteVideoStream", `{"uid":"` + feed + `"}`, 200, ""}})

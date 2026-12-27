@@ -131,7 +131,8 @@ func TestAWebSocketLinkSignsInAndStaysOpen(t *testing.T) {
 	defer far.hub.Unsubscribe(seen)
 	for range 3 {
 		select {
-		case <-seen.C:
+		case <-seen.Ready():
+			seen.Next()
 		case <-time.After(linkWait):
 			t.Fatal("the server's presence was not sent again")
 		}
@@ -158,7 +159,7 @@ func TestAChangedLinkSettingTakesEffect(t *testing.T) {
 	near.send(saXML("OUTSIDE", "OUTSIDE", 1, 1))
 	near.send(saXML("INSIDE", "INSIDE", 15, 15))
 	away.expect(uidIs("INSIDE"), "an event inside the new area")
-	if far.hub.CachedEvent("OUTSIDE") != nil {
+	if far.hub.CachedEvent("OUTSIDE", anyMessage) != nil {
 		t.Error("an event outside the new area was sent")
 	}
 	changePeers(t, s, func(p *PeerConfig) { p.Area, p.Direction = "", "in" })

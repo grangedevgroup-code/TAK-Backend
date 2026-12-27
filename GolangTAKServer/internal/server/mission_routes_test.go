@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -42,7 +43,7 @@ func publishMarker(t *testing.T, s *Server, uid, group string) {
 	e.Detail.AddNew("usericon", "iconsetpath", "icons/target.png")
 	e.Detail.AddNew("color", "argb", "-65536")
 	s.hub.Publish(NewMessage(e, nil, s.dir.Mask([]string{group})))
-	if s.hub.CachedEvent(uid) == nil {
+	if s.hub.CachedEvent(uid, anyMessage) == nil {
 		t.Fatalf("%s is not on the map", uid)
 	}
 }
@@ -304,6 +305,52 @@ func TestMissionMembersAreInvitedAndRemoved(t *testing.T) {
 		{"PUT", opsPath + "/subscription?uid=ROY-1", "", 201, RoleSubscriber},
 		{"DELETE", opsPath + "/subscription?uid=ROY-1", "", 200, ""},
 	})
+}
+
+func TestMissionChangesAreListedAsTheOfficialServerListsThem(t *testing.T) {
+	s := newTestServer(t, nil)
+	red, _ := opsMission(t, s)
+	file := storeTestFile(t, s, "plan", "the plan", "ruth", "Red")
+	publishMarker(t, s, "marker", "Red")
+	runCalls(t, s, red, []apiCall{
+		{"PUT", opsPath + "/contents?creatorUid=R", `{"uids":["marker"]}`, 200, "marker"},
+		{"PUT", opsPath + "/contents?creatorUid=R", `{"hashes":["` + file.Hash + `"]}`, 200, file.Hash},
+		{"DELETE", opsPath + "/contents?creatorUid=R&hash=" + file.Hash, "", 200, ""},
+		{"PUT", opsPath + "/keywords", `["one"]`, 200, ""},
+	})
+	type change struct {
+		Type       string `json:"type"`
+		ContentUID string `json:"contentUid"`
+		Resource   struct {
+			Hash string `json:"hash"`
+		} `json:"contentResource"`
+	}
+	brief := func(list []change) []string {
+		var out []string
+		for _, c := range list {
+			out = append(out, strings.TrimSpace(c.Type+" "+c.ContentUID+c.Resource.Hash))
+		}
+		return out
+	}
+	latest := []string{"REMOVE_CONTENT " + file.Hash, "ADD_CONTENT marker", "CREATE_MISSION"}
+	everyStep := []string{"REMOVE_CONTENT " + file.Hash, "ADD_CONTENT " + file.Hash, "ADD_CONTENT marker", "CREATE_MISSION"}
+	for query, want := range map[string][]string{"": latest, "?squashed=true": latest, "?squashed=false": everyStep} {
+		var answer struct{ Data []change }
+		_, body := doReq(t, http.DefaultClient, "GET", plainURL(s, opsPath+"/changes"+query), nil, red)
+		if err := json.Unmarshal(body, &answer); err != nil || !slices.Equal(brief(answer.Data), want) {
+			t.Errorf("changes%s: %v %v", query, brief(answer.Data), err)
+		}
+	}
+	var whole struct {
+		Data []struct {
+			Changes []change `json:"missionChanges"`
+		}
+	}
+	_, body := doReq(t, http.DefaultClient, "GET", plainURL(s, opsPath+"?changes=true"), nil, red)
+	slices.Reverse(everyStep)
+	if err := json.Unmarshal(body, &whole); err != nil || len(whole.Data) != 1 || !slices.Equal(brief(whole.Data[0].Changes), everyStep) {
+		t.Errorf("the mission with its changes: %s %v", body, err)
+	}
 }
 
 func TestMissionFilesObjectsAndParents(t *testing.T) {

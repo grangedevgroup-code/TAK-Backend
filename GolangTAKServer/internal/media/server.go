@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
 )
 
@@ -90,6 +92,7 @@ type rtspConn struct {
 	s        *Server
 	nc       net.Conn
 	br       *bufio.Reader
+	held     *memory.Holding
 	wmu      sync.Mutex
 	bw       *bufio.Writer
 	announce *Description
@@ -112,6 +115,9 @@ func NewServer(reg *Registry, log *slog.Logger) *Server {
 		open:        map[*session]struct{}{},
 	}
 }
+
+// connBufferBytes is the size of the buffers of a video connection, which nobody has to sign in for.
+const connBufferBytes = 16 << 10
 
 // maxSessionsPerConn is how many streams one RTSP connection may set up.
 const maxSessionsPerConn = 32
@@ -186,8 +192,9 @@ func (s *Server) Serve(ln net.Listener) error {
 		c := &rtspConn{
 			s:        s,
 			nc:       nc,
-			br:       bufio.NewReaderSize(nc, 64<<10),
-			bw:       bufio.NewWriterSize(nc, 64<<10),
+			br:       bufio.NewReaderSize(nc, connBufferBytes),
+			held:     memory.Reading.Hold(true, func() { nc.Close() }),
+			bw:       bufio.NewWriterSize(nc, connBufferBytes),
 			sessions: map[string]*session{},
 			channels: map[int]udpRoute{},
 		}
@@ -267,6 +274,7 @@ func (c *rtspConn) serve() {
 			c.s.closeSession(sess)
 		}
 		c.nc.Close()
+		c.held.Close()
 		c.s.mu.Lock()
 		delete(c.s.conns, c)
 		c.s.mu.Unlock()
@@ -284,8 +292,8 @@ func (c *rtspConn) serve() {
 				return
 			}
 			n := int(hdr[2])<<8 | int(hdr[3])
-			data := make([]byte, n)
-			if _, err := io.ReadFull(c.br, data); err != nil {
+			data, err := c.held.Read(c.br, n, 0)
+			if err != nil {
 				return
 			}
 			if route, ok := c.channels[int(hdr[1])]; ok && route.sess.stream != nil {
@@ -293,7 +301,7 @@ func (c *rtspConn) serve() {
 			}
 			continue
 		}
-		req, err := ReadRequest(c.br)
+		req, err := ReadRequest(c.br, c.held)
 		if err != nil {
 			return
 		}
@@ -310,6 +318,8 @@ func (c *rtspConn) authorize(req *Request, publish bool, path string) (Access, b
 	user, pass, _ := basicAuth(req.Get("authorization"))
 	access, err := c.s.Auth(user, pass, publish, path, c.nc.RemoteAddr().String())
 	if err == nil {
+		c.held.SignedIn()
+		guard.SignedIn(c.nc)
 		return access, true, nil
 	}
 	if errors.Is(err, ErrUnauthorized) {
@@ -597,7 +607,11 @@ func (c *rtspConn) forward(stream *Stream, tracks map[int]*sessTrack, sub *Subsc
 			default:
 			}
 			return
-		case p := <-sub.C:
+		case <-sub.Ready():
+			p, ok := sub.Next()
+			if !ok {
+				continue
+			}
 			t, ok := tracks[p.Track]
 			if !ok {
 				continue
@@ -607,7 +621,7 @@ func (c *rtspConn) forward(stream *Stream, tracks map[int]*sessTrack, sub *Subsc
 				if p.RTCP {
 					ch = t.channels[1]
 				}
-				if err := c.write(interleavedFrame(byte(ch), p.Data), len(sub.C) == 0); err != nil {
+				if err := c.write(interleavedFrame(byte(ch), p.Data), sub.Len() == 0); err != nil {
 					c.nc.Close()
 					return
 				}

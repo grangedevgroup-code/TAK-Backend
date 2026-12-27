@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
@@ -19,13 +20,13 @@ const (
 func (s *Server) wsIdentity(r *http.Request) (*Identity, error) {
 	ip := requestIP(r)
 	if t := r.URL.Query().Get("token"); t != "" {
-		return s.dir.CheckToken(ip, t)
+		return s.tokenIdentity(ip, t)
 	}
 	if u, p, ok := r.BasicAuth(); ok {
 		return s.dir.CheckPassword(ip, u, p)
 	}
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(h), "bearer ") {
-		return s.dir.CheckToken(ip, strings.TrimSpace(h[7:]))
+		return s.tokenIdentity(ip, strings.TrimSpace(h[7:]))
 	}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 && len(r.TLS.VerifiedChains) > 0 {
 		return s.identityFromCert(r.TLS.PeerCertificates[0])
@@ -110,11 +111,17 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request, proto bo
 	}
 	conn.MaxMessage = int64(s.Config().Limits.MaxMessageBytes)
 	conn.WriteTimeout = wsCoTWriteTimeout
+	if !id.Anon {
+		keepConnection(r)
+	}
 	c := s.hub.NewClient(KindWebSocket, remote, id)
 	c.authed.Store(true)
 	c.SetProto(proto)
 	c.onClose = func() { conn.CloseNow() }
-	if !s.hub.Add(c) {
+	c.reading = memory.Reading.Hold(id.Anon, c.Close)
+	defer c.reading.Close()
+	conn.Memory = c.reading
+	if !s.admit(c) {
 		conn.Close(websocket.CloseTryAgainLater, "server at capacity")
 		return
 	}
@@ -174,7 +181,11 @@ func (s *Server) wsWriter(c *Client, conn *websocket.Conn, proto bool) {
 				c.Close()
 				return
 			}
-		case m := <-c.out:
+		case <-c.out.Ready():
+			m, ok := c.out.Next()
+			if !ok {
+				continue
+			}
 			if m.SwitchProto || (proto && m.ForceXML) {
 				continue
 			}

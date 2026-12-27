@@ -2,12 +2,14 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type user struct {
@@ -210,5 +212,75 @@ func TestAFailedRewriteKeepsTheOldFile(t *testing.T) {
 	}
 	if err := c.Put("c", "3"); err == nil {
 		t.Error("a closed store accepted a write")
+	}
+}
+
+func TestAFullCollectionTakesOnlyWhatFits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "limited.jsonl")
+	c, err := Open[string](path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const most = 1000
+	limit := func(c *Collection[string]) { c.Limit(func() int64 { return most }) }
+	limit(c)
+	large := strings.Repeat("x", 600)
+	if err := c.Put("a", large); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Put("b", large); !errors.Is(err, ErrFull) || c.Has("b") {
+		t.Errorf("more than fits gave %v", err)
+	}
+	if err := c.ApplyRaw("b", []byte(`"`+large+`"`), false); !errors.Is(err, ErrFull) {
+		t.Errorf("a value from another server that does not fit gave %v", err)
+	}
+	if _, err := c.Update("b", func(string, bool) (string, bool, error) { return large, true, nil }); !errors.Is(err, ErrFull) {
+		t.Errorf("an update that does not fit gave %v", err)
+	}
+	if err := c.Put("a", large[1:]); err != nil {
+		t.Errorf("a smaller value was refused: %v", err)
+	}
+	c.Close()
+	if c, err = Open[string](path, false); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	limit(c)
+	if err := c.Put("b", large); !errors.Is(err, ErrFull) {
+		t.Errorf("after a restart the size is forgotten: %v", err)
+	}
+	c.Delete("a")
+	if err := c.Put("b", large); err != nil {
+		t.Errorf("there is no room after something was deleted: %v", err)
+	}
+	if want := int64(len("b") + len(large) + 2); c.bytes != want {
+		t.Errorf("%d bytes are counted, want %d", c.bytes, want)
+	}
+}
+
+func TestAbandonedUploadsAreRemoved(t *testing.T) {
+	blobs, err := OpenBlobs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, running, stored := filepath.Join(blobs.dir, unfinishedPrefix+"old"), filepath.Join(blobs.dir, unfinishedPrefix+"running"), filepath.Join(blobs.dir, "stored")
+	for _, file := range []string{old, running, stored} {
+		if err := os.WriteFile(file, []byte("half"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yesterday := time.Now().Add(-24 * time.Hour)
+	for _, file := range []string{old, stored} {
+		if err := os.Chtimes(file, yesterday, yesterday); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if removed, err := blobs.RemoveUnfinished(time.Hour); removed != 1 || err != nil {
+		t.Errorf("%d files were removed: %v", removed, err)
+	}
+	for _, file := range []string{running, stored} {
+		if _, err := os.Stat(file); err != nil {
+			t.Error("a file that is still needed was removed:", err)
+		}
 	}
 }

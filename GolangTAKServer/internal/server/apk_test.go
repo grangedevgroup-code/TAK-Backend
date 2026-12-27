@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -77,7 +78,7 @@ func TestPluginPackageDetails(t *testing.T) {
 		tree = append(tree, element(6, axmlAttribute{7, -1, number, 26})...)
 		tree = append(tree, element(8, axmlAttribute{9, -1, text, 10})...)
 		manifest := chunk(0x0003, 8, tree)
-		apk, err := buildZip([]zipEntry{{"classes.dex", nil}, {"AndroidManifest.xml", manifest}})
+		apk, err := buildZip([]zipEntry{{Name: "classes.dex", Data: nil}, {Name: "AndroidManifest.xml", Data: manifest}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,6 +99,17 @@ func TestPluginPackageDetails(t *testing.T) {
 	}
 	if got := apkInfo(filepath.Join(t.TempDir(), "none.apk")); got != (apkMeta{}) {
 		t.Errorf("a missing file gave %+v", got)
+	}
+}
+
+func TestAPartCannotClaimToBeLongerThanTheFile(t *testing.T) {
+	texts := stringPool([]string{"manifest", "package", "app"}, true)
+	binary.LittleEndian.PutUint32(texts[4:], math.MaxInt32)
+	binary.LittleEndian.PutUint32(texts[8:], math.MaxInt32)
+	var meta apkMeta
+	parseAXML(chunk(0x0003, 8, append(texts, element(math.MaxInt16)...)), &meta)
+	if meta != (apkMeta{}) {
+		t.Errorf("details from a damaged file: %+v", meta)
 	}
 }
 

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -185,11 +184,31 @@ func (s *Server) profileDirectoryFiles(dirs []string) []profileDirFile {
 			if err != nil {
 				return nil
 			}
+			if err := checkReadable(p); err != nil {
+				s.log.Warn("devices do not get a file of a profile folder; change its permissions or remove it", "file", p, "err", err)
+				return nil
+			}
 			out = append(out, profileDirFile{rel: filepath.ToSlash(r), full: p, modTime: info.ModTime()})
 			return nil
 		})
 	}
 	return out
+}
+
+// checkReadable tells why a file cannot go into an archive, which would otherwise break off in the middle.
+func checkReadable(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("this is not a file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 func (s *Server) profileApplies(p DeviceProfile, groups []string) bool {
@@ -232,17 +251,15 @@ func (s *Server) namedProfileFiles(enrollment bool, tool string, groups []string
 			if !cut.IsZero() && f.Updated.Before(cut) && p.Updated.Before(cut) {
 				continue
 			}
-			if data, err := s.devProfiles.blobs.Read(f.Hash); err == nil {
-				out = append(out, zipEntry{safeFileName(f.Name), data})
+			if entry, ok := storedEntry(safeFileName(f.Name), s.devProfiles.blobs, f.Hash); ok {
+				out = append(out, entry)
 			}
 		}
 		for _, df := range s.profileDirectoryFiles(p.Directories) {
 			if !cut.IsZero() && df.modTime.Before(cut) {
 				continue
 			}
-			if data, err := os.ReadFile(df.full); err == nil {
-				out = append(out, zipEntry{df.rel, data})
-			}
+			out = append(out, zipEntry{Name: df.rel, Path: df.full})
 		}
 	}
 	return out
@@ -438,6 +455,7 @@ func (s *Server) devProfileAddFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", "filename is required"))
 		return
 	}
+	passOn(r)
 	hash, size, err := s.devProfiles.blobs.Put(r.Body, s.uploadLimit())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", err.Error()))
@@ -558,18 +576,17 @@ func (s *Server) devProfileDirectories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.envelope("java.lang.String", dirs))
 }
 
-func (s *Server) profilePackage(p DeviceProfile) ([]byte, error) {
+// profilePackage lists what the package of a device profile holds.
+func (s *Server) profilePackage(p DeviceProfile) ([]zipEntry, error) {
 	files := s.devProfiles.filesOf(p.ID)
 	var entries []zipEntry
 	for _, f := range files {
-		if data, err := s.devProfiles.blobs.Read(f.Hash); err == nil {
-			entries = append(entries, zipEntry{safeFileName(f.Name), data})
+		if entry, ok := storedEntry(safeFileName(f.Name), s.devProfiles.blobs, f.Hash); ok {
+			entries = append(entries, entry)
 		}
 	}
 	for _, df := range s.profileDirectoryFiles(p.Directories) {
-		if data, err := os.ReadFile(df.full); err == nil {
-			entries = append(entries, zipEntry{df.rel, data})
-		}
+		entries = append(entries, zipEntry{Name: df.rel, Path: df.full})
 	}
 	if len(entries) == 0 {
 		return nil, errors.New("the profile has no files")
@@ -578,11 +595,8 @@ func (s *Server) profilePackage(p DeviceProfile) ([]byte, error) {
 	for _, e := range entries {
 		names = append(names, e.Name)
 	}
-	return buildZip(
-		append(
-			[]zipEntry{{"MANIFEST/manifest.xml", []byte(manifestXML(cot.NewUID(), p.Name, true, names))}},
-			entries...),
-	)
+	manifest := zipEntry{Name: "MANIFEST/manifest.xml", Data: []byte(manifestXML(cot.NewUID(), p.Name, true, names))}
+	return append([]zipEntry{manifest}, entries...), nil
 }
 
 func (s *Server) devProfileMissionPackage(w http.ResponseWriter, r *http.Request) {
@@ -594,18 +608,16 @@ func (s *Server) devProfileMissionPackage(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusForbidden, s.envelope("error", "your groups do not use this profile"))
 		return
 	}
-	data, err := s.profilePackage(p)
+	entries, err := s.profilePackage(p)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, s.envelope("error", err.Error()))
 		return
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+safeFileName(p.Name)+`.zip"`)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/zip")
 		return
 	}
-	w.Write(data)
+	s.answerZip(w, r, safeFileName(p.Name)+".zip", entries)
 }
 
 func (s *Server) devProfileSend(w http.ResponseWriter, r *http.Request) {
@@ -618,12 +630,12 @@ func (s *Server) devProfileSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", "expected a JSON list of client UIDs"))
 		return
 	}
-	data, err := s.profilePackage(p)
+	entries, err := s.profilePackage(p)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, s.envelope("error", err.Error()))
 		return
 	}
-	if _, err := s.pushPackage(r, safeFileName(p.Name)+".zip", p.Name, data, p.Groups, to); err != nil {
+	if _, err := s.pushPackage(r, safeFileName(p.Name)+".zip", p.Name, entries, p.Groups, to); err != nil {
 		writeJSON(w, http.StatusInternalServerError, s.envelope("error", err.Error()))
 		return
 	}
@@ -633,7 +645,7 @@ func (s *Server) devProfileSend(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pushPackage(
 	r *http.Request,
 	fileName, label string,
-	data []byte,
+	entries []zipEntry,
 	groups, to []string,
 ) (Resource, error) {
 	id := identityOf(r)
@@ -642,7 +654,7 @@ func (s *Server) pushPackage(
 		submitter = id.Name
 	}
 	mine := func(old Resource) bool { return s.canEdit(id, old) && slices.Equal(old.Groups, groups) }
-	res, err := s.res.Add(bytes.NewReader(data), s.uploadLimit(), mine, func(hash string, _ int64) (Resource, error) {
+	res, err := s.res.Add(zipReader(r.Context(), entries), s.uploadLimit(), mine, func(hash string, _ int64) (Resource, error) {
 		return Resource{
 			UID:        hash,
 			Name:       fileName,
@@ -671,7 +683,7 @@ func (s *Server) pushPackage(
 		"senderUrl",
 		url,
 		"sizeInBytes",
-		itoa(int(res.Size)),
+		strconv.FormatInt(res.Size, 10),
 		"sha256",
 		hash,
 		"senderUid",
@@ -727,16 +739,14 @@ func (s *Server) martiToolProfileFile(w http.ResponseWriter, r *http.Request) {
 				if (len(want) > 0 && !want[df.rel]) || (!cut.IsZero() && df.modTime.Before(cut)) {
 					continue
 				}
-				if data, err := os.ReadFile(df.full); err == nil {
-					entries = append(entries, zipEntry{df.rel, data})
-				}
+				entries = append(entries, zipEntry{Name: df.rel, Path: df.full})
 			}
 			for _, f := range s.devProfiles.filesOf(p.ID) {
 				if (len(want) > 0 && !want[f.Name]) || (!cut.IsZero() && f.Updated.Before(cut)) {
 					continue
 				}
-				if data, err := s.devProfiles.blobs.Read(f.Hash); err == nil {
-					entries = append(entries, zipEntry{safeFileName(f.Name), data})
+				if entry, ok := storedEntry(safeFileName(f.Name), s.devProfiles.blobs, f.Hash); ok {
+					entries = append(entries, entry)
 				}
 			}
 		}
@@ -749,23 +759,8 @@ func (s *Server) martiToolProfileFile(w http.ResponseWriter, r *http.Request) {
 	for _, e := range entries {
 		names = append(names, e.Name)
 	}
-	data, err := buildZip(
-		append(
-			[]zipEntry{
-				{
-					"MANIFEST/manifest.xml",
-					[]byte(manifestXML(cot.NewUID(), s.Config().Name+" "+tool+" files", true, names)),
-				},
-			},
-			entries...),
-	)
-	if err != nil {
-		writeText(w, http.StatusInternalServerError, "could not build the package")
-		return
-	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="profile.zip"`)
-	w.Write(data)
+	manifest := zipEntry{Name: "MANIFEST/manifest.xml", Data: []byte(manifestXML(cot.NewUID(), s.Config().Name+" "+tool+" files", true, names))}
+	s.answerZip(w, r, "profile.zip", append([]zipEntry{manifest}, entries...))
 }
 
 // isOwnDevice reports whether a connected device belongs to this caller.

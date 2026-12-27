@@ -68,8 +68,10 @@ func TestStoredEventsAreFoundByUID(t *testing.T) {
 	}
 	publish("LIVE")
 	publish("GONE")
-	waitFor(t, "the events to be saved", 5*time.Second, func() bool { return len(s.history.Query(historyQuery{UID: "GONE"})) == 1 })
-	s.hub.forget("GONE")
+	waitFor(t, "the events to be saved", 5*time.Second, func() bool { return len(storedEvents(t, s.history, historyQuery{UID: "GONE"})) == 1 })
+	s.hub.cmu.Lock()
+	s.hub.cache.remove("GONE", anyMessage)
+	s.hub.cmu.Unlock()
 	const one, many = "/Marti/GetCotData", "/Marti/api/cot"
 	runCalls(t, s, alice, []apiCall{
 		{"GET", one, "", 400, "must be specified"},
@@ -171,8 +173,8 @@ func TestTheArchiveSwitchStopsSavingEvents(t *testing.T) {
 	publish("UNSAVED")
 	runCalls(t, s, admin, []apiCall{{"PUT", config, `{"archive":true}`, 200, `"archive":true`}})
 	publish("SAVED")
-	waitFor(t, "the second event to be saved", 5*time.Second, func() bool { return len(s.history.Query(historyQuery{UID: "SAVED"})) == 1 })
-	if n := len(s.history.Query(historyQuery{UID: "UNSAVED"})); n != 0 {
+	waitFor(t, "the second event to be saved", 5*time.Second, func() bool { return len(storedEvents(t, s.history, historyQuery{UID: "SAVED"})) == 1 })
+	if n := len(storedEvents(t, s.history, historyQuery{UID: "UNSAVED"})); n != 0 {
 		t.Error("an event was saved while the archive was off")
 	}
 	runCalls(t, s, admin, []apiCall{{"PUT", "/Marti/api/retention/policy", `{"cot":null}`, 200, `"cot":null`}})

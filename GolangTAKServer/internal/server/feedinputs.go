@@ -122,7 +122,7 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 			}
 		}()
 	case "osmand":
-		ln, err := s.listenTCP(f.Port)
+		ln, err := s.listenStream(f.Port)
 		if err != nil {
 			return true, err
 		}

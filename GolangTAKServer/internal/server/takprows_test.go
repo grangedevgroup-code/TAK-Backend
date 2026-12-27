@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
@@ -116,5 +117,47 @@ func TestTakProtoWebSocketRequiresAuth(t *testing.T) {
 	r.Body.Close()
 	if r.StatusCode != http.StatusUpgradeRequired {
 		t.Fatalf("plain GET status %d", r.StatusCode)
+	}
+}
+
+func TestTheMessageSocketsTakeEveryKindOfToken(t *testing.T) {
+	s := newTestServer(t, func(c *Config) { c.AllowAnonymous = false })
+	if _, err := s.dir.AddUser("ops", "first-password", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	signIn, _ := oauthPasswordToken(t, s, "ops", "first-password")
+	api, _, err := s.dir.CreateToken("ops", "api", "test", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sockets := map[string]string{
+		"TAK messages": "ws://127.0.0.1:" + strconv.Itoa(s.Config().Ports.HTTP) + "/takproto/1",
+		"CoT text":     "ws://127.0.0.1:" + strconv.Itoa(s.Config().Ports.WebSocket) + "/",
+	}
+	for socket, address := range sockets {
+		for kind, token := range map[string]string{"sign-in": signIn, "API": api} {
+			for way, options := range map[string]*websocket.DialOptions{
+				address: {Header: http.Header{"Authorization": {"Bearer " + token}}},
+				address + "?token=" + url.QueryEscape(token): {},
+			} {
+				conn, _, err := websocket.Dial(context.Background(), way, options)
+				if err != nil {
+					t.Errorf("%s refuses the %s token, sent in a header: %v: %v", socket, kind, options.Header != nil, err)
+					continue
+				}
+				conn.CloseNow()
+			}
+		}
+		if _, _, err := websocket.Dial(context.Background(), address+"?token=unknown", nil); err == nil {
+			t.Errorf("%s takes an unknown token", socket)
+		}
+	}
+	if err := s.dir.SetPassword("ops", "second-password"); err != nil {
+		t.Fatal(err)
+	}
+	for socket, address := range sockets {
+		if _, _, err := websocket.Dial(context.Background(), address+"?token="+url.QueryEscape(signIn), nil); err == nil {
+			t.Errorf("%s takes a sign-in from before the password changed", socket)
+		}
 	}
 }

@@ -321,8 +321,32 @@ func (s *Server) apiFedHubPolicyUpdate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, errors.New("send the federation hub policy as JSON"))
 		return
 	}
+	s.saveHubPolicy(w, r, func(FederationHubConfig) (FederationHubConfig, error) { return in, nil })
+}
+
+// apiFedHubPolicyChange changes only the parts of the policy that were sent, so that another administrator's change stays.
+func (s *Server) apiFedHubPolicyChange(w http.ResponseWriter, r *http.Request) {
+	sent, err := readChanges(r)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.saveHubPolicy(w, r, func(hub FederationHubConfig) (FederationHubConfig, error) {
+		if err := sent.checkSeen(hub); err != nil {
+			return hub, err
+		}
+		err := applyHubChanges(&hub, sent.Changes)
+		return hub, err
+	})
+}
+
+func (s *Server) saveHubPolicy(w http.ResponseWriter, r *http.Request, change func(FederationHubConfig) (FederationHubConfig, error)) {
 	next, err := s.UpdateConfig(func(c *Config) error {
 		old := c.FederationHub
+		in, err := change(old)
+		if err != nil {
+			return err
+		}
 		for i := range in.Nodes {
 			if in.Nodes[i].Tokens == nil {
 				if n, j := old.node(in.Nodes[i].ID); j >= 0 {
@@ -337,7 +361,7 @@ func (s *Server) apiFedHubPolicyUpdate(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		apiError(w, http.StatusBadRequest, err)
+		apiError(w, changeStatus(err), err)
 		return
 	}
 	s.log.Info(
@@ -514,6 +538,7 @@ func (s *Server) apiFedHubGroups(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fedHubRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/fedhub/policy", s.apiFedHubPolicy)
 	a("PUT /api/fedhub/policy", s.apiFedHubPolicyUpdate)
+	a("PATCH /api/fedhub/policy", s.apiFedHubPolicyChange)
 	a("GET /api/fedhub/connections", s.apiFedHubConnections)
 	a("GET /api/fedhub/groups", s.apiFedHubGroups)
 	a("POST /api/fedhub/nodes/{id}/tokens", s.apiFedHubTokenCreate)

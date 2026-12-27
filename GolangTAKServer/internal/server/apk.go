@@ -66,7 +66,7 @@ func parseAXML(b []byte, meta *apkMeta) {
 	off := u16(2)
 	for off+8 <= len(b) {
 		typ, hsize, size := u16(off), u16(off+2), u32(off+4)
-		if size < 8 || off+size > len(b) {
+		if size < 8 || size > len(b)-off {
 			return
 		}
 		switch typ {

@@ -535,6 +535,18 @@ Device certificates can come from an existing certificate authority instead of t
 
 Settings live in `config.json` in the data directory and can be changed in the dashboard (Settings), with `golangtakserver config set`, or by editing the file and restarting. The data directory also holds the certificate authority, users, files, missions, history and logs. Keep backups somewhere safe: they contain the CA private key.
 
+To restore a backup on Linux, on the same or a new computer, install the same or a newer version there and put the backup in the place of its data directory. Devices keep their certificates and connect as before when the address stays the same.
+
+```sh
+sudo golangtakserver stop
+sudo mv /var/lib/golangtakserver /var/lib/golangtakserver.before
+sudo mkdir -m 700 /var/lib/golangtakserver
+sudo unzip backup.zip -d /var/lib/golangtakserver
+sudo golangtakserver start
+```
+
+A backup holds no logs and no message history, and holds uploaded files and data packages only when it was made with `golangtakserver backup --files` or **Download with files**.
+
 ## Security
 
 - Change the generated administrator password after the first sign-in.
@@ -542,6 +554,7 @@ Settings live in `config.json` in the data directory and can be changed in the d
 - Groups separate traffic: users only receive from their receive groups, and history, files, missions and video follow the same rules.
 - On cloud servers also allow the ports in the provider's firewall or security group.
 - Rate limits under **Settings**, **Storage and limits** cap how many messages each device can send and receive per second and how many new connections an address can open per minute. Chat, alerts, deletions, direct messages and server links are never limited.
+- The server divides the memory it has, or the memory limit of its container, among connections, waiting messages, requests, searches and live video. It admits about 3,600 connections for each gigabyte, and at most half of them may be without a sign-in. When a share is full, the server refuses what does not fit, answers web requests with 503, and logs the reason. Set the environment variable `GOMEMLIMIT` (for example `GOMEMLIMIT=2GiB`) to give it less than the computer has.
 - Certificates from other certificate authorities (federation partners, a company CA) can be checked against revocation lists and OCSP under **Settings**, **Certificates**, **Certificate revocation**. Certificates this server issued are checked against its own revocation list.
 - **Settings**, **Web and security** sets the minimum TLS version (1.3 turns TLS 1.2 off) and the TLS 1.2 cipher suites for streaming, the dashboard and the API, and can turn on HSTS and audit logging.
 - FIPS 140-3: set the environment variable `GODEBUG=fips140=on` for the server (in the service's environment when it runs as a service) to use Go's validated cryptographic module for TLS, QUIC, certificates and tokens; TLS then offers only approved cipher suites. The startup log and `/api/status` show `fips`. Protocols that require SHA-1 for purposes other than signatures (WebSocket handshakes, authenticator app codes, the call relay and the PKCS#12 files older ATAK versions read) keep working, as FIPS 140-3 allows.

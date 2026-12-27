@@ -265,7 +265,11 @@ func (s *Server) startMesh() error {
 					return
 				case <-s.ctx.Done():
 					return
-				case m := <-c.out:
+				case <-c.out.Ready():
+					m, ok := c.out.Next()
+					if !ok {
+						continue
+					}
 					meshSend(c, groups, dedupe, m, cfg.Mesh.Protobuf)
 				}
 			}

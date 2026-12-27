@@ -256,6 +256,7 @@ func (s *Server) uploadLimit() int64 {
 var errNoFile = errors.New("no file found in the upload")
 
 func (s *Server) readUpload(w http.ResponseWriter, r *http.Request) (io.Reader, string, string, func(), error) {
+	passOn(r)
 	r.Body = http.MaxBytesReader(w, r.Body, s.uploadLimit()+1<<20)
 	ct := r.Header.Get("Content-Type")
 	mt, _, _ := mime.ParseMediaType(ct)

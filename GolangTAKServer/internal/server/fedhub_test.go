@@ -12,7 +12,11 @@ func drain(c *Client, wait time.Duration) map[string]bool {
 	deadline := time.After(wait)
 	for {
 		select {
-		case m := <-c.Out():
+		case <-c.out.Ready():
+			m, ok := c.out.Next()
+			if !ok {
+				continue
+			}
 			got[m.Event.UID] = true
 		case <-deadline:
 			return got

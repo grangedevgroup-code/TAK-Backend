@@ -1,6 +1,7 @@
 package server
 
 import (
+	"maps"
 	"net/http"
 	"testing"
 	"time"
@@ -161,14 +162,38 @@ func TestACancelledAlertLeavesTheMapAndItsSenderStays(t *testing.T) {
 }
 
 func TestAnotherGroupCannotReplaceAnAlert(t *testing.T) {
-	s := newTestServer(t, nil)
+	dir := t.TempDir()
+	s := newTestServerIn(t, dir, nil)
 	addMember(t, s, "medic", "Blue")
 	addMember(t, s, "rita", "Red")
 	medic := signedInDevice(t, s, "medic", "M", "Medic")
 	rita := signedInDevice(t, s, "rita", "R", "Romeo")
-	raiseAlert(s, medic, "M-9-1-1", -time.Minute)
-	raiseAlert(s, rita, "M-9-1-1", -time.Minute)
-	if alert := activeAlerts(s)["M-9-1-1"]; alert == nil || alert.Source != medic {
-		t.Error("somebody in another group replaced the alert")
+	groupsOf := func(s *Server) map[string]int {
+		active := map[string]int{}
+		for _, alert := range s.hub.Emergencies() {
+			for _, group := range s.dir.Names(alert.Groups) {
+				active[alert.Event.UID+" "+group]++
+			}
+		}
+		return active
+	}
+	both := map[string]int{"M-9-1-1 Blue": 1, "M-9-1-1 Red": 1}
+	for _, from := range []*Client{medic, rita, medic, rita} {
+		raiseAlert(s, from, "M-9-1-1", -time.Minute)
+	}
+	if got := groupsOf(s); !maps.Equal(got, both) {
+		t.Errorf("the active alerts are %v, want one for each group", got)
+	}
+	s.Stop()
+
+	s = newTestServerIn(t, dir, nil)
+	if got := groupsOf(s); !maps.Equal(got, both) {
+		t.Errorf("the active alerts are %v after a restart, want one for each group", got)
+	}
+	cancelAlert(s, signedInDevice(t, s, "rita", "R", "Romeo"), "M-9-1-1")
+	s.Stop()
+	s = newTestServerIn(t, dir, nil)
+	if got := groupsOf(s); !maps.Equal(got, map[string]int{"M-9-1-1 Blue": 1}) {
+		t.Errorf("the active alerts are %v after one group cancelled its own", got)
 	}
 }

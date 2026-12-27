@@ -187,8 +187,15 @@ func TestRTMPPublishReachesViewers(t *testing.T) {
 	}
 	defer st.Unsubscribe(reader)
 	go func() {
-		for pkt := range reader.C {
-			got <- pkt
+		for {
+			select {
+			case <-reader.Done:
+				return
+			case <-reader.Ready():
+				if pkt, ok := reader.Next(); ok {
+					got <- pkt.Packet
+				}
+			}
 		}
 	}()
 	var units []AccessUnit

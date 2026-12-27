@@ -1,18 +1,18 @@
 package server
 
 import (
-	"archive/zip"
-	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
 
@@ -370,7 +370,8 @@ func (s *Server) federateLastSeen(p *fedPolicy) time.Time {
 	return v.LastDisconnected
 }
 
-func (s *Server) fileBlocked(name string, data []byte) bool {
+// fileBlocked reports whether the federation file filter stops a file because of its name or, for an archive, a name inside it.
+func (s *Server) fileBlocked(name string, inside []string) bool {
 	ff := s.Config().Federation.FileFilter
 	if !ff.Enabled {
 		return false
@@ -389,24 +390,38 @@ func (s *Server) fileBlocked(name string, data []byte) bool {
 	if blocked(name) {
 		return true
 	}
-	for _, entry := range zipEntryNames(data) {
-		if blocked(entry) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(inside, blocked)
 }
 
-func zipEntryNames(data []byte) []string {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+// namesInside returns the names of the files in an archive for the file filter, or none for any other file.
+func (s *Server) namesInside(archive io.ReaderAt, size int64) ([]string, error) {
+	if !s.Config().Federation.FileFilter.Enabled {
+		return nil, nil
+	}
+	used := &requestMemory{held: memory.Reading.Hold(false, nil)}
+	defer used.held.Close()
+	zr, err := used.openArchive(archive, size)
+	if errors.Is(err, memory.ErrShort) {
+		return nil, err
+	}
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	out := make([]string, 0, len(zr.File))
 	for _, f := range zr.File {
 		out = append(out, f.Name)
 	}
-	return out
+	return out, nil
+}
+
+// namesInStored returns the names of the files in a stored archive.
+func (s *Server) namesInStored(hash string) ([]string, error) {
+	f, err := s.res.blobs.Open(hash)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return s.namesInside(f, s.res.blobs.Size(hash))
 }
 
 // stillTrusted reports whether a connected federate could connect again under the current settings.

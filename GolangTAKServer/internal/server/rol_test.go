@@ -7,29 +7,36 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
 // partnerLink connects a pretend federate and returns what is sent to it.
-func partnerLink(t *testing.T, s *Server, c *Client) (rolTarget, chan takproto.ROL) {
+func partnerLink(t *testing.T, s *Server, c *Client) (rolTarget, *memory.Queue[*memory.Packet]) {
 	t.Helper()
 	const queued = 100
-	out := make(chan takproto.ROL, queued)
+	out := memory.NewQueue[*memory.Packet](memory.Waiting, queued)
 	link := &fig2Link{c: c, allowed: s.dir.Names(c.OutMask()), rolOut: out, done: make(chan struct{}), node: "partner-node"}
 	s.fig2Out.Store("partner", link)
 	return rolTarget{c: c, allowed: link.allowed, out: out, done: link.done, node: link.node}, out
 }
 
-func sentPrograms(out chan takproto.ROL) []string {
-	var list []string
-	for {
-		select {
-		case rol := <-out:
-			list = append(list, rol.Program)
-		default:
-			return list
+func sentObjects(out *memory.Queue[*memory.Packet]) []takproto.ROL {
+	var list []takproto.ROL
+	for packet, ok := out.Next(); ok; packet, ok = out.Next() {
+		if rol, err := takproto.UnmarshalROL(packet.Data); err == nil {
+			list = append(list, rol)
 		}
 	}
+	return list
+}
+
+func sentPrograms(out *memory.Queue[*memory.Packet]) []string {
+	var list []string
+	for _, rol := range sentObjects(out) {
+		list = append(list, rol.Program)
+	}
+	return list
 }
 
 func sharedServer(t *testing.T) (*Server, *Client) {
@@ -206,7 +213,7 @@ func TestMissionChangesGoToFederates(t *testing.T) {
 		t.Errorf("changes to a private tool were sent as %q", sent)
 	}
 
-	full := rolTarget{c: fed, allowed: target.allowed, out: make(chan takproto.ROL), done: target.done}
+	full := rolTarget{c: fed, allowed: target.allowed, out: memory.NewQueue[*memory.Packet](memory.Waiting, 0), done: target.done}
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	s.rolSnapshot(ended, full)
@@ -289,8 +296,8 @@ func TestAParentIsSentAfterBothMissions(t *testing.T) {
 	}
 	far, link := sharedServer(t)
 	near.rolSnapshot(t.Context(), target)
-	for len(out) > 0 {
-		far.handleROL(link, <-out, "partner-node")
+	for _, rol := range sentObjects(out) {
+		far.handleROL(link, rol, "partner-node")
 	}
 	if m := sharedMission(t, far, "Alpha"); m.Parent != "Zulu" {
 		t.Errorf("the other server has the parent %q", m.Parent)

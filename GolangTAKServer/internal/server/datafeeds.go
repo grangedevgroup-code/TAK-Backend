@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
@@ -421,7 +423,7 @@ func (s *Server) startDataFeed(fctx context.Context, f DataFeedConfig) error {
 	addr := s.addr(f.Port)
 	switch strings.ToLower(f.Protocol) {
 	case "tcp", "stcp", "tls", "ssl":
-		ln, err := s.listenTCP(f.Port)
+		ln, err := s.listenStream(f.Port)
 		if err != nil {
 			return err
 		}
@@ -528,10 +530,13 @@ func (s *Server) serveFeedConn(f DataFeedConfig, c *Client, conn net.Conn, secur
 			s.log.Warn("data feed certificate rejected", "feed", f.Name, "remote", remote, "err", err)
 			return
 		}
+		guard.SignedIn(conn)
 	}
 	cfg := s.Config()
 	idle := time.Duration(cfg.Limits.IdleTimeoutSec) * time.Second
 	r := takproto.NewReader(conn, cfg.Limits.MaxMessageBytes)
+	r.Memory = memory.Reading.Hold(id == nil, func() { conn.Close() })
+	defer r.Memory.Close()
 	for {
 		conn.SetReadDeadline(time.Now().Add(idle))
 		fr, err := r.Next()
@@ -544,6 +549,9 @@ func (s *Server) serveFeedConn(f DataFeedConfig, c *Client, conn net.Conn, secur
 				s.log.Warn("data feed sender disconnected", "feed", f.Name, "remote", remote, "err", err)
 				return
 			}
+		}
+		if err := r.Memory.HoldDocument(fr.Data, xmltree.ParsedBytes(fr.Data)); err != nil {
+			return
 		}
 		e := frameEvent(fr)
 		if e == nil {

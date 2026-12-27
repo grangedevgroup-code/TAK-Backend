@@ -75,7 +75,11 @@ func TestLinkAreaFiltersBothWays(t *testing.T) {
 loop:
 	for {
 		select {
-		case m := <-link.Out():
+		case <-link.out.Ready():
+			m, ok := link.out.Next()
+			if !ok {
+				continue
+			}
 			got[m.Event.UID] = true
 		case <-deadline:
 			break loop

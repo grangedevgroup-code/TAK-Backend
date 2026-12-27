@@ -357,6 +357,7 @@ td.actions > * { margin-left: 6px; }
 
 dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 8px 28px; margin: 0; }
 dl.kv dt { color: var(--text-2); }
+dl.kv + .toolbar { margin-top: 16px; }
 dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
 button, .button {

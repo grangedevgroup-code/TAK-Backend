@@ -29,7 +29,11 @@ func received(c *Client) []*cot.Event {
 	var events []*cot.Event
 	for {
 		select {
-		case m := <-c.Out():
+		case <-c.out.Ready():
+			m, ok := c.out.Next()
+			if !ok {
+				continue
+			}
 			events = append(events, m.Event)
 		case <-time.After(quiet):
 			return events

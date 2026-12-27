@@ -312,6 +312,60 @@
     return data;
   }
 
+  // Records whose entries can be taken out, so they are sent as a whole like lists.
+  const SENT_WHOLE = new Set(["groupSets"]);
+
+  const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const isPart = (name, value) => isRecord(value) && !SENT_WHOLE.has(name);
+  const isUnset = (value) => !value || (Array.isArray(value) && !value.length);
+  const isSame = (a, b) => (isUnset(a) && isUnset(b)) || JSON.stringify(a) === JSON.stringify(b);
+
+  /** Returns the parts of a record that are different from what the page loaded. */
+  function differences(loaded, next) {
+    const changes = {};
+    for (const [name, value] of Object.entries(next)) {
+      const before = (loaded || {})[name];
+      if (isPart(name, value)) {
+        const inner = differences(before, value);
+        if (Object.keys(inner).length) changes[name] = inner;
+      } else if (!isSame(before, value)) {
+        changes[name] = value;
+      }
+    }
+    return changes;
+  }
+
+  /** Returns each list that is going to be replaced as the page loaded it, by its place in the record. */
+  function replacedLists(loaded, changes, place = "") {
+    const lists = {};
+    for (const [name, value] of Object.entries(changes)) {
+      const before = (loaded || {})[name];
+      if (isPart(name, value)) Object.assign(lists, replacedLists(before, value, place + name + "."));
+      else if (Array.isArray(value) || isRecord(value)) lists[place + name] = before ?? null;
+    }
+    return lists;
+  }
+
+  /** Returns what the page loaded with the saved parts as the server has them now. */
+  function withSaved(loaded, changes, now) {
+    const next = { ...loaded };
+    for (const [name, value] of Object.entries(changes)) {
+      const current = (now || {})[name];
+      next[name] = isPart(name, value) ? withSaved(next[name], value, current) : current;
+    }
+    return next;
+  }
+
+  /** Returns a function that saves only what the page changed, so that another administrator's change stays. */
+  function saverOf(path, loaded) {
+    return async (next) => {
+      const changes = differences(loaded, next);
+      const answer = await api("PATCH", path, { seen: replacedLists(loaded, changes), changes });
+      loaded = withSaved(loaded, changes, await api("GET", path));
+      return answer;
+    };
+  }
+
   function toast(msg, err) {
     let box = document.getElementById("toast");
     if (!box) {
@@ -1024,6 +1078,8 @@
     ice: [],
     online: [],
     room: "",
+    // Counts the calls started or answered, so that a camera which opens too late is let go of.
+    attempt: 0,
     peers: new Map(),
     local: null,
     video: true,
@@ -1217,37 +1273,51 @@
     const b = new Uint8Array(CALL_ID_BYTES);
     crypto.getRandomValues(b);
     const room = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-    callSend({ t: "ring", room, to: users, video });
-    await joinCall(room, video);
+    await joinCall(room, video, { t: "ring", room, to: users, video });
   }
 
-  async function joinCall(room, video) {
+  /** Joins a call, where whoever starts it rings only once their own microphone is ready, so an attempt that is dropped before disturbs nobody. */
+  async function joinCall(room, video, ring) {
     if (CALL.room) endCall();
     if (!window.isSecureContext) {
       toast("Calls need the HTTPS dashboard (port 8446) so the browser allows the camera and microphone.");
       callSend({ t: "decline", room });
       return;
     }
+    const attempt = ++CALL.attempt;
+    let media;
     try {
-      CALL.local = await getMedia(video);
+      media = await getMedia(video);
     } catch (e) {
       toast("Microphone unavailable: " + e.message);
       callSend({ t: "decline", room });
       return;
     }
+    if (attempt !== CALL.attempt) {
+      stopTracks(media);
+      callSend({ t: "decline", room });
+      return;
+    }
+    CALL.local = media;
     CALL.room = room;
     CALL.video = video;
     CALL.micOff = false;
     CALL.camOff = false;
     showCallOverlay();
+    if (ring) callSend(ring);
     callSend({ t: "join", room });
   }
 
+  function stopTracks(media) {
+    for (const track of media.getTracks()) track.stop();
+  }
+
   function endCall() {
+    CALL.attempt++;
     if (!CALL.room && !CALL.local) return;
     callSend({ t: "leave" });
     for (const id of [...CALL.peers.keys()]) dropPeer(id);
-    for (const s of [CALL.local, CALL.screen]) if (s) for (const t of s.getTracks()) t.stop();
+    for (const media of [CALL.local, CALL.screen]) if (media) stopTracks(media);
     CALL.local = null;
     CALL.screen = null;
     CALL.room = "";
@@ -5884,12 +5954,13 @@
           label: "Save",
           primary: true,
           run: async () => {
-            await api("PUT", "/api/files/" + enc(r.uid), {
+            const next = {
               name: val(f, "fname"),
               groups: splitList(val(f, "fgroups")),
               keywords: splitList(val(f, "fkw")),
               tool: val(f, "ftool"),
-            });
+            };
+            await api("PUT", "/api/files/" + enc(r.uid), differences(r, next));
             load().catch(fail);
           },
         },
@@ -5998,21 +6069,23 @@
         ["Invite only", mission.inviteOnly ? "yes" : "no"],
         ["Keywords", joined(mission.keywords)],
       ]),
-      h(
-        "div",
-        { class: "toolbar" },
-        btn("Delete mission", () =>
-          confirmAction(
-            "Delete mission",
-            "Delete mission " + mission.name + " for all subscribers?",
-            "Delete",
-            async () => {
-              await api("DELETE", "/api/missions/" + enc(mission.name));
-              location.hash = "#/missions";
-            },
-          ),
-        ),
-      ),
+      mission.mayDelete
+        ? h(
+            "div",
+            { class: "toolbar" },
+            btn("Delete mission", () =>
+              confirmAction(
+                "Delete mission",
+                "Delete mission " + mission.name + " for all subscribers?",
+                "Delete",
+                async () => {
+                  await api("DELETE", "/api/missions/" + enc(mission.name));
+                  location.hash = "#/missions";
+                },
+              ),
+            ),
+          )
+        : null,
     );
     const contents = (mission.contents || []).map((c) => c.data || c);
     main.append(
@@ -6061,7 +6134,10 @@
         [
           { title: "Time", cls: "nowrap", render: (r) => fmtTime(r.timestamp) },
           { title: "Change", key: "type" },
-          { title: "Item", render: (r) => (r.contentResource && r.contentResource.name) || r.contentUid || "-" },
+          {
+            title: "Item",
+            render: (r) => (r.contentResource || r.missionFeed || r.mapLayer || {}).name || r.contentUid || "-",
+          },
           { title: "By", render: (r) => r.creatorUid || "-" },
         ],
         changes,
@@ -6275,7 +6351,7 @@
     let cfg = null;
     const saveSources = async (list) => {
       const vs = Object.assign({}, cfg.videoServer || {}, { sources: list });
-      const r = await api("PUT", "/api/settings", { videoServer: vs });
+      const r = await saverOf("/api/settings", cfg)({ videoServer: vs });
       if (r.restartRequired)
         confirmAction("Restart required", "Pull sources start after a restart. Restart now?", "Restart", async () => {
           await api("POST", "/api/restart");
@@ -6560,7 +6636,7 @@
     main.append(h("h2", null, "Data feeds"), feedBox, h("h2", null, "Map layers"), layerBox);
     let cfg;
     const saveFeeds = async (list) => {
-      const r = await api("PUT", "/api/settings", { dataFeeds: list });
+      const r = await saverOf("/api/settings", cfg)({ dataFeeds: list });
       toast(r.restartRequired ? "Saved. Restart the server under Settings to apply." : "Saved");
       load().catch(fail);
     };
@@ -6874,19 +6950,20 @@
           label: "Save",
           primary: true,
           run: async () => {
-            const optNum = (id) => (val(form, id) === "" ? undefined : num(form, id));
+            const optNum = (id) => (val(form, id) === "" ? null : num(form, id));
             const next = Object.assign({}, l, {
               name: val(form, "mlname"),
               type: val(form, "mltype"),
               url: val(form, "mlurl"),
-              layers: val(form, "mllayers") || undefined,
+              layers: val(form, "mllayers"),
               minZoom: optNum("mlmin"),
               maxZoom: optNum("mlmax"),
-              description: val(form, "mldesc") || undefined,
+              description: val(form, "mldesc"),
               enabled: val(form, "mlon"),
               defaultLayer: val(form, "mldef"),
             });
-            await api(isNew ? "POST" : "PUT", "/Marti/api/maplayers", next);
+            if (isNew) await api("POST", "/Marti/api/maplayers", next);
+            else await api("PUT", "/Marti/api/maplayers", { uid: l.uid, ...differences(l, next) });
             toast("Saved");
             load().catch(fail);
           },
@@ -7153,7 +7230,7 @@
           label: "Save",
           primary: true,
           run: async () => {
-            await api("PUT", "/api/users/" + enc(u.name), {
+            const next = {
               callsign: val(userForm, "ecs"),
               team: val(userForm, "eteam"),
               teamRole: val(userForm, "erole"),
@@ -7162,7 +7239,8 @@
               admin: val(userForm, "eadmin"),
               disabled: val(userForm, "edis"),
               note: val(userForm, "enote"),
-            });
+            };
+            await api("PUT", "/api/users/" + enc(u.name), differences(u, next));
             toast("Saved");
             load().catch(fail);
           },
@@ -7448,7 +7526,7 @@
     loadCluster().catch(fail);
     let cfg;
     const save = async (peers) => {
-      const r = await api("PUT", "/api/settings", { peers: peers });
+      const r = await saverOf("/api/settings", cfg)({ peers });
       if (r.restartRequired) toast("Saved. Restart the server to apply.");
       else toast("Saved");
       load().catch(fail);
@@ -7511,6 +7589,7 @@
       );
       const fed = await api("GET", "/api/federation");
       const federation = cfg.federation || {};
+      const saveFederation = saverOf("/api/settings", { federation, ports: cfg.ports });
       const form = h(
         "form",
         { class: "grid" },
@@ -7628,7 +7707,7 @@
               try {
                 const pems =
                   val(form, "fcas").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || [];
-                const r = await api("PUT", "/api/settings", {
+                const r = await saveFederation({
                   federation: Object.assign({}, federation, {
                     enabled: val(form, "fen"),
                     groups: splitList(val(form, "fgroups")),
@@ -7699,7 +7778,7 @@
     const hubPanel = (hub, names) => {
       const rules = (hub.rules || []).slice();
       const saveHub = async (next) => {
-        await api("PUT", "/api/settings", { federationHub: next });
+        await saverOf("/api/settings", { federationHub: hub })({ federationHub: next });
         toast("Saved");
         load().catch(fail);
       };
@@ -8148,7 +8227,7 @@
               const el = f.querySelector("#ps_" + CSS.escape(st.key));
               body[st.key] = st.type === "bool" ? String(el.checked) : el.value;
             }
-            await api("PUT", "/api/server-plugins/" + enc(r.name) + "/settings", body);
+            await api("PUT", "/api/server-plugins/" + enc(r.name) + "/settings", differences(vals, body));
             toast("Saved. The plugin restarts with the new settings.");
             setTimeout(() => loadServerPlugins().catch(() => {}), 1000);
           },
@@ -8454,6 +8533,7 @@
 
   function inputsEditor(initial) {
     let list = (initial || []).slice();
+    const saveInputs = saverOf("/api/settings", { inputs: initial });
     const box = h("div", { class: "full" });
     const protos = [
       ["tls", "TLS (SSL)"],
@@ -8472,7 +8552,7 @@
       ["anonymous", "Anonymous"],
     ];
     const save = async (next) => {
-      await api("PUT", "/api/settings", { inputs: next });
+      await saveInputs({ inputs: next });
       list = next;
       toast("Saved");
       render();
@@ -8725,8 +8805,8 @@
                 allowTokenAuth: val(f, "ca_tok"),
                 tokenAuthDays: num(f, "ca_days"),
               });
-              await api("PUT", "/api/settings", { federation: { federateCAs: next } });
-              cfg.federation = Object.assign({}, cfg.federation, { federateCAs: next });
+              await saverOf("/api/settings", cfg)({ federation: { federateCAs: next } });
+              cfg.federation = (await api("GET", "/api/settings")).federation;
               toast("Saved");
               load().catch(fail);
             },
@@ -8776,7 +8856,8 @@
       return n ? n.name || n.id : id;
     };
     const save = async (next) => {
-      hub = await api("PUT", "/api/fedhub/policy", next);
+      await saverOf("/api/fedhub/policy", hub)(next);
+      hub = await api("GET", "/api/fedhub/policy");
       toast("Saved");
       render().catch(fail);
     };
@@ -10371,6 +10452,7 @@
       ],
     };
     const form = h("form", { novalidate: true });
+    const saveForm = saverOf("/api/settings", cfg);
     const sectionEls = new Map();
     for (const s of SETTINGS_SECTIONS) {
       let el;
@@ -10442,6 +10524,7 @@
           h("div", { id: "jobs_box" }, "Loading..."),
         );
       } else {
+        const saveRaw = saverOf("/api/settings", cfg);
         const raw = h("textarea", { id: "raw", style: "min-height:420px", "aria-label": "All settings as JSON" });
         raw.value = JSON.stringify(cfg, null, 2);
         el = h(
@@ -10467,7 +10550,7 @@
                   return toast("Not valid JSON: " + e.message, true);
                 }
                 try {
-                  const res = await api("PUT", "/api/settings", obj);
+                  const res = await saveRaw(obj);
                   if (res.restartRequired)
                     confirmAction("Restart required", "Restart now to apply?", "Restart", restart);
                   else toast("Settings saved");
@@ -10897,7 +10980,7 @@
         },
       };
       try {
-        const res = await api("PUT", "/api/settings", next);
+        const res = await saveForm(next);
         setDirty(false);
         if (res.restartRequired) {
           confirmAction(

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/quic"
 )
 
@@ -155,7 +156,7 @@ func (s *Server) syncInputs() {
 func (s *Server) startInput(ctx context.Context, in *InputConfig, st *inputStats) error {
 	switch in.proto() {
 	case "tcp", "stcp", "tls", "ssl":
-		ln, err := s.listenTCP(in.Port)
+		ln, err := s.listenStream(in.Port)
 		if err != nil {
 			return err
 		}
@@ -199,7 +200,7 @@ func (s *Server) startInput(ctx context.Context, in *InputConfig, st *inputStats
 		}
 		timeout := time.Duration(firstNonZero(in.QUICTimeout, defaultQUICTimeoutSeconds)) * time.Second
 		ln := quic.Listen(pc, s.streamTLSConfig(in.auth() == "x509"), timeout)
-		ln.MaxConns = s.Config().Limits.MaxClients
+		ln.MaxConns = min(s.Config().Limits.MaxClients, guard.Most())
 		context.AfterFunc(ctx, func() { ln.Close() })
 		s.wg.Add(1)
 		go func() {

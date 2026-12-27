@@ -123,12 +123,10 @@ func fileShare(t *testing.T, s *Server, from *Client, res Resource, dests ...cot
 
 // passedOn returns the address a federate is told to fetch the shared file from, or nothing when it was told nothing.
 func passedOn(c *Client) string {
-	select {
-	case m := <-c.Out():
+	if m, ok := c.out.Next(); ok {
 		return m.Event.D("fileshare").Attr("senderUrl")
-	default:
-		return ""
 	}
+	return ""
 }
 
 func TestPackagesForOlderPartnersFallBackToTheirOwnAddress(t *testing.T) {
@@ -326,7 +324,11 @@ func TestPackagesFromPartnersAreChecked(t *testing.T) {
 		sendROL(s, fed, op, "package", body, data)
 		for {
 			select {
-			case m := <-alice.Out():
+			case <-alice.out.Ready():
+				m, ok := alice.out.Next()
+				if !ok {
+					continue
+				}
 				if fs := m.Event.D("fileshare"); fs != nil {
 					return fs.Attr("filename")
 				}

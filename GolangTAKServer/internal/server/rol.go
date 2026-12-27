@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
@@ -21,7 +22,7 @@ const rolTimeFormat = "2006-01-02T15:04:05.000Z"
 type rolTarget struct {
 	c       *Client
 	allowed []string
-	out     chan takproto.ROL
+	out     *memory.Queue[*memory.Packet]
 	done    <-chan struct{}
 	node    string
 }
@@ -220,9 +221,7 @@ func (s *Server) broadcastROL(rol takproto.ROL, a rolAudience, except *Client) {
 		if !ok {
 			continue
 		}
-		select {
-		case t.out <- r:
-		default:
+		if !t.out.Offer(memory.NewPacket(takproto.MarshalROL(r))) {
 			s.log.Warn("federation v2 mission queue full, dropping change", "federate", t.c.Name)
 		}
 	}
@@ -434,7 +433,12 @@ func (s *Server) rolPermitted(c *Client, rol takproto.ROL) (takproto.ROL, bool) 
 		if len(rol.Payload) > 0 {
 			data = rol.Payload[0].Data
 		}
-		if s.fileBlocked(firstNonEmpty(rr.Name, rr.Filename), data) {
+		inside, err := s.namesInside(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			s.log.Warn("could not look into a federated file, so it was not taken", "name", firstNonEmpty(rr.Name, rr.Filename), "err", err)
+			return rol, false
+		}
+		if s.fileBlocked(firstNonEmpty(rr.Name, rr.Filename), inside) {
 			s.log.Info("federated file blocked by the file filter", "name", firstNonEmpty(rr.Name, rr.Filename))
 			return rol, false
 		}
@@ -486,13 +490,17 @@ func (s *Server) rolSnapshot(ctx context.Context, t rolTarget) {
 		if !ok {
 			return true
 		}
-		select {
-		case t.out <- r:
-			return true
-		case <-ctx.Done():
-		case <-t.done:
+		packet := memory.NewPacket(takproto.MarshalROL(r))
+		for !t.out.OfferWithin(packet, time.Second) {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-t.done:
+				return false
+			default:
+			}
 		}
-		return false
+		return true
 	}
 	var children []Mission
 	for _, mission := range s.missions.All() {
@@ -856,7 +864,7 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 				if uid == "" || x.item(uid) != nil {
 					continue
 				}
-				it := newMissionItem(uid, mud.CreatorUID, eventOf(s.eventForGroups(groups, uid)))
+				it := newMissionItem(uid, mud.CreatorUID, textOf(s.eventForGroups(groups, uid)))
 				x.Items = append(x.Items, it)
 				ic := it
 				x.addChange(MissionChange{Type: "ADD_CONTENT", CreatorUID: mud.CreatorUID, ContentUID: uid, Item: &ic})
@@ -869,7 +877,7 @@ func (s *Server) rolMissionContent(src *Client, mud rolMissionUpdate, groups []s
 		}
 		for _, it := range newItems {
 			if c := s.eventForGroups(groups, it.UID); c != nil {
-				s.missions.SetCoT(m.Name, it.UID, c.XML())
+				s.keepMissionCopy(m.Name, it.UID, c.XML())
 			}
 			s.notifyMissionChangeLocal(m, "ADD_CONTENT", mud.CreatorUID, nil, &it)
 		}

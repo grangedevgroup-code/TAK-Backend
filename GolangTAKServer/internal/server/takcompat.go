@@ -374,7 +374,7 @@ func (s *Server) martiRepeaterRemove(w http.ResponseWriter, r *http.Request) {
 	for _, m := range s.hub.Emergencies() {
 		if m.Event.UID == uid {
 			if !s.mayCancelAlert(identityOf(r), m) {
-				break
+				continue
 			}
 			cancel := cot.New(cot.NewUID(), "b-a-o-can", "h-e", time.Minute)
 			cancel.Point = m.Event.Point
@@ -383,7 +383,7 @@ func (s *Server) martiRepeaterRemove(w http.ResponseWriter, r *http.Request) {
 			msg := NewMessage(cancel, nil, m.Groups)
 			msg.Everyone = m.Everyone
 			msg.NoReplay = true
-			s.hub.cancelEmergency(uid)
+			s.hub.endAlert(uid, m.sharesGroups)
 			s.hub.Publish(msg)
 			removed = true
 		}

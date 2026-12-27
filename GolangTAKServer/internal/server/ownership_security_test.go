@@ -261,14 +261,17 @@ func TestCompatibilityPagesHideOtherGroups(t *testing.T) {
 			t.Errorf("%s shows %s to the blue group", path, item)
 		}
 	}
-	remove := func(who map[string]string) int {
-		st, _ := doReq(t, http.DefaultClient, "DELETE", api+"/ManageEmergency/deleteEmergency", strings.NewReader(`{"uid":"red-alert"}`), who)
+	remove := func(who map[string]string, uid string) int {
+		st, _ := doReq(t, http.DefaultClient, "DELETE", api+"/ManageEmergency/deleteEmergency", strings.NewReader(`{"uid":"`+uid+`"}`), who)
 		return st
 	}
-	if st := remove(blue); st != http.StatusForbidden || len(s.hub.Emergencies()) != 1 {
-		t.Errorf("another user canceled the alert: %d", st)
+	if hidden, unknown := remove(blue, "red-alert"), remove(blue, "no-alert"); hidden != unknown || len(s.hub.Emergencies()) != 1 {
+		t.Errorf("%d alerts are left after another group's cancel, which got %d while an unknown alert gets %d", len(s.hub.Emergencies()), hidden, unknown)
 	}
-	if st := remove(red); st != http.StatusOK || len(s.hub.Emergencies()) != 0 {
+	if st := remove(addMember(t, s, "rolf", "Red"), "red-alert"); st != http.StatusForbidden || len(s.hub.Emergencies()) != 1 {
+		t.Errorf("another user in the group canceled the alert: %d", st)
+	}
+	if st := remove(red, "red-alert"); st != http.StatusOK || len(s.hub.Emergencies()) != 0 {
 		t.Errorf("the sender could not cancel the alert: %d", st)
 	}
 	stop := api + "/ManageGeoObject/DeleteRepeatedMessage?ids=red-marker"
@@ -415,7 +418,7 @@ func TestDirectMessagesStayBetweenTheirPeople(t *testing.T) {
 	if st, _ := doReq(t, http.DefaultClient, "GET", page, nil, rose); st == http.StatusOK {
 		t.Error("another member of the group read it")
 	}
-	if len(live.C) > 0 {
+	if live.Len() > 0 {
 		t.Error("another member of the group saw it live")
 	}
 }

@@ -19,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 func nal(kind byte, size int) []byte {
@@ -159,8 +161,8 @@ func TestVideoFromUDP(t *testing.T) {
 	feed()
 	feed()
 	tracks := map[int]int{}
-	for len(sub.C) > 0 {
-		tracks[(<-sub.C).Track]++
+	for p, ok := sub.Next(); ok; p, ok = sub.Next() {
+		tracks[p.Track]++
 	}
 	if tracks[0] == 0 || tracks[1] == 0 {
 		t.Errorf("packets per track: %v", tracks)
@@ -385,7 +387,8 @@ func TestRTSPPublishOverUDP(t *testing.T) {
 	stranger.Write([]byte("not from the publisher"))
 	rtp.WriteToUDP([]byte("frame"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
 	select {
-	case p := <-sub.C:
+	case <-sub.Ready():
+		p, _ := sub.Next()
 		if string(p.Data) != "frame" || p.RTCP {
 			t.Errorf("received %+v", p)
 		}
@@ -487,7 +490,7 @@ func scriptedRTSP(t *testing.T, replies ...string) (string, func() []string) {
 		defer conn.Close()
 		br := bufio.NewReader(conn)
 		for _, reply := range replies {
-			req, err := ReadRequest(br)
+			req, err := ReadRequest(br, nil)
 			if err != nil {
 				return
 			}
@@ -899,8 +902,8 @@ func TestWatchingALiveStream(t *testing.T) {
 	add(false, frame)
 	add(false, 0)
 	late := l.Watch()
-	if len(early.C) == 0 || len(late.C) == 0 {
-		t.Errorf("viewers have %d and %d parts", len(early.C), len(late.C))
+	if early.Len() == 0 || late.Len() == 0 {
+		t.Errorf("viewers have %d and %d parts", early.Len(), late.Len())
 	}
 	for range hlsKeep + 3 {
 		add(true, 4*liveTimescale)
@@ -910,7 +913,7 @@ func TestWatchingALiveStream(t *testing.T) {
 		t.Errorf("%d segments kept", len(l.segs))
 	}
 	l.mu.Lock()
-	l.viewers[&LiveViewer{C: make(chan []byte), Done: make(chan struct{})}] = struct{}{}
+	l.viewers[&LiveViewer{Queue: memory.NewQueue[*memory.Packet](memory.Waiting, 0), Done: make(chan struct{})}] = struct{}{}
 	before := len(l.viewers)
 	l.mu.Unlock()
 	add(false, frame)

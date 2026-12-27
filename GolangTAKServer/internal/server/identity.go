@@ -205,6 +205,9 @@ func (id *Identity) requireSecondStep() {
 	id.Admin = false
 }
 
+// maxSessionsPerUser is how many browsers a user may be signed in with at a time.
+const maxSessionsPerUser = 1000
+
 type Session struct {
 	ID      string
 	User    string
@@ -751,9 +754,12 @@ var verifyKey = func() []byte {
 	return k
 }()
 
-func digest(name, pw string) [32]byte {
+// digest marks a password that was right for an account, and no longer matches once the account has another saved hash.
+func digest(name, savedHash, pw string) [32]byte {
 	m := hmac.New(sha256.New, verifyKey)
 	m.Write([]byte(name))
+	m.Write([]byte{0})
+	m.Write([]byte(savedHash))
 	m.Write([]byte{0})
 	m.Write([]byte(pw))
 	var out [32]byte
@@ -768,7 +774,7 @@ func (d *Directory) CheckPassword(ip, name, pw string) (*Identity, error) {
 	name = d.savedName(name)
 	u, ok := d.users.Get(name)
 	if ok && !u.Disabled {
-		dg := digest(name, pw)
+		dg := digest(name, u.Hash, pw)
 		d.vmu.Lock()
 		e, cached := d.verified[name]
 		d.vmu.Unlock()
@@ -797,7 +803,7 @@ func (d *Directory) CheckPassword(ip, name, pw string) (*Identity, error) {
 		if res, err := d.External(name, pw); err == nil {
 			if _, err := d.externalLogin(name, res); err == nil {
 				d.vmu.Lock()
-				d.verified[name] = verifyEntry{digest: digest(name, pw), expires: time.Now().Add(passwordCacheTTL)}
+				d.verified[name] = verifyEntry{digest: digest(name, u.Hash, pw), expires: time.Now().Add(passwordCacheTTL)}
 				d.vmu.Unlock()
 				return d.Identity(name, viaPassword)
 			}
@@ -974,6 +980,7 @@ func (d *Directory) NewSession(u User, ttl time.Duration) *Session {
 			delete(d.sessions, id)
 		}
 	}
+	dropFirstToEnd(d.sessions, maxSessionsPerUser-1, func(x *Session) (bool, time.Time) { return x.User == u.Name, x.Expires })
 	d.sessions[s.ID] = s
 	d.smu.Unlock()
 	return s

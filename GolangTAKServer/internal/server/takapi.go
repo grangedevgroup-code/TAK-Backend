@@ -249,23 +249,32 @@ func (s *Server) martiCotByUIDs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := identityOf(r)
-	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><events>`)
+	var live []*Message
+	var others []string
 	for _, uid := range uids {
 		if m := s.visibleEvent(id, uid); m != nil {
-			b.Write(m.XML())
-			continue
-		}
-		if s.history != nil {
-			if evs := s.history.Query(historyQuery{UID: uid, Limit: 1, Latest: true, Can: s.historyFilter(id)}); len(
-				evs,
-			) > 0 {
-				b.Write(evs[len(evs)-1].XML())
-			}
+			live = append(live, m)
+		} else {
+			others = append(others, uid)
 		}
 	}
-	b.WriteString("</events>")
-	writeXML(w, http.StatusOK, b.String())
+	var stored historyHits
+	if s.history != nil && len(others) > 0 {
+		var err error
+		query := historyQuery{UIDs: others, Latest: true, Can: s.historyFilter(id), Memory: requestMemoryOf(r.Context())}
+		if stored, err = s.history.Query(query); err != nil {
+			apiError(w, http.StatusServiceUnavailable, err)
+			return
+		}
+	}
+	writeEvents(w, func(yield func([]byte) bool) {
+		for m := range s.visibleMessages(r, live) {
+			if !yield(m.XML()) {
+				return
+			}
+		}
+		eventTexts(stored.All())(yield)
+	})
 }
 
 func (s *Server) martiServerTime(w http.ResponseWriter, r *http.Request) {
@@ -284,10 +293,11 @@ func (s *Server) martiGetCotData(w http.ResponseWriter, r *http.Request) {
 	var xml []byte
 	if m := s.visibleEvent(id, uid); m != nil {
 		xml = m.XML()
-	} else if s.history != nil {
-		if evs := s.history.Query(historyQuery{UID: uid, Limit: 1, Latest: true, Can: s.historyFilter(id)}); len(evs) > 0 {
-			xml = evs[len(evs)-1].XML()
-		}
+	} else if e, err := s.newestStored(r, uid); err != nil {
+		apiError(w, http.StatusServiceUnavailable, err)
+		return
+	} else if e != nil {
+		xml = e.XML()
 	}
 	if xml == nil {
 		writeText(w, http.StatusNotFound, "no event for uid "+uid)

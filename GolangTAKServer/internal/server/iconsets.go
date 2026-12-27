@@ -1,7 +1,6 @@
 package server
 
 import (
-	"archive/zip"
 	"bytes"
 	"errors"
 	"image"
@@ -19,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
@@ -68,8 +68,13 @@ func openIconsets(dataDir string) (*iconStore, error) {
 	return &iconStore{sets: sets, blobs: blobs, cache: map[string][]byte{}}, nil
 }
 
-func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+const maxIconBytes = 4 << 20
+
+func parseIconsetZip(data []byte, blobs *store.Blobs, used *requestMemory) (Iconset, error) {
+	zr, err := used.openArchive(bytes.NewReader(data), int64(len(data)))
+	if errors.Is(err, memory.ErrShort) {
+		return Iconset{}, err
+	}
 	if err != nil {
 		return Iconset{}, errors.New("the iconset is not a zip file")
 	}
@@ -83,6 +88,9 @@ func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
 			}
 			b, _ := io.ReadAll(io.LimitReader(rc, 1<<20))
 			rc.Close()
+			if err := used.findMore(maxIconBytes + int64(len(b))*lineCopies + xmltree.ParsedBytes(b)); err != nil {
+				return set, err
+			}
 			if meta, err = xmltree.Parse(b); err != nil {
 				return set, errors.New("iconset.xml could not be read")
 			}
@@ -113,7 +121,7 @@ func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
 		types[ic.Attr("name")] = ic.Attr("type2525b")
 	}
 	for _, f := range zr.File {
-		if f.FileInfo().IsDir() || f.UncompressedSize64 > 4<<20 {
+		if f.FileInfo().IsDir() || f.UncompressedSize64 > maxIconBytes {
 			continue
 		}
 		ext := strings.ToLower(path.Ext(f.Name))
@@ -124,7 +132,7 @@ func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
 		if err != nil {
 			continue
 		}
-		b, err := io.ReadAll(io.LimitReader(rc, 4<<20))
+		b, err := io.ReadAll(io.LimitReader(rc, maxIconBytes))
 		rc.Close()
 		if err != nil {
 			continue
@@ -156,6 +164,7 @@ func parseIconsetZip(data []byte, blobs *store.Blobs) (Iconset, error) {
 }
 
 func (s *Server) iconsetPost(w http.ResponseWriter, r *http.Request) {
+	binaryBody(r)
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	var data []byte
 	if f, _, err := r.FormFile("file"); err == nil {
@@ -168,7 +177,7 @@ func (s *Server) iconsetPost(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "You failed to upload because the file was empty.")
 		return
 	}
-	set, err := parseIconsetZip(data, s.icons.blobs)
+	set, err := parseIconsetZip(data, s.icons.blobs, requestMemoryOf(r.Context()))
 	if err != nil {
 		writeText(w, http.StatusBadRequest, err.Error())
 		return
@@ -234,16 +243,17 @@ func (s *Server) findIcon(uid, group, name string) (IconRecord, bool) {
 	return IconRecord{}, false
 }
 
-func (s *Server) serveIcon(w http.ResponseWriter, ic IconRecord) {
-	data, err := s.icons.blobs.Read(ic.Hash)
+func (s *Server) serveIcon(w http.ResponseWriter, r *http.Request, ic IconRecord) {
+	f, err := s.icons.blobs.Open(ic.Hash)
 	if err != nil {
 		writeText(w, http.StatusNotFound, "icon missing")
 		return
 	}
+	defer f.Close()
 	w.Header().Set("Content-Type", ic.Mime)
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
 	w.Header().Set("Cache-Control", "max-age=86400")
-	w.Write(data)
+	s.answerFile(w, r, f)
 }
 
 func (s *Server) iconGet(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +262,7 @@ func (s *Server) iconGet(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusNotFound, "no such icon")
 		return
 	}
-	s.serveIcon(w, ic)
+	s.serveIcon(w, r, ic)
 }
 
 func splitIconsetPath(p string) (uid, group, name string, ok bool) {
@@ -313,7 +323,7 @@ func (s *Server) iconImage(w http.ResponseWriter, r *http.Request) {
 	if p := q.Get("iconsetpath"); p != "" {
 		if uid, group, name, ok := splitIconsetPath(p); ok {
 			if ic, found := s.findIcon(uid, group, name); found {
-				s.serveIcon(w, ic)
+				s.serveIcon(w, r, ic)
 				return
 			}
 		}

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"archive/zip"
 	"bytes"
 	"encoding/csv"
 	"net/http"
@@ -169,8 +168,8 @@ func (s *Server) profileEntries(enrollment bool, caller profileFor, secago int64
 		}
 		switch it.Kind {
 		case "file":
-			if data, err := s.res.blobs.Read(it.Hash); err == nil {
-				b.files = append(b.files, zipEntry{safeFileName(it.Name), data})
+			if entry, ok := storedEntry(safeFileName(it.Name), s.res.blobs, it.Hash); ok {
+				b.files = append(b.files, entry)
 			}
 		default:
 			b.prefs = append(b.prefs, prefEntry{Key: it.Key, Class: javaClass(it.Class), Value: it.Value})
@@ -184,8 +183,8 @@ func (s *Server) profileEntries(enrollment bool, caller profileFor, secago int64
 		if !cut.IsZero() && pl.Updated.Before(cut) {
 			continue
 		}
-		if data, err := s.res.blobs.Read(pl.Hash); err == nil {
-			b.files = append(b.files, zipEntry{safeFileName(pl.File), data})
+		if entry, ok := storedEntry(safeFileName(pl.File), s.res.blobs, pl.Hash); ok {
+			b.files = append(b.files, entry)
 		}
 	}
 	for _, res := range s.res.All() {
@@ -194,8 +193,8 @@ func (s *Server) profileEntries(enrollment bool, caller profileFor, secago int64
 			if !cut.IsZero() && res.Submitted.Before(cut) {
 				continue
 			}
-			if data, err := s.res.blobs.Read(res.Hash); err == nil {
-				b.files = append(b.files, zipEntry{safeFileName(res.Name), data})
+			if entry, ok := storedEntry(safeFileName(res.Name), s.res.blobs, res.Hash); ok {
+				b.files = append(b.files, entry)
 			}
 		}
 	}
@@ -233,28 +232,31 @@ func (s *Server) productInf(atakVersion string) ([]byte, []Plugin) {
 
 func (s *Server) packagesProductInfz(w http.ResponseWriter, r *http.Request) {
 	inf, used := s.productInf(r.PathValue("atak"))
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	fw, _ := zw.Create("product.inf")
-	fw.Write(inf)
+	entries := []zipEntry{{Name: "product.inf", Data: inf}}
 	for _, pl := range used {
-		if pl.Icon == "" || pl.IconHash == "" {
-			continue
-		}
-		if data, err := s.res.blobs.Read(pl.IconHash); err == nil {
-			iw, err := zw.Create(safeFileName(pl.Icon))
-			if err == nil {
-				iw.Write(data)
-			}
+		if entry, ok := storedEntry(safeFileName(pl.Icon), s.res.blobs, pl.IconHash); ok && pl.Icon != "" {
+			entries = append(entries, entry)
 		}
 	}
-	zw.Close()
-	w.Header().Set("Content-Type", "application/zip")
-	if r.Method == http.MethodHead {
-		w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+	if r.Method != http.MethodHead {
+		s.answerZip(w, r, "product.infz", entries)
 		return
 	}
-	w.Write(buf.Bytes())
+	var size byteCounter
+	if err := writeZip(&size, entries); err != nil {
+		writeText(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Length", strconv.FormatInt(int64(size), 10))
+}
+
+// byteCounter counts what is written to it.
+type byteCounter int64
+
+func (c *byteCounter) Write(p []byte) (int, error) {
+	*c += byteCounter(len(p))
+	return len(p), nil
 }
 
 func (s *Server) packagesProductInf(w http.ResponseWriter, r *http.Request) {

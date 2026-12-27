@@ -60,11 +60,11 @@ func TestIconsetPages(t *testing.T) {
 		{"GET", icons + "/iconset/all/uid", "", 200, `"data":[]`},
 		{"POST", icons + "/iconset", "", 400, "the file was empty"},
 		{"POST", icons + "/iconset", "not a zip", 400, "not a zip file"},
-		{"POST", icons + "/iconset", iconsetZip(t, zipEntry{"iconset.xml", []byte("<iconset")}), 400, "could not be read"},
-		{"POST", icons + "/iconset", iconsetZip(t, zipEntry{"iconset.xml", []byte(`<iconset name="No ID"/>`)}), 400, "no iconset.xml with a uid"},
-		{"POST", icons + "/iconset", iconsetZip(t, zipEntry{"a.png", []byte("x")}), 400, "no iconset.xml with a uid"},
-		{"POST", icons + "/iconset", iconsetZip(t, zipEntry{"iconset.xml", []byte(`<iconset uid="set-1" name="Shapes"><icon name="fire.svg" type2525b="a-f-G"/></iconset>`)},
-			zipEntry{"top.png", []byte("top")}, zipEntry{"Hazards/fire.svg", []byte("<svg/>")}, zipEntry{"Hazards/notes.txt", []byte("skip")}), 200, "uploaded Shapes"},
+		{"POST", icons + "/iconset", iconsetZip(t, zipEntry{Name: "iconset.xml", Data: []byte("<iconset")}), 400, "could not be read"},
+		{"POST", icons + "/iconset", iconsetZip(t, zipEntry{Name: "iconset.xml", Data: []byte(`<iconset name="No ID"/>`)}), 400, "no iconset.xml with a uid"},
+		{"POST", icons + "/iconset", iconsetZip(t, zipEntry{Name: "a.png", Data: []byte("x")}), 400, "no iconset.xml with a uid"},
+		{"POST", icons + "/iconset", iconsetZip(t, zipEntry{Name: "iconset.xml", Data: []byte(`<iconset uid="set-1" name="Shapes"><icon name="fire.svg" type2525b="a-f-G"/></iconset>`)},
+			zipEntry{Name: "top.png", Data: []byte("top")}, zipEntry{Name: "Hazards/fire.svg", Data: []byte("<svg/>")}, zipEntry{Name: "Hazards/notes.txt", Data: []byte("skip")}), 200, "uploaded Shapes"},
 	})
 	runCalls(t, s, member, []apiCall{
 		{"GET", icons + "/iconset/all/uid", "", 200, `"data":["set-1"]`},
@@ -110,5 +110,5 @@ func TestIconsetPages(t *testing.T) {
 	s.icons.blobs.Delete(set.Icons[0].Hash)
 	runCalls(t, s, member, []apiCall{{"GET", icons + "/icon/set-1/" + firstNonEmpty(set.Icons[0].Group, "_") + "/" + set.Icons[0].Name, "", 404, "icon missing"}})
 	s.icons.sets.Close()
-	runCalls(t, s, admin, []apiCall{{"POST", icons + "/iconset", iconsetZip(t, zipEntry{"iconset.xml", []byte(`<iconset uid="set-2"/>`)}), 500, "Error saving file"}})
+	runCalls(t, s, admin, []apiCall{{"POST", icons + "/iconset", iconsetZip(t, zipEntry{Name: "iconset.xml", Data: []byte(`<iconset uid="set-2"/>`)}), 500, "Error saving file"}})
 }

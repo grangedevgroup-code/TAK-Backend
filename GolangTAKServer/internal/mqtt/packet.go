@@ -4,8 +4,9 @@ import (
 	"bufio"
 	"encoding/binary"
 	"errors"
-	"io"
 	"strings"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 const (
@@ -44,7 +45,8 @@ type packet struct {
 	body  []byte
 }
 
-func readPacket(r *bufio.Reader, limit int) (packet, error) {
+// readPacket reads the next packet and holds memory for it, unless there is no holding.
+func readPacket(r *bufio.Reader, limit int, held *memory.Holding) (packet, error) {
 	h, err := r.ReadByte()
 	if err != nil {
 		return packet{}, err
@@ -68,8 +70,8 @@ func readPacket(r *bufio.Reader, limit int) (packet, error) {
 	if n > limit {
 		return packet{}, ErrTooLarge
 	}
-	body := make([]byte, n)
-	if _, err := io.ReadFull(r, body); err != nil {
+	body, err := held.Read(r, n, 0)
+	if err != nil {
 		return packet{}, err
 	}
 	return packet{kind: h >> 4, flags: h & 0x0f, body: body}, nil

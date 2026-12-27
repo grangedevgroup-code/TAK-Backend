@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
@@ -27,10 +29,12 @@ const (
 	keyListener
 	keySession
 	keyReqInfo
+	keyConnection
 )
 
 type reqInfo struct {
-	id *Identity
+	id     *Identity
+	memory *requestMemory
 }
 
 func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -46,6 +50,18 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 const sessionCookie = "golangtakserver_session"
 
+// withConnection lets requests find the connection that they came in on.
+func withConnection(ctx context.Context, conn net.Conn) context.Context {
+	return context.WithValue(ctx, keyConnection, conn)
+}
+
+// keepConnection tells that the client of a request has proven who it is.
+func keepConnection(r *http.Request) {
+	if conn, ok := r.Context().Value(keyConnection).(net.Conn); ok {
+		guard.SignedIn(conn)
+	}
+}
+
 func (s *Server) newHTTPServer(h http.Handler, tlsCfg *tls.Config) *http.Server {
 	hs := &http.Server{
 		Handler:           h,
@@ -56,6 +72,7 @@ func (s *Server) newHTTPServer(h http.Handler, tlsCfg *tls.Config) *http.Server 
 		TLSConfig:         tlsCfg,
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
 		BaseContext:       func(net.Listener) context.Context { return s.ctx },
+		ConnContext:       withConnection,
 	}
 	s.lmu.Lock()
 	s.https = append(s.https, hs)
@@ -139,9 +156,14 @@ func (s *Server) recoverer(h http.Handler) http.Handler {
 		}()
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		start := time.Now()
-		rec := &statusRecorder{ResponseWriter: w}
-		ri := &reqInfo{}
+		used := &requestMemory{held: memory.Reading.Hold(true, endRequest(w))}
+		defer used.held.Close()
+		rec := &statusRecorder{ResponseWriter: w, memory: used}
+		ri := &reqInfo{memory: used}
 		r = r.WithContext(context.WithValue(r.Context(), keyReqInfo, ri))
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = &measuredBody{ReadCloser: r.Body, memory: used}
+		}
 		if s.webPolicy(rec, r) {
 			h.ServeHTTP(rec, r)
 		}
@@ -150,6 +172,10 @@ func (s *Server) recoverer(h http.Handler) http.Handler {
 		}
 		s.logAccess(r, rec, start)
 		s.audit(r, ri.id, max(rec.status, 200))
+		if used.isIncomplete(rec.status) {
+			// Ending the connection is the only way to tell the client that the answer is not complete.
+			panic(http.ErrAbortHandler)
+		}
 	})
 }
 
@@ -177,15 +203,7 @@ func (s *Server) resolveIdentity(r *http.Request) (*Identity, *Session, error) {
 			if s.isMissionToken(cred) {
 				break
 			}
-			if c, err := s.parseOAuthToken(cred); err == nil {
-				id, err := s.oauthIdentity(c)
-				return id, nil, err
-			}
-			if looksLikeJWT(cred) && s.Config().OAuth.usable() {
-				id, err := s.oidcIdentity(cred)
-				return id, nil, err
-			}
-			id, err := s.dir.CheckToken(ip, cred)
+			id, err := s.tokenIdentity(ip, cred)
 			return id, nil, err
 		case "basic":
 			if u, p, ok := r.BasicAuth(); ok {
@@ -209,6 +227,17 @@ func (s *Server) resolveIdentity(r *http.Request) (*Identity, *Session, error) {
 		}
 	}
 	return nil, nil, nil
+}
+
+// tokenIdentity is who a token stands for, which comes from a sign-in here, from the company's sign-in service or from the list of API tokens.
+func (s *Server) tokenIdentity(ip, token string) (*Identity, error) {
+	if c, err := s.parseOAuthToken(token); err == nil {
+		return s.oauthIdentity(c)
+	}
+	if looksLikeJWT(token) && s.Config().OAuth.usable() {
+		return s.oidcIdentity(token)
+	}
+	return s.dir.CheckToken(ip, token)
 }
 
 func identityOf(r *http.Request) *Identity {
@@ -345,6 +374,10 @@ func (s *Server) guard(level access, h http.HandlerFunc) http.HandlerFunc {
 			ctx = context.WithValue(ctx, keyIdentity, id)
 			if ri, ok := ctx.Value(keyReqInfo).(*reqInfo); ok {
 				ri.id = id
+				if !id.Anon {
+					ri.memory.held.SignedIn()
+					keepConnection(r)
+				}
 			}
 		}
 		if sess != nil {

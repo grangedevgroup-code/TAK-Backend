@@ -20,6 +20,7 @@ import (
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/flock"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/mumble"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/revocation"
@@ -50,6 +51,7 @@ type Server struct {
 	apiRoutes   atomic.Pointer[[]routeDoc]
 	cw          atomic.Pointer[cloudWatch]
 	hub         *Hub
+	connections *guard.Connections
 	ctx         context.Context
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
@@ -108,6 +110,7 @@ type Server struct {
 	uasSeen     sync.Map
 	upd         updateState
 	props       *store.Collection[uidProps]
+	propsMu     sync.Mutex
 	seq         sequences
 	calls       *callHub
 	webSockets  *webSockets
@@ -191,6 +194,8 @@ func newServer(dataDir string, opts Options) (*Server, error) {
 	}
 	s.pki.SetExternal(cfg.Certificates.External)
 	s.initRevocation()
+	s.useMemoryOf(dataDir)
+	s.connections = guard.New(s.log)
 	s.hub = NewHub(s, s.log, cfg.Limits.QueueLength, cfg.Limits.MaxClients, cfg.Limits.CacheLimit)
 	s.hub.SetRateLimits(cfg.RateLimits)
 	s.hub.SetQoS(cfg.QoS)
@@ -375,7 +380,25 @@ func (s *Server) track(c io.Closer) {
 	s.lmu.Unlock()
 }
 
+// listenTCP opens a port for web pages and files.
 func (s *Server) listenTCP(port int) (net.Listener, error) {
+	ln, err := s.openPort(port)
+	if err != nil {
+		return nil, err
+	}
+	return s.connections.Listener(ln), nil
+}
+
+// listenStream opens a port for clients that send messages, video or voice.
+func (s *Server) listenStream(port int) (net.Listener, error) {
+	ln, err := s.openPort(port)
+	if err != nil {
+		return nil, err
+	}
+	return s.connections.StreamListener(ln), nil
+}
+
+func (s *Server) openPort(port int) (*net.TCPListener, error) {
 	lc := net.ListenConfig{KeepAlive: 30 * time.Second}
 	addr := s.addr(port)
 	ln, err := lc.Listen(s.ctx, "tcp", addr)
@@ -383,14 +406,14 @@ func (s *Server) listenTCP(port int) (net.Listener, error) {
 		return nil, portError("tcp", addr, err)
 	}
 	s.track(ln)
-	return ln, nil
+	return ln.(*net.TCPListener), nil
 }
 
 func (s *Server) startStream(port int, kind string, tlsCfg *tls.Config) error {
 	if port <= 0 {
 		return nil
 	}
-	ln, err := s.listenTCP(port)
+	ln, err := s.listenStream(port)
 	if err != nil {
 		return err
 	}

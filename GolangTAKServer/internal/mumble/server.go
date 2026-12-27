@@ -6,6 +6,8 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"log/slog"
@@ -66,6 +68,7 @@ const (
 
 	maxMessageBytes   = 8 << 20
 	maxSignInBytes    = 64 << 10
+	packetQueue       = 1024
 	maxTextChars      = 5000
 	maxImageTextChars = 131072
 	maxCommentChars   = 5000
@@ -160,7 +163,7 @@ type user struct {
 	comment   string
 	listening map[uint32]bool
 	targets   map[uint32]target
-	out       chan []byte
+	out       *memory.Queue[*memory.Packet]
 	done      chan struct{}
 	closeOnce sync.Once
 	since     time.Time
@@ -388,13 +391,8 @@ func frame(typ uint16, payload []byte) []byte {
 }
 
 func (u *user) send(typ uint16, payload []byte) {
-	select {
-	case u.out <- frame(typ, payload):
-	case <-u.done:
-	default:
-		if typ != msgUDPTunnel {
-			u.close()
-		}
+	if !u.out.Offer(memory.NewPacket(frame(typ, payload))) && typ != msgUDPTunnel {
+		u.close()
 	}
 }
 
@@ -406,6 +404,7 @@ func (u *user) sendNow(typ uint16, payload []byte) {
 func (u *user) close() {
 	u.closeOnce.Do(func() {
 		close(u.done)
+		u.out.Close()
 		u.nc.Close()
 	})
 }
@@ -485,11 +484,13 @@ func (s *Server) serveConn(nc net.Conn) {
 		}
 		tc.SetDeadline(time.Time{})
 	}
-	br := bufio.NewReaderSize(nc, 64<<10)
+	br := bufio.NewReader(nc)
+	held := memory.Reading.Hold(true, func() { nc.Close() })
+	defer held.Close()
 	u := &user{
 		s:         s,
 		nc:        nc,
-		out:       make(chan []byte, 1024),
+		out:       memory.NewQueue[*memory.Packet](memory.Waiting, packetQueue),
 		done:      make(chan struct{}),
 		listening: map[uint32]bool{},
 		targets:   map[uint32]target{},
@@ -524,8 +525,8 @@ func (s *Server) serveConn(nc net.Conn) {
 		if n > maxMessageBytes || (!authed && n > maxSignInBytes) {
 			return
 		}
-		payload := make([]byte, n)
-		if _, err := io.ReadFull(br, payload); err != nil {
+		payload, err := held.Read(br, int(n), 0)
+		if err != nil {
 			return
 		}
 		u.lastSeen.Store(time.Now().UnixNano())
@@ -541,6 +542,8 @@ func (s *Server) serveConn(nc net.Conn) {
 					return
 				}
 				authed = true
+				held.SignedIn()
+				guard.SignedIn(u.nc)
 				continue
 			default:
 				return
@@ -553,18 +556,22 @@ func (s *Server) serveConn(nc net.Conn) {
 }
 
 func (u *user) writer() {
-	bw := bufio.NewWriterSize(u.nc, 64<<10)
+	bw := bufio.NewWriter(u.nc)
 	for {
 		select {
 		case <-u.done:
 			return
-		case b := <-u.out:
+		case <-u.out.Ready():
+			packet, ok := u.out.Next()
+			if !ok {
+				continue
+			}
 			u.nc.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if _, err := bw.Write(b); err != nil {
+			if _, err := bw.Write(packet.Data); err != nil {
 				u.close()
 				return
 			}
-			if len(u.out) == 0 {
+			if u.out.Len() == 0 {
 				if err := bw.Flush(); err != nil {
 					u.close()
 					return

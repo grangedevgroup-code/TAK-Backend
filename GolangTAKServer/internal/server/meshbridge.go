@@ -809,7 +809,11 @@ func (b *meshBridge) downlinkLoop() {
 		case <-nodeinfo.C:
 			b.announce()
 			nodeinfo.Reset(meshAnnounceInterval)
-		case m := <-sub.C:
+		case <-sub.Ready():
+			m, ok := sub.Next()
+			if !ok {
+				continue
+			}
 			e := m.Event
 			if e.IsChat() {
 				text := strings.TrimSpace(e.Remarks())
@@ -829,12 +833,12 @@ func (b *meshBridge) downlinkLoop() {
 			}
 			b.mu.Lock()
 			last := b.lastSent[e.UID]
-			ok := time.Since(last) >= interval
-			if ok {
+			isDue := time.Since(last) >= interval
+			if isDue {
 				b.lastSent[e.UID] = time.Now()
 			}
 			b.mu.Unlock()
-			if !ok {
+			if !isDue {
 				continue
 			}
 			team, role := e.Team()

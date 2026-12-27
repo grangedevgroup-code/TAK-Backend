@@ -1,9 +1,10 @@
 package server
 
 import (
-	"archive/zip"
 	"bytes"
 	"encoding/base64"
+	"errors"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"net/http"
@@ -91,7 +92,8 @@ func freeLogName(name string, taken map[string][]byte) string {
 	}
 }
 
-func unpackClientLogs(body []byte) map[string][]byte {
+// unpackClientLogs returns the logs of an upload, which is an archive or a single text, also in base64.
+func unpackClientLogs(body []byte, used *requestMemory) (map[string][]byte, error) {
 	raw := bytes.TrimSpace(body)
 	data := raw
 	if dec, err := base64.StdEncoding.DecodeString(string(raw)); err == nil && len(dec) > 0 {
@@ -101,16 +103,24 @@ func unpackClientLogs(body []byte) map[string][]byte {
 	}
 	out := map[string][]byte{}
 	room := int64(maxLogBytes)
-	if zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data))); err == nil {
+	zr, err := used.openArchive(bytes.NewReader(data), int64(len(data)))
+	if errors.Is(err, memory.ErrShort) {
+		return nil, err
+	}
+	if err == nil {
 		for _, f := range zr.File {
 			if f.FileInfo().IsDir() || strings.HasPrefix(f.Name, "MANIFEST/") || f.UncompressedSize64 > uint64(room) {
 				continue
+			}
+			size := int64(f.UncompressedSize64)
+			if err := used.findMore(size * binaryCopies); err != nil {
+				return nil, err
 			}
 			rc, err := f.Open()
 			if err != nil {
 				continue
 			}
-			b, err := io.ReadAll(io.LimitReader(rc, room))
+			b, err := io.ReadAll(io.LimitReader(rc, size))
 			rc.Close()
 			if err == nil {
 				out[freeLogName(path.Base(f.Name), out)] = b
@@ -118,16 +128,17 @@ func unpackClientLogs(body []byte) map[string][]byte {
 			}
 		}
 		if len(out) > 0 {
-			return out
+			return out, nil
 		}
 	}
 	if len(data) > 0 {
 		out["log-"+time.Now().UTC().Format("2006-01-02_15-04-05")+".txt"] = data
 	}
-	return out
+	return out, nil
 }
 
 func (s *Server) clientLogPost(w http.ResponseWriter, r *http.Request) {
+	binaryBody(r)
 	body, err := io.ReadAll(io.LimitReader(r.Body, s.uploadLimit()))
 	if err != nil {
 		writeText(w, http.StatusBadRequest, "could not read the log upload")
@@ -139,7 +150,11 @@ func (s *Server) clientLogPost(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "uid is required")
 		return
 	}
-	files := unpackClientLogs(body)
+	files, err := unpackClientLogs(body, requestMemoryOf(r.Context()))
+	if err != nil {
+		writeText(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	if len(files) == 0 {
 		writeText(w, http.StatusBadRequest, "the upload contained no logs")
 		return
@@ -264,42 +279,25 @@ func (s *Server) clientLogGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(list) == 1 && ids != "ALL" {
-		data, err := s.clientLogs.blobs.Read(list[0].Hash)
+		f, err := s.clientLogs.blobs.Open(list[0].Hash)
 		if err != nil {
 			writeText(w, http.StatusNotFound, "log content missing")
 			return
 		}
+		defer f.Close()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+list[0].Filename+`"`)
-		w.Write(data)
+		s.answerFile(w, r, f)
 		return
 	}
 	var entries []zipEntry
 	for _, l := range list {
-		if data, err := s.clientLogs.blobs.Read(l.Hash); err == nil {
-			entries = append(
-				entries,
-				zipEntry{
-					strconv.FormatInt(
-						l.ID,
-						10,
-					) + "_" + safeFileName(
-						firstNonEmpty(l.Callsign, l.UID),
-					) + "_" + l.Filename,
-					data,
-				},
-			)
+		name := strconv.FormatInt(l.ID, 10) + "_" + safeFileName(firstNonEmpty(l.Callsign, l.UID)) + "_" + l.Filename
+		if entry, ok := storedEntry(name, s.clientLogs.blobs, l.Hash); ok {
+			entries = append(entries, entry)
 		}
 	}
-	data, err := buildZip(entries)
-	if err != nil {
-		writeText(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().
-		Set("Content-Disposition", `attachment; filename="logs_`+time.Now().UTC().Format("2006-01-02_15-04-05")+`.zip"`)
-	w.Write(data)
+	s.answerZip(w, r, "logs_"+time.Now().UTC().Format("2006-01-02_15-04-05")+".zip", entries)
 }
 
 func (s *Server) clientLogDelete(w http.ResponseWriter, r *http.Request) {

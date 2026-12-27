@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
 )
 
@@ -128,10 +130,12 @@ func (s *RTMPServer) Serve(ln net.Listener) error {
 			c := &rtmpConn{
 				s:       s,
 				nc:      nc,
-				br:      bufio.NewReaderSize(nc, 64<<10),
+				br:      bufio.NewReaderSize(nc, connBufferBytes),
+				held:    memory.Reading.Hold(true, func() { nc.Close() }),
 				inChunk: 128,
 				chunks:  map[uint32]*rtmpChunkState{},
 			}
+			defer c.held.Close()
 			if err := c.run(); err != nil && s.Log != nil && !errors.Is(err, io.EOF) &&
 				!errors.Is(err, net.ErrClosed) {
 				s.Log.Warn("rtmp connection ended", "remote", nc.RemoteAddr().String(), "err", err)
@@ -176,16 +180,19 @@ type rtmpChunkState struct {
 }
 
 type rtmpConn struct {
-	s        *RTMPServer
-	nc       net.Conn
-	br       *bufio.Reader
-	inChunk  uint32
-	chunks   map[uint32]*rtmpChunkState
-	received uint64
-	acked    uint64
-	app      string
-	query    url.Values
-	user     string
+	s       *RTMPServer
+	nc      net.Conn
+	br      *bufio.Reader
+	inChunk uint32
+	chunks  map[uint32]*rtmpChunkState
+	held    *memory.Holding
+	// unfinished is how many bytes have arrived of messages that are not complete.
+	unfinished int
+	received   uint64
+	acked      uint64
+	app        string
+	query      url.Values
+	user       string
 
 	stream  *Stream
 	path    string
@@ -259,6 +266,12 @@ func (c *rtmpConn) read(n int) ([]byte, error) {
 func be24(b []byte) uint32 { return uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2]) }
 
 func (c *rtmpConn) readMessage() (byte, uint32, uint32, []byte, error) {
+	if c.unfinished+c.pendingBytes == 0 {
+		// The last message has been handled, so its memory is free again.
+		if err := c.held.HoldOne(0); err != nil {
+			return 0, 0, 0, nil, err
+		}
+	}
 	for {
 		h, err := c.read(1)
 		if err != nil {
@@ -341,10 +354,12 @@ func (c *rtmpConn) readMessage() (byte, uint32, uint32, []byte, error) {
 			return 0, 0, 0, nil, errors.New("rtmp message too large")
 		}
 		n := min(chunk.length-uint32(len(chunk.buf)), c.inChunk)
-		b, err := c.read(int(n))
+		b, err := c.held.Read(c.br, int(n), c.unfinished+c.pendingBytes)
 		if err != nil {
 			return 0, 0, 0, nil, err
 		}
+		c.received += uint64(n)
+		c.unfinished += int(n)
 		chunk.buf = append(chunk.buf, b...)
 		if c.received-c.acked >= rtmpWindowBytes {
 			c.acked = c.received
@@ -359,6 +374,7 @@ func (c *rtmpConn) readMessage() (byte, uint32, uint32, []byte, error) {
 		if uint32(len(chunk.buf)) >= chunk.length {
 			msg := chunk.buf
 			chunk.buf = nil
+			c.unfinished -= len(msg)
 			return chunk.typ, chunk.ts, chunk.streamID, msg, nil
 		}
 	}
@@ -506,6 +522,8 @@ func (c *rtmpConn) handleCommand(sid uint32, vals []any) error {
 				)
 				return err
 			}
+			c.held.SignedIn()
+			guard.SignedIn(c.nc)
 			c.user = access.User
 			c.s.mu.Lock()
 			c.s.conns[c.nc] = access

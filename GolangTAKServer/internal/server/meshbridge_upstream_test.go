@@ -83,7 +83,7 @@ func TestMeshUpstreamBrokerIsJoinedAndRejoined(t *testing.T) {
 	}
 	waitFor(t, "a position from upstream", 5*time.Second, func() bool {
 		up.Publish("msh/US/2/json/LongFast/!1", []byte(`{"from":7,"type":"position","payload":{"latitude_i":475000000,"longitude_i":-1225000000}}`))
-		return s.hub.CachedEvent("MESHTASTIC-!00000007") != nil
+		return s.hub.CachedEvent("MESHTASTIC-!00000007", anyMessage) != nil
 	})
 	s.mesh.announce()
 	select {
@@ -140,7 +140,7 @@ func TestMeshPacketsBecomeContactsAndChats(t *testing.T) {
 	if got := casey.expect(isChat, "the public chat").Remarks(); got != "for all" {
 		t.Errorf("casey got %q", got)
 	}
-	contact := s.hub.CachedEvent("ANDROID-77")
+	contact := s.hub.CachedEvent("ANDROID-77", anyMessage)
 	if contact == nil || contact.Event.Callsign() != "Viper" || contact.Event.D("status").Attr("battery") != "100" || contact.Event.Point.Lat != 45.5 {
 		t.Fatalf("the contact is %+v", contact)
 	}

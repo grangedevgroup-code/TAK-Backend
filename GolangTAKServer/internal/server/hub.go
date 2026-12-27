@@ -2,6 +2,7 @@ package server
 
 import (
 	"log/slog"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,10 +11,12 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
+// Subscriber gets every message that its filter lets through, where Next takes them out.
 type Subscriber struct {
-	C      chan *Message
+	*memory.Queue[*Message]
 	filter func(*Message) bool
 	drops  atomic.Uint64
 }
@@ -27,9 +30,9 @@ type Hub struct {
 	byCallsign  map[string]*Client
 	nextID      atomic.Uint64
 	cmu         sync.Mutex
-	cache       map[string]*Message
+	cache       *newestEvents
 	emu         sync.Mutex
-	emergency   map[string]*Message
+	emergency   *newestEvents
 	smu         sync.RWMutex
 	subs        map[*Subscriber]struct{}
 	Events      atomic.Uint64
@@ -45,7 +48,6 @@ type Hub struct {
 	connects    connLimiter
 	queueLen    int
 	maxClients  int
-	cacheLimit  int
 	OnIdentify  func(c *Client)
 	OnCoT       func(m *Message)
 	OnMissions  func(m *Message, missions []cot.Dest)
@@ -55,7 +57,7 @@ type Hub struct {
 	OnRemove    func(c *Client)
 	// OnAlert and OnAlertEnd are called in order while the alerts are locked.
 	OnAlert    func(m *Message)
-	OnAlertEnd func(uid string)
+	OnAlertEnd func(alert *Message)
 }
 
 func NewHub(srv *Server, log *slog.Logger, queueLen, maxClients, cacheLimit int) *Hub {
@@ -65,12 +67,11 @@ func NewHub(srv *Server, log *slog.Logger, queueLen, maxClients, cacheLimit int)
 		clients:    map[uint64]*Client{},
 		byUID:      map[string]*Client{},
 		byCallsign: map[string]*Client{},
-		cache:      map[string]*Message{},
-		emergency:  map[string]*Message{},
+		cache:      newNewestEvents(cacheLimit, memory.NewestEventsBytes),
+		emergency:  newNewestEvents(cacheLimit, memory.AlertsBytes),
 		subs:       map[*Subscriber]struct{}{},
 		queueLen:   queueLen,
 		maxClients: maxClients,
-		cacheLimit: cacheLimit,
 	}
 }
 
@@ -80,10 +81,10 @@ func (h *Hub) NewClient(kind, remote string, id *Identity) *Client {
 		Kind:      kind,
 		Remote:    remote,
 		Connected: time.Now(),
-		out:       make(chan *Message, h.queueLen),
+		out:       memory.NewQueue[*Message](memory.Waiting, h.queueLen),
 		closed:    make(chan struct{}),
 		hub:       h,
-		remote:    map[string]string{},
+		remote:    map[string]remoteContact{},
 	}
 	if id != nil {
 		c.SetIdentity(id)
@@ -176,7 +177,7 @@ func (h *Hub) Remove(c *Client) {
 	c.mu.Lock()
 	uid, cs, last := c.info.UID, c.info.Callsign, c.lastSA
 	remote := c.remote
-	c.remote = map[string]string{}
+	c.remote = map[string]remoteContact{}
 	c.mu.Unlock()
 	if uid != "" && h.byUID[uid] == c {
 		var other *Client
@@ -209,15 +210,15 @@ func (h *Hub) Remove(c *Client) {
 			delete(h.byCallsign, cs)
 		}
 	}
-	for ruid, rcs := range remote {
+	for ruid, contact := range remote {
 		if h.byUID[ruid] == c {
 			delete(h.byUID, ruid)
-			if m := h.cachedLocked(ruid); m != nil {
+			if m := h.CachedEvent(ruid, c.sent); m != nil {
 				gone = append(gone, m)
 			}
 		}
-		if rcs != "" && h.byCallsign[rcs] == c {
-			delete(h.byCallsign, rcs)
+		if contact.callsign != "" && h.byCallsign[contact.callsign] == c {
+			delete(h.byCallsign, contact.callsign)
 		}
 	}
 	h.mu.Unlock()
@@ -226,16 +227,15 @@ func (h *Hub) Remove(c *Client) {
 		h.OnRemove(c)
 	}
 	for _, m := range gone {
-		h.forget(m.Event.UID)
+		h.forget(m)
 		h.disconnectNotice(m, c)
 	}
 }
 
-func (h *Hub) cachedLocked(uid string) *Message {
-	h.cmu.Lock()
-	defer h.cmu.Unlock()
-	return h.cache[uid]
-}
+// sent reports whether a message came from this client.
+func (c *Client) sent(m *Message) bool { return m.Source == c }
+
+func anyMessage(*Message) bool { return true }
 
 func (h *Hub) disconnectNotice(last *Message, from *Client) {
 	e := cot.DeleteFor(last.Event.UID, last.Event.Type)
@@ -252,8 +252,7 @@ func (h *Hub) AddRemote(c *Client, uid, callsign string) {
 	}
 	h.mu.Lock()
 	c.mu.Lock()
-	prev := c.remote[uid]
-	c.remote[uid] = firstNonEmpty(callsign, prev)
+	h.noteRemote(c, uid, firstNonEmpty(callsign, c.remote[uid].callsign))
 	c.mu.Unlock()
 	if existing := h.byUID[uid]; existing == nil || existing.Relay {
 		h.byUID[uid] = c
@@ -270,29 +269,19 @@ func (h *Hub) AddRemote(c *Client, uid, callsign string) {
 func (h *Hub) RemoveRemote(c *Client, uid string) (*Message, bool) {
 	h.mu.Lock()
 	c.mu.Lock()
-	cs, ok := c.remote[uid]
-	delete(c.remote, uid)
+	ok := h.dropRemote(c, uid)
 	c.mu.Unlock()
-	if h.byUID[uid] == c {
-		delete(h.byUID, uid)
-	}
-	if ok && cs != "" && h.byCallsign[cs] == c {
-		delete(h.byCallsign, cs)
-	}
 	h.mu.Unlock()
-	last := h.CachedEvent(uid)
+	last := h.CachedEvent(uid, c.sent)
 	if last == nil {
-		return nil, ok
+		return nil, ok && h.CachedEvent(uid, anyMessage) == nil
 	}
-	if last.Source != c {
-		return nil, false
-	}
-	h.forget(uid)
+	h.forget(last)
 	return last, true
 }
 
 func (h *Hub) Subscribe(buffer int, filter func(*Message) bool) *Subscriber {
-	s := &Subscriber{C: make(chan *Message, buffer), filter: filter}
+	s := &Subscriber{Queue: memory.NewQueue[*Message](memory.Waiting, buffer), filter: filter}
 	h.smu.Lock()
 	h.subs[s] = struct{}{}
 	h.smu.Unlock()
@@ -303,6 +292,7 @@ func (h *Hub) Unsubscribe(s *Subscriber) {
 	h.smu.Lock()
 	delete(h.subs, s)
 	h.smu.Unlock()
+	s.Close()
 }
 
 func (h *Hub) notifySubs(m *Message) {
@@ -312,9 +302,7 @@ func (h *Hub) notifySubs(m *Message) {
 		if s.filter != nil && !s.filter(m) {
 			continue
 		}
-		select {
-		case s.C <- m:
-		default:
+		if !s.Offer(m) {
 			s.drops.Add(1)
 		}
 	}
@@ -331,10 +319,11 @@ func (h *Hub) Identify(c *Client, m *Message) {
 	h.mu.Lock()
 	c.mu.Lock()
 	if c.Relay {
-		prev, known := c.remote[e.UID]
-		c.remote[e.UID] = callsign
+		known, isKnown := c.remote[e.UID]
+		prev := known.callsign
+		h.noteRemote(c, e.UID, callsign)
 		c.mu.Unlock()
-		if !known || prev != callsign || h.byUID[e.UID] != c {
+		if !isKnown || prev != callsign || h.byUID[e.UID] != c {
 			if prev != "" && prev != callsign && h.byCallsign[prev] == c {
 				delete(h.byCallsign, prev)
 			}
@@ -504,17 +493,15 @@ func recipients(e *cot.Event) (people, missions []cot.Dest) {
 	return people, missions
 }
 
-// mayClear reports whether a message reaches a group that receives the stored event it names.
-func mayClear(m, stored *Message) bool {
-	return stored != nil && (m.Everyone || stored.Everyone || m.Groups.Intersects(stored.Groups))
+// sharesGroups reports whether a message reaches a group that another one reached.
+func (m *Message) sharesGroups(other *Message) bool {
+	return m.Everyone || other.Everyone || m.Groups.Intersects(other.Groups)
 }
 
 func (h *Hub) clearStored(m *Message, uid string) {
 	h.cmu.Lock()
 	defer h.cmu.Unlock()
-	if mayClear(m, h.cache[uid]) {
-		delete(h.cache, uid)
-	}
+	h.cache.remove(uid, m.sharesGroups)
 }
 
 func (h *Hub) visible(c *Client, m *Message) bool {
@@ -588,54 +575,37 @@ func (h *Hub) remember(m *Message) {
 	}
 	h.cmu.Lock()
 	defer h.cmu.Unlock()
-	if _, ok := h.cache[e.UID]; !ok && len(h.cache) >= h.cacheLimit {
-		now := time.Now()
-		for k, v := range h.cache {
-			if v.Event.IsStale(now) {
-				delete(h.cache, k)
-			}
-		}
-		for k := range h.cache {
-			if len(h.cache) < h.cacheLimit {
-				break
-			}
-			delete(h.cache, k)
-		}
+	if h.cache.isFull() {
+		h.cache.removeStale(time.Now())
 	}
-	h.cache[e.UID] = m
+	if dropped := h.cache.put(m); len(dropped) > 0 {
+		h.log.Warn("dropped the oldest stored events because there are too many; raise limits.cacheLimit or give the server more memory",
+			"dropped", len(dropped), "left", h.cache.len())
+	}
 }
 
-func (h *Hub) forget(uid string) {
+// forget drops the stored event of a device that left, given the last message it sent.
+func (h *Hub) forget(last *Message) {
 	h.cmu.Lock()
-	delete(h.cache, uid)
+	h.cache.remove(last.Event.UID, last.Source.sent)
 	h.cmu.Unlock()
 }
 
 func (h *Hub) Cached() []*Message {
-	now := time.Now()
 	h.cmu.Lock()
-	out := make([]*Message, 0, len(h.cache))
-	for k, m := range h.cache {
-		if m.Event.IsStale(now) {
-			delete(h.cache, k)
-			continue
-		}
-		out = append(out, m)
-	}
+	h.cache.removeStale(time.Now())
+	out := h.cache.all()
 	h.cmu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].Received.Before(out[j].Received) })
 	return out
 }
 
-func (h *Hub) CachedEvent(uid string) *Message {
+// CachedEvent returns the newest event of a uid that is not out of date and matches, or nil.
+func (h *Hub) CachedEvent(uid string, matches func(*Message) bool) *Message {
+	now := time.Now()
 	h.cmu.Lock()
 	defer h.cmu.Unlock()
-	m := h.cache[uid]
-	if m != nil && m.Event.IsStale(time.Now()) {
-		delete(h.cache, uid)
-		return nil
-	}
-	return m
+	return h.cache.newest(uid, func(m *Message) bool { return !m.Event.IsStale(now) && matches(m) })
 }
 
 func (h *Hub) Replay(c *Client, mode string, limit int) int {
@@ -683,23 +653,16 @@ func (h *Hub) RepeatEmergencies() {
 func (h *Hub) Emergencies() []*Message {
 	h.emu.Lock()
 	defer h.emu.Unlock()
-	out := make([]*Message, 0, len(h.emergency))
-	for _, m := range h.emergency {
-		out = append(out, m)
-	}
-	return out
+	return h.emergency.all()
 }
 
 func (h *Hub) Prune() {
 	now := time.Now()
 	h.endAbandonedAlerts(now)
 	h.cmu.Lock()
-	for k, m := range h.cache {
-		if m.Event.IsStale(now) {
-			delete(h.cache, k)
-		}
-	}
+	h.cache.removeStale(now)
 	h.cmu.Unlock()
+	h.dropQuietRemotes(now)
 }
 
 func (h *Hub) View(c *Client) ClientView {
@@ -736,14 +699,11 @@ func (h *Hub) Contacts(visible func(c *Client, last *Message) bool) []ClientInfo
 	for _, c := range h.Clients() {
 		if c.Relay {
 			c.mu.Lock()
-			remote := make(map[string]string, len(c.remote))
-			for k, v := range c.remote {
-				remote[k] = v
-			}
+			remote := maps.Clone(c.remote)
 			c.mu.Unlock()
-			for uid, cs := range remote {
-				info := ClientInfo{UID: uid, Callsign: cs}
-				m := h.CachedEvent(uid)
+			for uid, contact := range remote {
+				info := ClientInfo{UID: uid, Callsign: contact.callsign}
+				m := h.CachedEvent(uid, c.sent)
 				if !visible(c, m) {
 					continue
 				}

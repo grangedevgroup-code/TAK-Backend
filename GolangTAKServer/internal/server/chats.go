@@ -1,11 +1,14 @@
 package server
 
 import (
+	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 )
 
@@ -29,7 +32,53 @@ func OpenChats(dataDir string) (*Chats, error) {
 	if err != nil {
 		return nil, err
 	}
+	db.Limit(memory.OfflineChatBytes)
 	return &Chats{db: db}, nil
+}
+
+// add keeps a message, for which whoever has the most waiting loses the oldest ones when there is no room, and returns how many went.
+func (c *Chats) add(sc StoredChat) (int, error) {
+	err := c.db.Put(sc.ID, sc)
+	if !errors.Is(err, store.ErrFull) {
+		return 0, err
+	}
+	dropped := c.makeRoom(max(memory.OfflineChatBytes()/shareFreed, storedCopies*int64(len(sc.XML))))
+	return dropped, c.db.Put(sc.ID, sc)
+}
+
+// storedCopies is how much longer a message can get when it is stored as JSON.
+const storedCopies = 3
+
+// makeRoom drops messages until this many bytes are free.
+func (c *Chats) makeRoom(wanted int64) int {
+	bySender := map[string][]StoredChat{}
+	bytes := map[string]int64{}
+	for _, sc := range c.db.All() {
+		bySender[sc.From] = append(bySender[sc.From], sc)
+		bytes[sc.From] += int64(len(sc.XML))
+	}
+	for _, chats := range bySender {
+		slices.SortFunc(chats, func(a, b StoredChat) int { return a.Created.Compare(b.Created) })
+	}
+	dropped := 0
+	for freed := int64(0); freed < wanted && len(bySender) > 0; dropped++ {
+		greatest, most := "", int64(-1)
+		for from, size := range bytes {
+			if size > most {
+				greatest, most = from, size
+			}
+		}
+		oldest := bySender[greatest][0]
+		c.db.Delete(oldest.ID)
+		freed += int64(len(oldest.XML))
+		bytes[greatest] -= int64(len(oldest.XML))
+		bySender[greatest] = bySender[greatest][1:]
+		if len(bySender[greatest]) == 0 {
+			delete(bySender, greatest)
+			delete(bytes, greatest)
+		}
+	}
+	return dropped
 }
 
 func (c *Chats) Close() { c.db.Close() }
@@ -76,9 +125,15 @@ func (s *Server) storeOffline(d cot.Dest, m *Message) {
 		Created:  time.Now().UTC(),
 		Expires:  time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour),
 	}
-	if err := s.chats.db.Put(sc.ID, sc); err == nil {
-		s.log.Info("message stored for offline recipient", "to", firstNonEmpty(d.Callsign, d.UID), "from", from)
+	dropped, err := s.chats.add(sc)
+	if dropped > 0 {
+		s.log.Warn("dropped the oldest chat messages for people who are not connected because too many are waiting", "dropped", dropped)
 	}
+	if err != nil {
+		s.log.Warn("a chat message for somebody who is not connected was not stored", "to", firstNonEmpty(d.Callsign, d.UID), "from", from, "err", err)
+		return
+	}
+	s.log.Info("message stored for offline recipient", "to", firstNonEmpty(d.Callsign, d.UID), "from", from)
 }
 
 func (s *Server) deliverStored(c *Client) {

@@ -5,17 +5,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
 const missionQueue = 100
 
 // hubPartner connects a pretend federate with its own identity and returns what is sent to it.
-func hubPartner(t *testing.T, s *Server, name string) (*Client, rolTarget, chan takproto.ROL) {
+func hubPartner(t *testing.T, s *Server, name string) (*Client, rolTarget, *memory.Queue[*memory.Packet]) {
 	t.Helper()
 	p := &fedPolicy{id: strings.ToLower(name), name: name, in: []string{"Blue", "Red"}, out: []string{"Blue", "Red"}, maxHops: 5, missionOn: true}
 	c := s.fedClient(KindFederation, name, "127.0.0.1:1", p)
-	out := make(chan takproto.ROL, missionQueue)
+	out := memory.NewQueue[*memory.Packet](memory.Waiting, missionQueue)
 	link := &fig2Link{c: c, allowed: s.dir.Names(c.OutMask()), rolOut: out, done: make(chan struct{}), node: name + "-node"}
 	s.fig2Out.Store(name, link)
 	return c, rolTarget{c: c, allowed: link.allowed, out: out, done: link.done, node: link.node}, out

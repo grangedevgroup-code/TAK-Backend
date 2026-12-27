@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/slowlink"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
@@ -393,9 +395,8 @@ func (pm *PeerManager) connect(ctx context.Context, l *peerLink) error {
 	defer conn.Close()
 	c := pm.newPeerClient(l, conn.RemoteAddr().String())
 	c.onClose = func() { conn.Close() }
-	bw := bufio.NewWriterSize(conn, linkBufferBytes)
+	bw := bufio.NewWriterSize(slowlink.Writer{Conn: conn, Silence: streamWriteTimeout}, linkBufferBytes)
 	write := func(b []byte) error {
-		conn.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 		if _, err := bw.Write(b); err != nil {
 			return err
 		}
@@ -419,6 +420,9 @@ func (pm *PeerManager) connect(ctx context.Context, l *peerLink) error {
 		pingEvery: pm.times.streamPing,
 		read: func(c *Client) error {
 			r := takproto.NewReader(conn, pm.s.Config().Limits.MaxMessageBytes)
+			c.reading = memory.Reading.Hold(false, c.Close)
+			defer c.reading.Close()
+			r.Memory = c.reading
 			for {
 				conn.SetReadDeadline(time.Now().Add(linkReadTimeout))
 				f, err := r.Next()
@@ -497,7 +501,11 @@ func (pm *PeerManager) sendEvents(ctx context.Context, l *peerLink, c *Client, t
 			err = t.ping()
 		case <-presence.C:
 			err = announce()
-		case m := <-c.out:
+		case <-c.out.Ready():
+			m, ok := c.out.Next()
+			if !ok {
+				continue
+			}
 			if m.ForceXML || m.SwitchProto {
 				continue
 			}
@@ -510,6 +518,10 @@ func (pm *PeerManager) sendEvents(ctx context.Context, l *peerLink, c *Client, t
 }
 
 func (s *Server) peerFrame(c *Client, f takproto.Frame) {
+	if err := c.reading.HoldDocument(f.Data, xmltree.ParsedBytes(f.Data)); err != nil {
+		s.log.Warn("message of a linked server dropped", "server", c.Name, "err", err)
+		return
+	}
 	var e *cot.Event
 	var err error
 	if f.Proto {
@@ -561,6 +573,9 @@ func (pm *PeerManager) connectWS(ctx context.Context, l *peerLink, u *url.URL) e
 	defer conn.CloseNow()
 	conn.MaxMessage = int64(pm.s.Config().Limits.MaxMessageBytes)
 	c := pm.newPeerClient(l, u.Host)
+	c.reading = memory.Reading.Hold(false, c.Close)
+	defer c.reading.Close()
+	conn.Memory = c.reading
 	c.onClose = func() { conn.CloseNow() }
 	return pm.carry(ctx, l, c, linkTransport{
 		write:     conn.WriteBinary,
@@ -600,7 +615,11 @@ func (pm *PeerManager) connectUDP(ctx context.Context, l *peerLink, u *url.URL) 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case m := <-c.out:
+		case <-c.out.Ready():
+			m, ok := c.out.Next()
+			if !ok {
+				continue
+			}
 			if m.ForceXML || m.SwitchProto {
 				continue
 			}

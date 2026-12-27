@@ -103,7 +103,11 @@ func TestPackagesAndProfilesNameTheWebAndEnrollmentPorts(t *testing.T) {
 		}
 		check(string(kind), data)
 	}
-	profile, err := s.buildProfile(httptest.NewRequest("GET", "/Marti/api/tls/profile/enrollment", nil), true, 0)
+	entries, err := s.buildProfile(httptest.NewRequest("GET", "/Marti/api/tls/profile/enrollment", nil), true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := buildZip(entries)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -188,9 +188,9 @@ func (s *Server) ftsGetGeoObjects(w http.ResponseWriter, r *http.Request) {
 	attitude := ftsAttitude[strings.ToLower(q.Get("attitude"))]
 	id := identityOf(r)
 	out := []map[string]any{}
-	for _, m := range s.hub.Cached() {
+	for _, m := range s.newestVisible(id, s.hub.Cached()) {
 		e := m.Event
-		if !strings.HasPrefix(e.Type, "a-") || !s.messageVisible(id, m) {
+		if !strings.HasPrefix(e.Type, "a-") {
 			continue
 		}
 		if attitude != "" && (len(e.Type) < 3 || e.Type[2:3] != attitude) {
@@ -387,7 +387,7 @@ func (s *Server) ftsEmergencyDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, alert := range s.hub.Emergencies() {
-		if alert.Event.UID == uid && !s.mayCancelAlert(identityOf(r), alert) {
+		if alert.Event.UID == uid && s.messageVisible(identityOf(r), alert) && !s.mayCancelAlert(identityOf(r), alert) {
 			writeText(w, http.StatusForbidden, "only the sender or an administrator can cancel this alert")
 			return
 		}
@@ -625,14 +625,13 @@ func (s *Server) ftsClients(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ftsRecent(w http.ResponseWriter, r *http.Request) {
-	id := identityOf(r)
-	out := []eventView{}
-	for _, m := range s.hub.Cached() {
-		if s.messageVisible(id, m) {
-			out = append(out, viewOf(m, true))
+	writeJSONList(w, func(yield func(eventView) bool) {
+		for m := range s.visibleMessages(r, s.hub.Cached()) {
+			if !yield(viewOf(m, true)) {
+				return
+			}
 		}
-	}
-	writeJSON(w, http.StatusOK, out)
+	})
 }
 
 func (s *Server) ftsURL(w http.ResponseWriter, r *http.Request) {

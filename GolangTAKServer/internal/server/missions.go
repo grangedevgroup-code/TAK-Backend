@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/xmltree"
 )
@@ -118,6 +120,15 @@ type MissionChange struct {
 	MapLayer   *MapLayer    `json:"mapLayer,omitempty"`
 }
 
+// isListed reports whether clients are told of a change, which has to be of a kind they know and within the times asked for.
+func (c MissionChange) isListed(since, until time.Time) bool {
+	switch c.Type {
+	case "CREATE_MISSION", "DELETE_MISSION", "ADD_CONTENT", "REMOVE_CONTENT", "CREATE_DATA_FEED", "DELETE_DATA_FEED":
+		return (since.IsZero() || !c.Time.Before(since)) && (until.IsZero() || !c.Time.After(until))
+	}
+	return false
+}
+
 type Mission struct {
 	Name           string            `json:"name"`
 	GUID           string            `json:"guid"`
@@ -182,6 +193,8 @@ func (m *Mission) item(uid string) *MissionItem {
 type Missions struct {
 	db   *store.Collection[Mission]
 	cots *store.Collection[string]
+	// isFull means that the last object got no copy because there are too many.
+	isFull atomic.Bool
 }
 
 func OpenMissions(dataDir string) (*Missions, error) {
@@ -193,6 +206,7 @@ func OpenMissions(dataDir string) (*Missions, error) {
 	if err != nil {
 		return nil, err
 	}
+	cots.Limit(memory.MissionCopiesBytes)
 	return &Missions{db: db, cots: cots}, nil
 }
 
@@ -244,8 +258,26 @@ var errMissionNotFound = errors.New("mission not found")
 
 func cotKey(mission, uid string) string { return mission + "\x00" + uid }
 
+// SetCoT keeps a copy of an object in a mission, or none when there is no room, so that nobody gets an outdated one.
 func (ms *Missions) SetCoT(mission, uid string, xml []byte) error {
-	return ms.cots.Put(cotKey(mission, uid), string(xml))
+	err := ms.cots.Put(cotKey(mission, uid), string(xml))
+	if errors.Is(err, store.ErrFull) {
+		return errors.Join(err, ms.cots.Delete(cotKey(mission, uid)))
+	}
+	return err
+}
+
+// keepMissionCopy saves the newest event of an object for people who open the mission later.
+func (s *Server) keepMissionCopy(mission, uid string, xml []byte) {
+	err := s.missions.SetCoT(mission, uid, xml)
+	isFull := errors.Is(err, store.ErrFull)
+	wasFull := s.missions.isFull.Swap(isFull)
+	switch {
+	case isFull && !wasFull:
+		s.log.Warn("missions keep no more copies of objects, so those come from history; delete old missions or give the server more memory", "mission", mission, "uid", uid)
+	case err != nil && !isFull:
+		s.log.Error("could not save a mission's copy of an object", "mission", mission, "uid", uid, "err", err)
+	}
 }
 
 func (ms *Missions) CoT(mission, uid string) (string, bool) { return ms.cots.Get(cotKey(mission, uid)) }
@@ -330,7 +362,6 @@ func (s *Server) changeJSON(m Mission, c MissionChange) map[string]any {
 	out := map[string]any{
 		"isFederatedChange": false,
 		"type":              c.Type,
-		"contentUid":        c.ContentUID,
 		"missionName":       m.Name,
 		"missionGuid":       m.GUID,
 		"timestamp":         isoTime(c.Time),
@@ -349,6 +380,9 @@ func (s *Server) changeJSON(m Mission, c MissionChange) map[string]any {
 	}
 	if c.MapLayer != nil {
 		out["mapLayer"] = c.MapLayer
+	}
+	if c.ContentUID != "" && c.Resource == nil && c.Feed == nil && c.MapLayer == nil {
+		out["contentUid"] = c.ContentUID
 	}
 	return out
 }
@@ -418,15 +452,11 @@ func (s *Server) missionJSON(m Mission, o missionOpts) map[string]any {
 		out["parentMission"] = m.Parent
 	}
 	if o.changes {
-		var ch []map[string]any
+		ch := []map[string]any{}
 		for _, c := range m.Changes {
-			if (!o.since.IsZero() && c.Time.Before(o.since)) || (!o.until.IsZero() && c.Time.After(o.until)) {
-				continue
+			if c.isListed(o.since, o.until) {
+				ch = append(ch, s.changeJSON(m, c))
 			}
-			ch = append(ch, s.changeJSON(m, c))
-		}
-		if ch == nil {
-			ch = []map[string]any{}
 		}
 		out["missionChanges"] = ch
 	}
@@ -978,18 +1008,21 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected JSON with hashes and/or uids"})
 		return
 	}
-	id := identityOf(r)
 	creator := s.callerUID(r)
 	var newRes []Resource
 	var newItems []MissionItem
-	copies := s.missionCopies(id, body.UIDs)
+	copies, err := s.missionCopies(r, body.UIDs)
+	if err != nil {
+		apiError(w, http.StatusServiceUnavailable, err)
+		return
+	}
 	for _, h := range body.Hashes {
 		if _, ok := s.visibleFile(identityOf(r), h); !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no file with hash " + h})
 			return
 		}
 	}
-	m, err := s.missions.Update(m.Name, func(x *Mission) error {
+	m, err = s.missions.Update(m.Name, func(x *Mission) error {
 		for _, h := range body.Hashes {
 			res, _ := s.visibleFile(identityOf(r), h)
 			if slices.ContainsFunc(x.Contents, func(c MissionContent) bool { return c.Hash == res.Hash }) {
@@ -1020,10 +1053,8 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, it := range newItems {
-		if e := copies[it.UID]; e != nil {
-			if err := s.missions.SetCoT(m.Name, it.UID, e.XML()); err != nil {
-				s.log.Error("could not save a mission's copy of an object", "mission", m.Name, "uid", it.UID, "err", err)
-			}
+		if xml := copies[it.UID]; xml != nil {
+			s.keepMissionCopy(m.Name, it.UID, xml)
 		}
 	}
 	for _, res := range newRes {
@@ -1036,34 +1067,36 @@ func (s *Server) missionContentsAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 // newMissionItem describes an object for a mission, with details from its newest event when there is one.
-func newMissionItem(uid, creator string, e *cot.Event) MissionItem {
+func newMissionItem(uid, creator string, xml []byte) MissionItem {
 	it := MissionItem{UID: uid, CreatorUID: creator, Added: time.Now().UTC()}
-	if e != nil {
+	if e, err := cot.Parse(xml); err == nil {
 		fillItem(&it, e)
 	}
 	return it
 }
 
 // missionCopies returns the newest events of objects from live traffic or else history, without those sent to named people because a mission shows its objects to all its members.
-func (s *Server) missionCopies(id *Identity, uids []string) map[string]*cot.Event {
-	out := map[string]*cot.Event{}
+func (s *Server) missionCopies(r *http.Request, uids []string) (map[string][]byte, error) {
+	id := identityOf(r)
+	out := map[string][]byte{}
 	var stored []string
 	for _, uid := range uids {
 		if live := s.visibleEvent(id, uid); live != nil && !live.direct {
-			out[uid] = live.Event
+			out[uid] = live.XML()
 		} else {
 			stored = append(stored, uid)
 		}
 	}
 	if len(stored) == 0 {
-		return out
+		return out, nil
 	}
 	mayRead := s.historyFilter(id)
 	forEverybodyInAGroup := func(a historyAudience) bool { return !a.direct && (mayRead == nil || mayRead(a)) }
-	for _, e := range s.history.Query(historyQuery{UIDs: stored, Latest: true, Can: forEverybodyInAGroup}) {
-		out[e.UID] = e
+	found, err := s.history.Query(historyQuery{UIDs: stored, Latest: true, Can: forEverybodyInAGroup, Memory: requestMemoryOf(r.Context())})
+	for _, hit := range found.hits {
+		out[hit.uid] = []byte(hit.xml)
 	}
-	return out
+	return out, err
 }
 
 func fillItem(it *MissionItem, e *cot.Event) {
@@ -1185,40 +1218,21 @@ func (s *Server) missionContentsPackage(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{s.missionJSON(m, missionOpts{})}))
 }
 
+// missionChanges lists the newest change first, with only the latest one of each item unless every step is asked for.
 func (s *Server) missionChanges(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.loadMission(w, r)
 	if !ok {
 		return
 	}
 	since, until := timeWindow(r)
-	squashed := boolParam(r, "squashed")
-	var list []MissionChange
-	for _, c := range m.Changes {
-		if (!since.IsZero() && c.Time.Before(since)) || (!until.IsZero() && c.Time.After(until)) {
+	showsEveryStep := strings.EqualFold(r.URL.Query().Get("squashed"), "false")
+	seen := map[string]bool{}
+	data := []map[string]any{}
+	for _, c := range slices.Backward(m.Changes) {
+		if !c.isListed(since, until) || (!showsEveryStep && seen[c.ContentUID]) {
 			continue
 		}
-		list = append(list, c)
-	}
-	if squashed {
-		seen := map[string]int{}
-		var out []MissionChange
-		for _, c := range list {
-			k := c.ContentUID
-			if k == "" {
-				out = append(out, c)
-				continue
-			}
-			if i, ok := seen[k]; ok {
-				out[i] = c
-				continue
-			}
-			seen[k] = len(out)
-			out = append(out, c)
-		}
-		list = out
-	}
-	data := make([]map[string]any, 0, len(list))
-	for _, c := range list {
+		seen[c.ContentUID] = c.ContentUID != ""
 		data = append(data, s.changeJSON(m, c))
 	}
 	writeJSON(w, http.StatusOK, s.envelope("MissionChange", data))
@@ -1910,19 +1924,17 @@ func (s *Server) missionExternalData(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.envelope("Mission", []any{s.missionJSON(m, missionOpts{})}))
 }
 
-func (s *Server) missionArchive(w http.ResponseWriter, r *http.Request) {
+func (s *Server) missionArchiveGet(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.loadMission(w, r)
 	if !ok {
 		return
 	}
-	data, err := s.missionArchiveBytes(m, identityOf(r))
+	entries, err := s.missionArchive(r, m)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		apiError(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+safeFileName(m.Name)+`.zip"`)
-	w.Write(data)
+	s.answerZip(w, r, safeFileName(m.Name)+".zip", entries)
 }
 
 func (s *Server) missionEvent(m Mission, cotType, msgType, author string) *cot.Event {
@@ -2155,7 +2167,7 @@ func (s *Server) onMissionCoT(msg *Message, missions []cot.Dest) {
 		if err != nil {
 			s.log.Error("could not save an object in a mission", "mission", m.Name, "uid", e.UID, "err", err)
 		}
-		s.missions.SetCoT(m.Name, e.UID, msg.XML())
+		s.keepMissionCopy(m.Name, e.UID, msg.XML())
 		s.deliverToSubscribers(m, msg, "")
 		if added != nil {
 			s.notifyMissionChange(m, "ADD_CONTENT", sender, nil, added)

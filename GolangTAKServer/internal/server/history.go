@@ -2,12 +2,12 @@ package server
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,11 +18,14 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 const (
 	historyQueue   = 8192
 	maxTrackedUIDs = 20000
+	// maxAudiences is how many different sets of groups the track of one object is kept for.
+	maxAudiences = 16
 )
 
 type TrackPoint struct {
@@ -78,14 +81,15 @@ func (s *Server) historyFilter(id *Identity) historyFilter {
 
 type History struct {
 	dir     string
-	ch      chan *Message
+	ch      *memory.Queue[*Message]
 	mu      sync.Mutex
 	day     string
 	f       *os.File
 	w       *bufio.Writer
 	failing bool
 	tmu     sync.RWMutex
-	tracks  map[string]*track
+	// tracks has one track of a uid for each audience it was sent to, so nobody sees where it was among other people.
+	tracks  map[string][]*track
 	Dropped atomic.Uint64
 	Written atomic.Uint64
 	done    chan struct{}
@@ -101,8 +105,8 @@ func OpenHistory(dir string) (*History, error) {
 	}
 	return &History{
 		dir:    dir,
-		ch:     make(chan *Message, historyQueue),
-		tracks: map[string]*track{},
+		ch:     memory.NewQueue[*Message](memory.Waiting, historyQueue),
+		tracks: map[string][]*track{},
 		done:   make(chan struct{}),
 		log:    slog.Default(),
 	}, nil
@@ -113,9 +117,7 @@ func (h *History) Record(m *Message) {
 	if e.IsControl() && !e.IsDelete() {
 		return
 	}
-	select {
-	case h.ch <- m:
-	default:
+	if !h.ch.Offer(m) {
 		h.Dropped.Add(1)
 	}
 }
@@ -127,18 +129,16 @@ func (h *History) Run(stop <-chan struct{}) {
 	for {
 		select {
 		case <-stop:
-			for {
-				select {
-				case m := <-h.ch:
-					h.write(m)
-				default:
-					h.flush()
-					h.closeFile()
-					return
-				}
+			for m, ok := h.ch.Next(); ok; m, ok = h.ch.Next() {
+				h.write(m)
 			}
-		case m := <-h.ch:
-			h.write(m)
+			h.flush()
+			h.closeFile()
+			return
+		case <-h.ch.Ready():
+			if m, ok := h.ch.Next(); ok {
+				h.write(m)
+			}
 		case <-tick.C:
 			h.flush()
 		}
@@ -223,24 +223,19 @@ func (h *History) addPoint(e *cot.Event, groups []string, all bool) {
 	}
 	p := TrackPoint{Time: e.Time, Lat: e.Point.Lat, Lon: e.Point.Lon, Hae: e.Point.Hae, Speed: sp, Course: co}
 	h.tmu.Lock()
-	t := h.tracks[e.UID]
+	defer h.tmu.Unlock()
+	t := h.trackFor(e.UID, groups, all)
 	if t == nil {
-		if len(h.tracks) > maxTrackedUIDs {
-			h.tmu.Unlock()
-			return
-		}
-		t = &track{}
-		h.tracks[e.UID] = t
+		return
 	}
 	if cs := e.Callsign(); cs != "" {
 		t.callsign = cs
 	}
 	t.typ = e.Type
-	t.groups, t.all, t.heard = groups, all, time.Now()
+	t.heard = time.Now()
 	if n := len(t.points); n > 0 {
 		last := t.points[n-1]
 		if last.Lat == p.Lat && last.Lon == p.Lon && p.Time.Sub(last.Time) < time.Minute {
-			h.tmu.Unlock()
 			return
 		}
 	}
@@ -248,23 +243,49 @@ func (h *History) addPoint(e *cot.Event, groups []string, all bool) {
 	if len(t.points) > trackLimit {
 		t.points = append(t.points[:0:0], t.points[len(t.points)-trackLimit:]...)
 	}
-	h.tmu.Unlock()
+}
+
+// trackFor finds or starts the track of a uid for an audience, or returns nil when there are too many objects. The lock is held.
+func (h *History) trackFor(uid string, groups []string, all bool) *track {
+	tracks := h.tracks[uid]
+	for _, t := range tracks {
+		if t.all == all && slices.Equal(t.groups, groups) {
+			return t
+		}
+	}
+	if len(tracks) == 0 && len(h.tracks) > maxTrackedUIDs {
+		return nil
+	}
+	if len(tracks) == maxAudiences {
+		oldest := slices.MinFunc(tracks, func(a, b *track) int { return a.heard.Compare(b.heard) })
+		tracks = slices.DeleteFunc(tracks, func(t *track) bool { return t == oldest })
+	}
+	t := &track{groups: groups, all: all}
+	h.tracks[uid] = append(tracks, t)
+	return t
 }
 
 func (h *History) Track(uid string, since time.Time, can historyFilter) (string, []TrackPoint) {
 	h.tmu.RLock()
 	defer h.tmu.RUnlock()
-	t := h.tracks[uid]
-	if t == nil || (can != nil && !can(historyAudience{groups: t.groups, everyone: t.all})) {
-		return "", nil
-	}
+	var callsign string
+	var heard time.Time
 	var out []TrackPoint
-	for _, p := range t.points {
-		if p.Time.After(since) {
-			out = append(out, p)
+	for _, t := range h.tracks[uid] {
+		if can != nil && !can(historyAudience{groups: t.groups, everyone: t.all}) {
+			continue
+		}
+		if !t.heard.Before(heard) {
+			callsign, heard = t.callsign, t.heard
+		}
+		for _, p := range t.points {
+			if p.Time.After(since) {
+				out = append(out, p)
+			}
 		}
 	}
-	return t.callsign, out
+	slices.SortStableFunc(out, func(a, b TrackPoint) int { return a.Time.Compare(b.Time) })
+	return callsign, out
 }
 
 func (h *History) flush() {
@@ -326,129 +347,6 @@ func (h *History) days(start, end time.Time) []string {
 	return out
 }
 
-type historyQuery struct {
-	UID    string
-	UIDs   []string
-	Type   string
-	Start  time.Time
-	End    time.Time
-	Limit  int
-	Latest bool
-	Can    historyFilter
-	Want   func(*cot.Event) bool
-}
-
-// Query returns stored events in the order they arrived, or the newest event of each object, up to the limit.
-func (h *History) Query(q historyQuery) []*cot.Event {
-	h.flush()
-	files := h.days(q.Start, q.End)
-	if q.Latest {
-		return h.newestOfEach(files, q)
-	}
-	var out []*cot.Event
-	for _, name := range files {
-		h.readDay(name, q, func(e *cot.Event) {
-			out = append(out, e)
-			if q.Limit > 0 && len(out) >= 2*q.Limit {
-				out = lastEvents(out, q.Limit)
-			}
-		})
-	}
-	return lastEvents(out, q.Limit)
-}
-
-func (h *History) newestOfEach(files []string, q historyQuery) []*cot.Event {
-	found := map[string]*cot.Event{}
-	for _, name := range slices.Backward(files) {
-		day := map[string]*cot.Event{}
-		h.readDay(name, q, func(e *cot.Event) { day[e.UID] = e })
-		for uid, e := range day {
-			if found[uid] == nil {
-				found[uid] = e
-			}
-		}
-		if wanted := len(q.wanted()); wanted > 0 && len(found) == wanted {
-			break
-		}
-	}
-	out := slices.SortedFunc(maps.Values(found), func(a, b *cot.Event) int { return a.Time.Compare(b.Time) })
-	return lastEvents(out, q.Limit)
-}
-
-// lastEvents returns the end of a list, or all of it when the limit is 0.
-func lastEvents(events []*cot.Event, limit int) []*cot.Event {
-	if limit <= 0 || len(events) <= limit {
-		return events
-	}
-	return slices.Delete(events, 0, len(events)-limit)
-}
-
-// readDay passes on the events of one history file that answer the query.
-func (h *History) readDay(name string, q historyQuery, visit func(*cot.Event)) {
-	f, err := os.Open(filepath.Join(h.dir, name))
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	wanted := q.wanted()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 16<<20)
-	for sc.Scan() {
-		if len(wanted) > 0 && !wanted[storedUID(sc.Bytes())] {
-			continue
-		}
-		if e := q.match(sc.Bytes()); e != nil {
-			visit(e)
-		}
-	}
-	if err := sc.Err(); err != nil {
-		h.log.Warn("a history file could not be read to the end, so results from that day may be missing", "file", name, "err", err)
-	}
-}
-
-// wanted returns the uids a query asks for as they are written in history files, or nothing when it asks for all.
-func (q historyQuery) wanted() map[string]bool {
-	out := make(map[string]bool, len(q.UIDs)+1)
-	for _, uid := range q.UIDs {
-		out[mustJSON(uid)] = true
-	}
-	if q.UID != "" {
-		out[mustJSON(q.UID)] = true
-	}
-	return out
-}
-
-// storedUID cuts the uid out of a stored line, which is much faster than decoding the whole line.
-func storedUID(line []byte) string {
-	_, rest, _ := bytes.Cut(line, []byte(`,"u":`))
-	uid, _, _ := bytes.Cut(rest, []byte(`,"y":`))
-	return string(uid)
-}
-
-// match returns the event of a stored line, or nil when the line does not answer the query.
-func (q historyQuery) match(line []byte) *cot.Event {
-	var hl historyLine
-	if json.Unmarshal(line, &hl) != nil || !strings.HasPrefix(hl.Y, q.Type) {
-		return nil
-	}
-	t, _ := cot.ParseTime(hl.T)
-	if (!q.Start.IsZero() && t.Before(q.Start)) || (!q.End.IsZero() && t.After(q.End)) {
-		return nil
-	}
-	e, err := cot.Parse([]byte(hl.X))
-	if err != nil {
-		return nil
-	}
-	direct := hl.D || slices.ContainsFunc(e.Dests(), toPerson)
-	if q.Can != nil && !q.Can(historyAudience{groups: hl.G, everyone: hl.A, direct: direct, readers: hl.R}) {
-		return nil
-	}
-	if q.Want != nil && !q.Want(e) {
-		return nil
-	}
-	return e
-}
-
 func mustJSON(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
@@ -484,7 +382,10 @@ const trackMemory = 7 * 24 * time.Hour
 func (h *History) forgetOldTracks() {
 	h.tmu.Lock()
 	defer h.tmu.Unlock()
-	maps.DeleteFunc(h.tracks, func(_ string, t *track) bool { return time.Since(t.heard) > trackMemory })
+	for uid, tracks := range h.tracks {
+		h.tracks[uid] = slices.DeleteFunc(tracks, func(t *track) bool { return time.Since(t.heard) > trackMemory })
+	}
+	maps.DeleteFunc(h.tracks, func(_ string, tracks []*track) bool { return len(tracks) == 0 })
 }
 
 func (h *History) Usage() (int64, int) {
@@ -503,54 +404,54 @@ func (h *History) Usage() (int64, int) {
 
 func kmlEscape(s string) string { return xmlEscapeASCII(s) }
 
-func (s *Server) tracksKML(uids []string, start, end time.Time, can historyFilter) string {
-	var b strings.Builder
+// writeTracksKML writes the paths of objects as one map file.
+func (s *Server) writeTracksKML(w http.ResponseWriter, r *http.Request, uids []string, start, end time.Time) {
+	can := s.historyFilter(identityOf(r))
+	b := bufio.NewWriter(w)
+	defer b.Flush()
 	b.WriteString(
 		`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"><Document><name>`,
 	)
 	b.WriteString(kmlEscape(s.Config().Name + " tracks"))
 	b.WriteString(`</name>`)
 	for _, uid := range uids {
-		var pts []TrackPoint
-		callsign := uid
-		if !start.IsZero() || !end.IsZero() {
-			for _, e := range s.history.Query(historyQuery{UID: uid, Start: start, End: end, Limit: 100000, Can: can}) {
-				if e.Callsign() != "" {
-					callsign = e.Callsign()
-				}
-				pts = append(pts, TrackPoint{Time: e.Time, Lat: e.Point.Lat, Lon: e.Point.Lon, Hae: e.Point.Hae})
-			}
-		} else {
-			cs, p := s.history.Track(uid, time.Time{}, can)
-			pts = p
-			if cs != "" {
-				callsign = cs
-			}
-		}
-		if len(pts) == 0 {
+		callsign, points := s.trackBetween(r, uid, start, end, can)
+		if len(points) == 0 {
 			continue
 		}
 		b.WriteString(`<Placemark><name>` + kmlEscape(callsign) + `</name><gx:Track>`)
-		for _, p := range pts {
+		for _, p := range points {
 			b.WriteString(`<when>` + cot.FormatTime(p.Time) + `</when>`)
 		}
-		for _, p := range pts {
+		for _, p := range points {
 			hae := p.Hae
 			if hae >= cot.Unknown {
 				hae = 0
 			}
-			b.WriteString(
-				`<gx:coord>` + cot.FormatFloat(
-					p.Lon,
-				) + ` ` + cot.FormatFloat(
-					p.Lat,
-				) + ` ` + cot.FormatFloat(
-					hae,
-				) + `</gx:coord>`,
-			)
+			b.WriteString(`<gx:coord>` + cot.FormatFloat(p.Lon) + ` ` + cot.FormatFloat(p.Lat) + ` ` + cot.FormatFloat(hae) + `</gx:coord>`)
 		}
 		b.WriteString(`</gx:Track></Placemark>`)
 	}
 	b.WriteString(`</Document></kml>`)
-	return b.String()
+}
+
+// maxTrackPoints is how many positions of one object a map file has at most.
+const maxTrackPoints = 100000
+
+// trackBetween returns the name and path of an object, from history when a time is given and else from memory.
+func (s *Server) trackBetween(r *http.Request, uid string, start, end time.Time, can historyFilter) (string, []TrackPoint) {
+	callsign := uid
+	if start.IsZero() && end.IsZero() {
+		known, points := s.history.Track(uid, time.Time{}, can)
+		return firstNonEmpty(known, callsign), points
+	}
+	var points []TrackPoint
+	s.history.Each(historyQuery{UID: uid, Start: start, End: end, Can: can, Memory: requestMemoryOf(r.Context())}, func(e *cot.Event) {
+		callsign = firstNonEmpty(e.Callsign(), callsign)
+		if len(points) == maxTrackPoints {
+			points = slices.Delete(points, 0, maxTrackPoints/2)
+		}
+		points = append(points, TrackPoint{Time: e.Time, Lat: e.Point.Lat, Lon: e.Point.Lon, Hae: e.Point.Hae})
+	})
+	return callsign, points
 }

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/store"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
@@ -72,7 +73,7 @@ type clusterLink struct {
 	node string
 	name string
 	url  string
-	out  chan []byte
+	out  *memory.Queue[*memory.Packet]
 	// bulk carries the first full copy, so it cannot crowd out live traffic.
 	bulk   chan []byte
 	client *Client
@@ -369,17 +370,25 @@ func (s *Server) clusterSnapshot(l *clusterLink) {
 	l.sendBulk(clusterMsg{T: "synced"})
 }
 
-func (l *clusterLink) send(m clusterMsg) bool { return l.queue(l.out, m) }
+func (l *clusterLink) send(m clusterMsg) bool {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return true
+	}
+	if !l.out.OfferWithin(memory.NewPacket(b), clusterQueueWait) {
+		return false
+	}
+	l.tx.Add(1)
+	return true
+}
 
-func (l *clusterLink) sendBulk(m clusterMsg) bool { return l.queue(l.bulk, m) }
-
-func (l *clusterLink) queue(to chan<- []byte, m clusterMsg) bool {
+func (l *clusterLink) sendBulk(m clusterMsg) bool {
 	b, err := json.Marshal(m)
 	if err != nil {
 		return true
 	}
 	select {
-	case to <- b:
+	case l.bulk <- b:
 		l.tx.Add(1)
 		return true
 	case <-l.done:
@@ -406,18 +415,23 @@ func (s *Server) clusterBroadcast(m clusterMsg, except *clusterLink) {
 		}
 	}
 	cs.mu.Unlock()
+	packet := memory.NewPacket(b)
 	for _, l := range links {
-		select {
-		case l.out <- b:
+		if l.out.Offer(packet) {
 			l.tx.Add(1)
-		default:
-			s.log.Warn("cluster link is too slow; dropping it", "node", l.name)
-			l.close()
+			continue
 		}
+		s.log.Warn("cluster link is too slow; dropping it", "node", l.name)
+		l.close()
 	}
 }
 
-func (l *clusterLink) close() { l.ended.Do(func() { close(l.done) }) }
+func (l *clusterLink) close() {
+	l.ended.Do(func() {
+		close(l.done)
+		l.out.Close()
+	})
+}
 
 func (s *Server) clusterFetchBlob(key string, raw []byte, del bool) {
 	if del {
@@ -526,13 +540,14 @@ func (s *Server) apiClusterBlob(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	data, err := s.res.blobs.Read(r.PathValue("hash"))
+	f, err := s.res.blobs.Open(r.PathValue("hash"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Write(data)
+	s.answerFile(w, r, f)
 }
 
 func (s *Server) apiClusterSocket(w http.ResponseWriter, r *http.Request) {
@@ -550,6 +565,8 @@ func (s *Server) apiClusterSocket(w http.ResponseWriter, r *http.Request) {
 func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL string) {
 	defer conn.CloseNow()
 	conn.MaxMessage = 64 << 20
+	conn.Memory = memory.Reading.Hold(false, func() { conn.CloseNow() })
+	defer conn.Memory.Close()
 	conn.WriteTimeout = clusterWriteTimeout
 	cfg := s.Config()
 	hello, _ := json.Marshal(clusterMsg{T: "hello", Node: cfg.NodeID, Name: cfg.Name, URL: s.nodeURL()})
@@ -568,7 +585,7 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 		node:   h.Node,
 		name:   firstNonEmpty(h.Name, h.Node),
 		url:    firstNonEmpty(h.URL, dialURL),
-		out:    make(chan []byte, clusterLinkQueue),
+		out:    memory.NewQueue[*memory.Packet](memory.Waiting, clusterLinkQueue),
 		bulk:   make(chan []byte),
 		since:  time.Now(),
 		dialer: dialer,
@@ -629,6 +646,9 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 		for {
 			_, data, err := conn.ReadMessage()
 			if err != nil {
+				if errors.Is(err, memory.ErrShort) {
+					s.log.Error("cluster link ended", "node", link.name, "err", err)
+				}
 				return
 			}
 			link.rx.Add(1)
@@ -657,8 +677,9 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 			if conn.Ping(nil) != nil {
 				return
 			}
-		case b := <-link.out:
-			if !write(b) {
+		case <-link.out.Ready():
+			b, ok := link.out.Next()
+			if ok && !write(b.Data) {
 				return
 			}
 		case b := <-link.bulk:
@@ -765,7 +786,11 @@ func (s *Server) clusterForward() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case m := <-sub.C:
+		case <-sub.Ready():
+			m, ok := sub.Next()
+			if !ok {
+				continue
+			}
 			if !s.clusterOn() || m.Event == nil {
 				continue
 			}

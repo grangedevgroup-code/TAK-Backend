@@ -156,7 +156,7 @@ func TestADSBFeedPublishes(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	if s.history.Written.Load() > 0 {
-		for _, ev := range s.history.Query(historyQuery{UID: "ICAO-C0FFEE"}) {
+		for _, ev := range storedEvents(t, s.history, historyQuery{UID: "ICAO-C0FFEE"}) {
 			t.Fatalf("feed event stored in history: %s", ev.UID)
 		}
 	}

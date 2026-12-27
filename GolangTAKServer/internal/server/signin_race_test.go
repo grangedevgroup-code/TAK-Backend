@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -110,6 +113,68 @@ func TestADeviceEndsWhenTheAccountChangesDuringTheSignIn(t *testing.T) {
 		if s.signIn(withPassword, id) == nil || !withPassword.IsClosed() {
 			t.Errorf("after %s the device signed in", name)
 		}
+	}
+}
+
+// changingWriter changes an account after a request was signed in and before its web connection is listed.
+type changingWriter struct {
+	http.ResponseWriter
+	change func()
+}
+
+func (w changingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.change()
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+
+func TestADeviceOnAWebSocketEndsWhenTheAccountChangesDuringTheSignIn(t *testing.T) {
+	changes := maps.Clone(endingChanges)
+	changes["nothing"] = func(*Server) error { return nil }
+	for name, change := range changes {
+		s := newTestServer(t, nil)
+		addMember(t, s, "blue", "Blue")
+		port := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.serveWebSocketPort(changingWriter{w, func() {
+				if err := change(s); err != nil {
+					t.Error(err)
+				}
+			}}, r)
+		}))
+		signIn := &websocket.DialOptions{Header: http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte("blue:blue-password"))}}}
+		conn, _, err := websocket.Dial(t.Context(), strings.Replace(port.URL, "http://", "ws://", 1), signIn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const stillOpen = 500 * time.Millisecond
+		conn.SetReadDeadline(time.Now().Add(stillOpen))
+		_, _, err = conn.ReadMessage()
+		var slow net.Error
+		isOpen := errors.As(err, &slow) && slow.Timeout()
+		if isOpen != (name == "nothing") {
+			t.Errorf("after %s the device is connected %v: %v", name, isOpen, err)
+		}
+		conn.CloseNow()
+		port.Close()
+	}
+}
+
+func TestAnOldPasswordEndsAlsoWhenItWasBeingChecked(t *testing.T) {
+	s := newTestServer(t, nil)
+	addMember(t, s, "blue", "Blue")
+	const address, changed = "192.0.2.1", "another-password"
+	if _, err := s.dir.CheckPassword(address, "blue", "blue-password"); err != nil {
+		t.Fatal(err)
+	}
+	checkedBefore := s.dir.verified["blue"]
+	if err := s.dir.SetPassword("blue", changed); err != nil {
+		t.Fatal(err)
+	}
+	s.dir.verified["blue"] = checkedBefore
+	if _, err := s.dir.CheckPassword(address, "blue", "blue-password"); err == nil {
+		t.Error("the old password still works")
+	}
+	if _, err := s.dir.CheckPassword(address, "blue", changed); err != nil {
+		t.Errorf("the new password was refused: %v", err)
 	}
 }
 

@@ -292,6 +292,7 @@ func (s *Server) pluginProxy(w http.ResponseWriter, r *http.Request) {
 			},
 			FlushInterval: 100 * time.Millisecond,
 		}
+		passOn(r)
 		r.Body = http.MaxBytesReader(w, r.Body, int64(s.Config().Limits.MaxUploadMB)<<20)
 		rp.ServeHTTP(w, r)
 	}

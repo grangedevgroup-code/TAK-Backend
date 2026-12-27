@@ -26,6 +26,21 @@ func testHistory(t *testing.T) (*History, *bytes.Buffer) {
 	return h, logs
 }
 
+func TestAHistoryFileThatCannotBeOpenedIsReported(t *testing.T) {
+	h, logs := testHistory(t)
+	h.at("known", "a-f-G", 0, 1)
+	const damaged = "2020-01-01.jsonl"
+	if err := os.Symlink(damaged, filepath.Join(h.dir, damaged)); err != nil {
+		t.Skipf("this system makes no links without more rights: %v", err)
+	}
+	if got := uidsOf(storedEvents(t, h, historyQuery{})); !slices.Equal(got, []string{"known"}) {
+		t.Errorf("the other days gave %v", got)
+	}
+	if !strings.Contains(logs.String(), "could not be opened") || !strings.Contains(logs.String(), damaged) {
+		t.Errorf("nobody learns that a day is missing: %s", logs)
+	}
+}
+
 // at stores an event that arrived some time ago.
 func (h *History) at(uid, typ string, ago time.Duration, lat float64) {
 	e := cot.New(uid, typ, "m-g", time.Minute)
@@ -34,6 +49,16 @@ func (h *History) at(uid, typ string, ago time.Duration, lat float64) {
 	m := NewMessage(e, nil, nil)
 	m.Everyone, m.Received = true, e.Time
 	h.write(m)
+}
+
+// storedEvents searches the history and parses everything that was found.
+func storedEvents(t *testing.T, h *History, q historyQuery) []*cot.Event {
+	t.Helper()
+	found, err := h.Query(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.Collect(found.All())
 }
 
 func uidsOf(events []*cot.Event) []string {
@@ -63,7 +88,7 @@ func TestHistoryIsSavedAgainAfterAFailedWrite(t *testing.T) {
 	f.WriteString(`{"t":"cut o`)
 	f.Close()
 	h.at("after", "a-f-G", 0, 1)
-	if got := uidsOf(h.Query(historyQuery{})); !slices.Equal(got, []string{"before", "after"}) {
+	if got := uidsOf(storedEvents(t, h, historyQuery{})); !slices.Equal(got, []string{"before", "after"}) {
 		t.Errorf("the saved events are %v", got)
 	}
 	if !strings.Contains(logs.String(), "history is being saved again") {
@@ -74,7 +99,7 @@ func TestHistoryIsSavedAgainAfterAFailedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.at("nowhere", "a-f-G", 0, 1)
-	if h.Dropped.Load() != 2 || h.Query(historyQuery{}) != nil {
+	if h.Dropped.Load() != 2 || storedEvents(t, h, historyQuery{}) != nil {
 		t.Errorf("%d events were counted as lost without a folder", h.Dropped.Load())
 	}
 	if bytes, files := h.Usage(); bytes != 0 || files != 0 {
@@ -91,25 +116,25 @@ func TestQueriesReturnTheNewestMatches(t *testing.T) {
 	for i := range 5 {
 		h.at(fmt.Sprint("point-", i), "b-m-p", time.Second, 3)
 	}
-	latest := h.Query(historyQuery{Latest: true, Type: "a-"})
+	latest := storedEvents(t, h, historyQuery{Latest: true, Type: "a-"})
 	if got := uidsOf(latest); !slices.Equal(got, []string{"old", "moving"}) || latest[1].Point.Lat != 2 {
 		t.Errorf("the latest events are %v", got)
 	}
-	if one := h.Query(historyQuery{Latest: true, UID: "moving", Limit: 1}); len(one) != 1 || one[0].Point.Lat != 2 {
+	if one := storedEvents(t, h, historyQuery{Latest: true, UID: "moving", Limit: 1}); len(one) != 1 || one[0].Point.Lat != 2 {
 		t.Errorf("the latest event of one object is %v", one)
 	}
-	if got := uidsOf(h.Query(historyQuery{Limit: 2})); !slices.Equal(got, []string{"point-3", "point-4"}) {
+	if got := uidsOf(storedEvents(t, h, historyQuery{Limit: 2})); !slices.Equal(got, []string{"point-3", "point-4"}) {
 		t.Errorf("the last two events are %v", got)
 	}
 	wanted := func(e *cot.Event) bool { return e.Point.Lat == 1 }
-	if got := uidsOf(h.Query(historyQuery{Limit: 1, Want: wanted})); !slices.Equal(got, []string{"moving"}) {
+	if got := uidsOf(storedEvents(t, h, historyQuery{Limit: 1, Want: wanted})); !slices.Equal(got, []string{"moving"}) {
 		t.Errorf("a limited search found %v", got)
 	}
 	now := time.Now()
-	if got := uidsOf(h.Query(historyQuery{Start: now.Add(-3 * day), End: now.Add(-day / 2)})); !slices.Equal(got, []string{"old", "moving"}) {
+	if got := uidsOf(storedEvents(t, h, historyQuery{Start: now.Add(-3 * day), End: now.Add(-day / 2)})); !slices.Equal(got, []string{"old", "moving"}) {
 		t.Errorf("a search of two days found %v", got)
 	}
-	if got := uidsOf(h.Query(historyQuery{Start: now.Add(-time.Hour), UID: "old"})); got != nil {
+	if got := uidsOf(storedEvents(t, h, historyQuery{Start: now.Add(-time.Hour), UID: "old"})); got != nil {
 		t.Errorf("a search of the last hour found %v", got)
 	}
 	os.WriteFile(filepath.Join(h.dir, "notes.txt"), nil, 0o600)
@@ -141,13 +166,13 @@ func TestTracksAreShortenedAndForgotten(t *testing.T) {
 		t.Error("a track was shown to someone who may not see it")
 	}
 	h.at("silent", "a-f-G", 0, 1)
-	h.tracks["silent"].heard = time.Now().Add(-2 * trackMemory)
+	h.tracks["silent"][0].heard = time.Now().Add(-2 * trackMemory)
 	h.forgetOldTracks()
 	if len(h.tracks) != 1 || h.tracks["runner"] == nil {
 		t.Errorf("%d tracks are kept", len(h.tracks))
 	}
 	for i := range maxTrackedUIDs + 5 {
-		h.tracks[fmt.Sprint("other-", i)] = &track{}
+		h.tracks[fmt.Sprint("other-", i)] = []*track{{}}
 	}
 	before := len(h.tracks)
 	h.at("one-too-many", "a-f-G", 0, 1)
