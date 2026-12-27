@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -89,6 +90,32 @@ func (c *callTestConn) expectNone(kind string, wait time.Duration) {
 		case <-deadline:
 			return
 		}
+	}
+}
+
+func TestWhoeverLosesTheirNetworkLeavesTheCall(t *testing.T) {
+	s := newTestServer(t, nil)
+	s.webSockets.silence = 500 * time.Millisecond
+	ann, bob := dialCalls(t, s, "ann", []string{"Blue"}), dialCalls(t, s, "bob", []string{"Blue"})
+	listed := func() int {
+		s.calls.mu.Lock()
+		defer s.calls.mu.Unlock()
+		return len(s.calls.conns)
+	}
+	for range 8 {
+		time.Sleep(s.webSockets.silence / 4)
+		if err := errors.Join(ann.c.Ping(nil), bob.c.Ping(nil)); err != nil || listed() != 2 {
+			t.Fatalf("%d of 2 people are left although both answer: %v", listed(), err)
+		}
+	}
+	for range 8 {
+		time.Sleep(s.webSockets.silence / 4)
+		if err := ann.c.Ping(nil); err != nil {
+			t.Fatalf("whoever still answers was let go: %v", err)
+		}
+	}
+	if listed() != 1 {
+		t.Fatalf("%d people are listed after one went silent", listed())
 	}
 }
 

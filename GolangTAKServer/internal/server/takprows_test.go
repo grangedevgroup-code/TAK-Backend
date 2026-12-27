@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -55,6 +56,22 @@ func readTakProtoWS(t *testing.T, conn *websocket.Conn, uid string) {
 		}
 	}
 	t.Fatalf("no %s over /takproto/1", uid)
+}
+
+func TestAWebSocketDeviceThatOnlyListensStaysConnected(t *testing.T) {
+	s := newTestServer(t, func(c *Config) { c.AllowAnonymous, c.Limits.IdleTimeoutSec = true, 1 })
+	conn := dialTakProtoWS(t, s.Config().Ports.WebSocket, nil)
+	isConnected := func() bool {
+		return slices.ContainsFunc(s.hub.Clients(), func(c *Client) bool { return c.Kind == KindWebSocket })
+	}
+	waitFor(t, "the device to connect", 5*time.Second, isConnected)
+	for range 10 {
+		time.Sleep(200 * time.Millisecond)
+		if err := conn.Ping(nil); err != nil || !isConnected() {
+			t.Fatalf("a device that answers was let go: %v", err)
+		}
+	}
+	waitFor(t, "the device that went silent to leave", 5*time.Second, func() bool { return !isConnected() })
 }
 
 func TestTakProtoWebSocket(t *testing.T) {

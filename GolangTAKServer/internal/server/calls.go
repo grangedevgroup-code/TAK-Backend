@@ -345,6 +345,7 @@ func (s *Server) apiCallsSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeSocket()
 	conn.MaxMessage = 64 << 10
+	conn.ReadTimeout = s.webSockets.silence
 	c := &callConn{
 		id:     NewSecret(9),
 		user:   id.Name,

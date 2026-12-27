@@ -146,6 +146,18 @@ func TestAWebSocketLinkSignsInAndStaysOpen(t *testing.T) {
 	waitFor(t, "the link to notice", linkWait, func() bool { return linkStatus(s, "far").Attempts > 1 || linkStatus(s, "far").State == "waiting" })
 }
 
+func TestAWebSocketLinkToAQuietServerStaysOpen(t *testing.T) {
+	far := newTestServer(t, nil)
+	s := newTestServer(t, nil)
+	s.peers.times.webSocketPing, s.peers.times.silence = 50*time.Millisecond, 500*time.Millisecond
+	addPeer(t, s, PeerConfig{Name: "far", URL: "ws://127.0.0.1:" + itoa(far.Config().Ports.WebSocket) + "/", Enabled: true, NoPresence: true})
+	waitPeer(t, s, "far")
+	time.Sleep(3 * s.peers.times.silence)
+	if got := linkStatus(s, "far"); got.State != "connected" || got.Attempts != 1 {
+		t.Errorf("a server that answers every ping was let go: %+v", got)
+	}
+}
+
 func TestAChangedLinkSettingTakesEffect(t *testing.T) {
 	far := newTestServer(t, nil)
 	s := newTestServer(t, nil)

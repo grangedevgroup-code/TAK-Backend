@@ -16,13 +16,16 @@ type webSocket struct {
 	conn *websocket.Conn
 }
 
-// webSockets are the open web connections of signed-in users.
+// webSockets are the open web connections of signed-in users, and how long one that is pinged may stay silent.
 type webSockets struct {
-	mu   sync.Mutex
-	open map[*webSocket]bool
+	mu      sync.Mutex
+	open    map[*webSocket]bool
+	silence time.Duration
 }
 
-func newWebSockets() *webSockets { return &webSockets{open: map[*webSocket]bool{}} }
+func newWebSockets() *webSockets {
+	return &webSockets{open: map[*webSocket]bool{}, silence: wsSilenceLimit}
+}
 
 // closeWhere ends the connections whose user matches.
 func (ws *webSockets) closeWhere(matches func(*Identity) bool) {

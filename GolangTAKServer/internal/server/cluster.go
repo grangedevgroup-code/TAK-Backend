@@ -37,6 +37,7 @@ const (
 	clusterQueueWait     = 30 * time.Second
 	clusterWriteTimeout  = 30 * time.Second
 	clusterPingInterval  = 20 * time.Second
+	clusterSilenceLimit  = 3 * clusterPingInterval
 	clusterDialTimeout   = 20 * time.Second
 	clusterMaxRetryDelay = 30 * time.Second
 	clusterLinkQueue     = 8192
@@ -96,6 +97,7 @@ type clusterState struct {
 	applying sync.Mutex
 	dialErr  map[string]string
 	copying  chan struct{}
+	silence  time.Duration
 }
 
 type clusterMsg struct {
@@ -158,6 +160,7 @@ func (s *Server) openCluster() error {
 		links:    map[string]*clusterLink{},
 		dialErr:  map[string]string{},
 		copying:  make(chan struct{}, clusterFileCopies),
+		silence:  clusterSilenceLimit,
 	}
 	s.cluster = cs
 	d := s.dir
@@ -568,6 +571,7 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 	conn.Memory = memory.Reading.Hold(false, func() { conn.CloseNow() })
 	defer conn.Memory.Close()
 	conn.WriteTimeout = clusterWriteTimeout
+	conn.ReadTimeout = s.cluster.silence
 	cfg := s.Config()
 	hello, _ := json.Marshal(clusterMsg{T: "hello", Node: cfg.NodeID, Name: cfg.Name, URL: s.nodeURL()})
 	if err := conn.WriteText(string(hello)); err != nil {
@@ -648,6 +652,8 @@ func (s *Server) runClusterLink(conn *websocket.Conn, dialer bool, dialURL strin
 			if err != nil {
 				if errors.Is(err, memory.ErrShort) {
 					s.log.Error("cluster link ended", "node", link.name, "err", err)
+				} else if errors.Is(err, os.ErrDeadlineExceeded) {
+					s.log.Warn("cluster node went silent, so its link is ended and may be made again", "node", link.name, "silence", conn.ReadTimeout)
 				}
 				return
 			}

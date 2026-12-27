@@ -825,6 +825,7 @@ func (s *Server) apiStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer closeSocket()
+	conn.ReadTimeout = s.webSockets.silence
 	format := r.URL.Query().Get("format")
 	sub := s.hub.Subscribe(1024, func(m *Message) bool {
 		return s.messageVisible(id, m)

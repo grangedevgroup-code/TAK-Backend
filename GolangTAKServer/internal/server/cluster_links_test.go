@@ -12,6 +12,7 @@ import (
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/websocket"
 )
 
 func TestClusterCodesAreChecked(t *testing.T) {
@@ -74,6 +75,42 @@ func TestTwoNodesKeepOneLink(t *testing.T) {
 	if a.clusterHas(c.UID()) {
 		t.Error("a node that left still sees the others' devices")
 	}
+}
+
+// A network drops a connection without a word when a node gets a new address or a router forgets it.
+func TestANodeThatWentSilentMayComeBack(t *testing.T) {
+	s := newTestServer(t, nil)
+	if _, err := s.ClusterInvite(); err != nil {
+		t.Fatal(err)
+	}
+	s.cluster.silence = time.Second
+	signOn := func() *websocket.Conn {
+		conn, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(plainURL(s, "/api/cluster/ws"), "http"),
+			&websocket.DialOptions{Header: http.Header{"Authorization": {"Cluster " + s.Config().Cluster.Secret}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.CloseNow() })
+		if err := conn.WriteText(`{"t":"hello","node":"far","name":"far"}`); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	isListed := func() bool { return len(s.ClusterStatus()["nodes"].([]ClusterNodeStatus)) == 1 }
+	alive := signOn()
+	waitCluster(t, "the node in the list", isListed)
+	for range 8 {
+		time.Sleep(s.cluster.silence / 4)
+		if err := alive.Ping(nil); err != nil {
+			t.Fatalf("a node that says something was let go: %v", err)
+		}
+	}
+	if !isListed() {
+		t.Fatal("a node that says something left the list")
+	}
+	waitCluster(t, "the silent node to leave the list", func() bool { return !isListed() })
+	signOn()
+	waitCluster(t, "the node back in the list", isListed)
 }
 
 func TestFilesFromOtherNodesAreChecked(t *testing.T) {

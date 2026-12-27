@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -172,6 +173,42 @@ func TestAQuietConnectionStillAnswersPings(t *testing.T) {
 	pong, err := client.readFrame(0)
 	if err != nil || pong.op != OpPong || string(pong.payload) != "still there" {
 		t.Fatalf("the ping was answered with %+v, %v", pong, err)
+	}
+}
+
+func TestOnlyAConnectionThatWentSilentIsGivenUp(t *testing.T) {
+	accepted := make(chan *Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := Accept(w, r, nil)
+		if err == nil {
+			accepted <- c
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client, _, err := Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseNow()
+	server := <-accepted
+	defer server.CloseNow()
+	const silence = 500 * time.Millisecond
+	client.ReadTimeout = silence
+	slow := strings.Repeat("x", 8)
+	go func() {
+		server.conn.Write([]byte{0x80 | OpText, byte(len(slow))})
+		for i := range len(slow) {
+			time.Sleep(silence / 4)
+			server.conn.Write([]byte{slow[i]})
+		}
+	}()
+	if _, text, err := client.ReadMessage(); err != nil || string(text) != slow {
+		t.Fatalf("a message that takes longer than the limit but never stops: %q, %v", text, err)
+	}
+	began := time.Now()
+	_, _, err = client.ReadMessage()
+	if !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(began) < silence/2 {
+		t.Fatalf("a silent connection ended after %v with %v", time.Since(began), err)
 	}
 }
 

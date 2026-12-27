@@ -90,9 +90,11 @@ type Conn struct {
 	Memory *memory.Holding
 	// WriteTimeout is how long the other side may take nothing while a message, ping or pong is sent.
 	WriteTimeout time.Duration
-	subprotocol  string
-	closeOnce    sync.Once
-	sentClose    bool
+	// ReadTimeout is how long the other side may send nothing, or zero when it may stay silent.
+	ReadTimeout time.Duration
+	subprotocol string
+	closeOnce   sync.Once
+	sentClose   bool
 }
 
 func acceptKey(key string) string {
@@ -382,10 +384,21 @@ type frame struct {
 	payload []byte
 }
 
+// incoming is what the other side sends, and fails once nothing came for the connection's ReadTimeout.
+type incoming struct{ c *Conn }
+
+func (i incoming) Read(p []byte) (int, error) {
+	if i.c.ReadTimeout > 0 {
+		i.c.conn.SetReadDeadline(time.Now().Add(i.c.ReadTimeout))
+	}
+	return i.c.br.Read(p)
+}
+
 // readFrame reads one frame of a message of which this many bytes are kept already.
 func (c *Conn) readFrame(kept int) (frame, error) {
+	in := incoming{c}
 	var h [2]byte
-	if _, err := io.ReadFull(c.br, h[:]); err != nil {
+	if _, err := io.ReadFull(in, h[:]); err != nil {
 		return frame{}, err
 	}
 	f := frame{fin: h[0]&0x80 != 0, op: int(h[0] & 0x0f)}
@@ -400,13 +413,13 @@ func (c *Conn) readFrame(kept int) (frame, error) {
 	switch n {
 	case 126:
 		var b [2]byte
-		if _, err := io.ReadFull(c.br, b[:]); err != nil {
+		if _, err := io.ReadFull(in, b[:]); err != nil {
 			return f, err
 		}
 		n = int64(binary.BigEndian.Uint16(b[:]))
 	case 127:
 		var b [8]byte
-		if _, err := io.ReadFull(c.br, b[:]); err != nil {
+		if _, err := io.ReadFull(in, b[:]); err != nil {
 			return f, err
 		}
 		v := binary.BigEndian.Uint64(b[:])
@@ -424,12 +437,12 @@ func (c *Conn) readFrame(kept int) (frame, error) {
 	}
 	var key [4]byte
 	if masked {
-		if _, err := io.ReadFull(c.br, key[:]); err != nil {
+		if _, err := io.ReadFull(in, key[:]); err != nil {
 			return f, err
 		}
 	}
 	var err error
-	if f.payload, err = c.Memory.Read(c.br, int(n), kept); err != nil {
+	if f.payload, err = c.Memory.Read(in, int(n), kept); err != nil {
 		return f, err
 	}
 	if masked {

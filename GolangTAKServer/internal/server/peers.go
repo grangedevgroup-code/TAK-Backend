@@ -30,18 +30,18 @@ import (
 
 const (
 	streamWriteTimeout = 60 * time.Second
-	linkReadTimeout    = 5 * time.Minute
 	linkKeepAlive      = 30 * time.Second
 	linkConnectTimeout = 15 * time.Second
 	linkBufferBytes    = 64 << 10
 	invalidLinkAddress = "(invalid address)"
 )
 
-// linkTimes holds how often links send pings and presence and how long they wait before connecting again.
+// linkTimes holds how often links send pings and presence, how long the other server may stay silent, and how long they wait before connecting again.
 type linkTimes struct {
 	streamPing    time.Duration
 	webSocketPing time.Duration
 	presence      time.Duration
+	silence       time.Duration
 	firstRetry    time.Duration
 	lastRetry     time.Duration
 }
@@ -91,6 +91,7 @@ func newPeerManager(s *Server) *PeerManager {
 		streamPing:    30 * time.Second,
 		webSocketPing: 20 * time.Second,
 		presence:      time.Minute,
+		silence:       5 * time.Minute,
 		firstRetry:    time.Second,
 		lastRetry:     time.Minute,
 	}}
@@ -424,7 +425,7 @@ func (pm *PeerManager) connect(ctx context.Context, l *peerLink) error {
 			defer c.reading.Close()
 			r.Memory = c.reading
 			for {
-				conn.SetReadDeadline(time.Now().Add(linkReadTimeout))
+				conn.SetReadDeadline(time.Now().Add(pm.times.silence))
 				f, err := r.Next()
 				if err != nil {
 					return err
@@ -577,13 +578,13 @@ func (pm *PeerManager) connectWS(ctx context.Context, l *peerLink, u *url.URL) e
 	defer c.reading.Close()
 	conn.Memory = c.reading
 	c.onClose = func() { conn.CloseNow() }
+	conn.ReadTimeout = pm.times.silence
 	return pm.carry(ctx, l, c, linkTransport{
 		write:     conn.WriteBinary,
 		ping:      func() error { return conn.Ping(nil) },
 		pingEvery: pm.times.webSocketPing,
 		read: func(c *Client) error {
 			for {
-				conn.SetReadDeadline(time.Now().Add(linkReadTimeout))
 				_, data, err := conn.ReadMessage()
 				if err != nil {
 					return err

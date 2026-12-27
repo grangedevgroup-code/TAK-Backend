@@ -129,9 +129,8 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request, proto bo
 	go s.wsWriter(c, conn, proto)
 	s.afterAuth(c)
 	st := &clientState{}
-	idle := time.Duration(s.Config().Limits.IdleTimeoutSec) * time.Second
+	conn.ReadTimeout = time.Duration(s.Config().Limits.IdleTimeoutSec) * time.Second
 	for {
-		conn.SetReadDeadline(time.Now().Add(idle))
 		op, data, err := conn.ReadMessage()
 		if err != nil {
 			break

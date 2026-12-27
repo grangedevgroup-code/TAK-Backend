@@ -28,6 +28,7 @@ const (
 const (
 	oneDay              = 24 * time.Hour
 	wsPingInterval      = 25 * time.Second
+	wsSilenceLimit      = 3 * wsPingInterval
 	wsWriteTimeout      = 20 * time.Second
 	tlsHandshakeTimeout = 20 * time.Second
 	remoteCallTimeout   = 20 * time.Second
