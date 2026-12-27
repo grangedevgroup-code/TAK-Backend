@@ -2,11 +2,13 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -144,5 +146,37 @@ func TestLogLevels(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "hidden") {
 		t.Error("a line below the level was written")
+	}
+}
+
+func TestTheLogSaysWhyTheServerCannotStart(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Bind = "127.0.0.1"
+	cfg.Ports.TCP = taken.Addr().(*net.TCPAddr).Port
+	cfg.fill()
+	if err := SaveConfig(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(dir, Options{Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := s.Start(context.Background())
+	if reason == nil {
+		s.Stop()
+		t.Fatal("the server started on a port that is taken")
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "logs", "golangtakserver.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "could not start") || !strings.Contains(string(log), strconv.Itoa(cfg.Ports.TCP)) {
+		t.Errorf("the log does not say %q:\n%s", reason, log)
 	}
 }

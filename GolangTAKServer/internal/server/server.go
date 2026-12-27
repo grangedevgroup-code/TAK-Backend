@@ -442,13 +442,11 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	for _, st := range starters {
 		if err := st.fn(); err != nil {
-			s.Stop()
-			return err
+			return s.startFailed(err)
 		}
 	}
 	if err := s.startSubsystems(); err != nil {
-		s.Stop()
-		return err
+		return s.startFailed(err)
 	}
 	s.writeControlToken()
 	if _, err := s.pki.SelfTestCert(); err != nil {
@@ -480,6 +478,13 @@ func (s *Server) Start(ctx context.Context) error {
 		fips140.Enabled(),
 	)
 	return nil
+}
+
+// startFailed logs why the server cannot start before the stop closes the log.
+func (s *Server) startFailed(err error) error {
+	s.log.Error("could not start", "err", err)
+	s.Stop()
+	return err
 }
 
 func (s *Server) maintenance() {

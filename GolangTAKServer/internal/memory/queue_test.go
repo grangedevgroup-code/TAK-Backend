@@ -73,6 +73,17 @@ func TestSmallMessagesFitBehindALargeOneWhenMemoryIsShort(t *testing.T) {
 	}
 }
 
+func TestLargeMessagesTakeNoRoomFromSmallOnes(t *testing.T) {
+	const smallBytes = 1 << 10
+	q := NewQueue[*Packet](testPool(), math.MaxInt)
+	if !q.Offer(NewPacket(make([]byte, testPoolBytes/shareForLarge))) {
+		t.Fatal("a large message was refused while all memory was free")
+	}
+	if got := fill(q, smallBytes); got <= alwaysBytes/smallBytes {
+		t.Errorf("only %d small messages fit behind a large one while two thirds of the memory were free", got)
+	}
+}
+
 func TestAMessageForManyCountsOnce(t *testing.T) {
 	pool := testPool()
 	shared := NewPacket(make([]byte, testPoolBytes/2))

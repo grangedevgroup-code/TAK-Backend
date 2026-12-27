@@ -126,8 +126,6 @@ func serve(dir string, console io.Writer, stop <-chan struct{}, banner bool, wai
 			s.Log().Error("could not create the administrator account", "err", err)
 		}
 		if err := s.Start(context.Background()); err != nil {
-			s.Log().Error("could not start", "err", err)
-			s.Stop()
 			return err
 		}
 		if banner && first {

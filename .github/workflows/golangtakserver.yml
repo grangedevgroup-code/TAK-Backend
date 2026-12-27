@@ -104,11 +104,11 @@ jobs:
           - { program: linux-ppc64le, platform: linux/ppc64le, image: 'docker.io/library/alpine:latest' }
           - { program: linux-s390x, platform: linux/s390x, image: 'docker.io/library/alpine:latest' }
           - { program: linux-loong64, platform: linux/loong64, image: 'ghcr.io/loong64/alpine:3.22' }
-          - { program: linux-mips64le, platform: linux/mips64le, image: 'docker.io/library/debian:12-slim' }
+          - { program: linux-mips64le, platform: linux/mips64le, image: 'docker.io/mips64le/debian:12-slim' }
           # No system image exists for these three, so an ordinary one runs the program alone.
           - { program: linux-mips64, platform: linux/amd64, image: 'docker.io/library/alpine:latest', release: 'no' }
-          - { program: linux-mips, platform: linux/amd64, image: 'docker.io/library/alpine:latest', release: 'no' }
-          - { program: linux-mipsle, platform: linux/amd64, image: 'docker.io/library/alpine:latest', release: 'no' }
+          - { program: linux-mips, platform: linux/amd64, image: 'docker.io/library/alpine:latest', release: 'no', emulator: ubuntu }
+          - { program: linux-mipsle, platform: linux/amd64, image: 'docker.io/library/alpine:latest', release: 'no', emulator: ubuntu }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -118,13 +118,18 @@ jobs:
           name: programs
           path: GolangTAKServer/dist
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: matrix.emulator != 'ubuntu'
+      - name: Emulate the processors that Docker's emulators leave out
+        if: matrix.emulator == 'ubuntu'
+        run: sudo apt-get -qq update && sudo apt-get -qq install -y qemu-user-static
+      # Docker 29.4.2 on GitHub's machines refuses network calls of 32-bit x86 programs, so podman runs these.
       - name: Install, update, use and remove
         env:
           PLATFORM: ${{ matrix.platform }}
           IMAGE: ${{ matrix.image }}
           PROGRAM: golangtakserver-${{ matrix.program }}
           RELEASE: ${{ matrix.release || 'yes' }}
-        run: docker run --rm --platform "$PLATFORM" -e RELEASE -v "$PWD:/t:ro" "$IMAGE" sh /t/scripts/ci/install-check.sh "/t/dist/$PROGRAM"
+        run: podman run --rm --platform "$PLATFORM" -e RELEASE -v "$PWD:/t:ro" "$IMAGE" sh /t/scripts/ci/install-check.sh "/t/dist/$PROGRAM"
 
   bsd-install:
     needs: package

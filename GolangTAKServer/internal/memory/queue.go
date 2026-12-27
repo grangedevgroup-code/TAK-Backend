@@ -132,15 +132,14 @@ func (q *Queue[T]) wake() {
 	}
 }
 
-// hasRoom lets a receiver with nothing waiting have an item that is larger than its share.
+// hasRoom measures small items only against other small ones, and lets a receiver with nothing waiting have an item that is larger than its share.
 func (q *Queue[T]) hasRoom(size *Size) bool {
-	after := q.own + size.Bytes
 	free := q.pool.most.Load() - q.pool.used.Load()
-	isOnlyOne := q.own == 0 && (size.receivers.Load() > 0 || size.Bytes <= free)
-	if size.Bytes > largeBytes {
-		return isOnlyOne || after <= free/shareForLarge
+	if size.Bytes <= largeBytes {
+		return q.ownSmall+size.Bytes <= max(alwaysBytes, free/shareOfFree)
 	}
-	return isOnlyOne || q.ownSmall+size.Bytes <= alwaysBytes || after <= free/shareOfFree
+	isOnlyOne := q.own == 0 && (size.receivers.Load() > 0 || size.Bytes <= free)
+	return isOnlyOne || q.own+size.Bytes <= free/shareForLarge
 }
 
 // Next takes the next item, or reports that none is waiting, and lets go of the one before it, which has been written by now.
