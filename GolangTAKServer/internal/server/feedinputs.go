@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/safe"
 )
 
@@ -134,6 +135,7 @@ func (s *Server) startInputFeed(fctx context.Context, f DataFeedConfig) (bool, e
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       30 * time.Second,
 		}
+		guard.CountHeaders(hs)
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()

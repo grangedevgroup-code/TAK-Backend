@@ -50,6 +50,29 @@ func TestReceiversThatStoppedReadingLeaveRoomForOthers(t *testing.T) {
 	}
 }
 
+func TestSmallMessagesFitBehindALargeOneWhenMemoryIsShort(t *testing.T) {
+	const smallBytes = 1 << 10
+	pool := testPool()
+	q := NewQueue[*Packet](pool, math.MaxInt)
+	if !q.Offer(NewPacket(make([]byte, testPoolBytes))) {
+		t.Fatal("a receiver with nothing waiting did not get a large message")
+	}
+	if got := fill(q, smallBytes); got != alwaysBytes/smallBytes {
+		t.Errorf("%d small messages fit behind a large one, want %d", got, alwaysBytes/smallBytes)
+	}
+	for range 2 {
+		q.Next()
+	}
+	if got := fill(q, smallBytes); got == 0 {
+		t.Error("nothing fits after the large message was written")
+	}
+	for _, isLeft := q.Next(); isLeft; _, isLeft = q.Next() {
+	}
+	if q.own != 0 || q.ownSmall != 0 || pool.Used() != 0 {
+		t.Errorf("%d bytes, %d of small ones, are counted for an empty queue", q.own, q.ownSmall)
+	}
+}
+
 func TestAMessageForManyCountsOnce(t *testing.T) {
 	pool := testPool()
 	shared := NewPacket(make([]byte, testPoolBytes/2))

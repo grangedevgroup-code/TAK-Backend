@@ -1,6 +1,10 @@
 package server
 
-import "time"
+import (
+	"time"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
+)
 
 // Standard TAK ports used as defaults when the configuration leaves one unset.
 const (
@@ -55,3 +59,6 @@ const (
 	defaultFedV1Port = 9000
 	defaultFedV2Port = 9001
 )
+
+// maxHTTP2PartBytes limits each frame and the headers of a request over HTTP/2, which arrive before anybody has signed in.
+const maxHTTP2PartBytes = memory.SmallBytes

@@ -95,6 +95,7 @@ func (l *listener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		one := &conn{TCPConn: accepted, all: l.all, isForStreams: l.isForStreams}
+		one.arriving.held = memory.Reading.Hold(true, func() { accepted.Close() })
 		if l.all.admit(one) {
 			one.limit(strangerWeb, strangerStream)
 			return one, nil
@@ -109,8 +110,9 @@ type conn struct {
 	all          *Connections
 	isForStreams bool
 	// heard is when the client said something last, in nanoseconds.
-	heard  atomic.Int64
-	isDone bool
+	heard    atomic.Int64
+	arriving arriving
+	isDone   bool
 }
 
 // limit sets the buffers for this kind of connection.
@@ -132,34 +134,52 @@ func (c *conn) Read(p []byte) (int, error) {
 	n, err := c.TCPConn.Read(p)
 	if n > 0 {
 		c.heard.Store(time.Now().UnixNano())
+		if err := c.arriving.add(n); err != nil {
+			return 0, err
+		}
 	}
 	return n, err
 }
 
 func (c *conn) Close() error {
 	c.all.release(c)
+	c.arriving.held.Close()
 	return c.TCPConn.Close()
 }
 
-// SignedIn keeps a connection whose client has proven who it is, also when the server is full.
+// SignedIn keeps a connection whose client has proven who it is, also when the server is full, or tells one that counts its own memory.
 func SignedIn(of net.Conn) {
+	if own, ok := of.(interface{ SignedIn() }); ok {
+		own.SignedIn()
+		return
+	}
+	c := find(of)
+	if c == nil {
+		return
+	}
+	c.all.mu.Lock()
+	_, wasStranger := c.all.strangers[c]
+	delete(c.all.strangers, c)
+	c.all.mu.Unlock()
+	if wasStranger {
+		c.arriving.held.SignedIn()
+		c.limit(signedInWeb, signedInStream)
+	}
+}
+
+// find returns the counted connection inside another one, or nil when there is none.
+func find(of net.Conn) *conn {
 	for of != nil {
 		if c, ok := of.(*conn); ok {
-			c.all.mu.Lock()
-			_, wasStranger := c.all.strangers[c]
-			delete(c.all.strangers, c)
-			c.all.mu.Unlock()
-			if wasStranger {
-				c.limit(signedInWeb, signedInStream)
-			}
-			return
+			return c
 		}
 		outer, ok := of.(interface{ NetConn() net.Conn })
 		if !ok {
-			return
+			return nil
 		}
 		of = outer.NetConn()
 	}
+	return nil
 }
 
 // admit counts a new connection, or returns false when there is no room for it.

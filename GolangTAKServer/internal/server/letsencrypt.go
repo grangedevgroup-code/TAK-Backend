@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/acme"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/pki"
 )
 
@@ -235,6 +236,7 @@ func (s *Server) renewACME(force bool) error {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /.well-known/acme-challenge/{token}", s.acmeChallenge)
 		hs := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		guard.CountHeaders(hs)
 		go hs.Serve(ln)
 		stop = func() { hs.Close() }
 	}

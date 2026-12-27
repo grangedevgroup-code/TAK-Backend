@@ -182,8 +182,7 @@ func (s *Server) startFederation() error {
 				fresh := tcfg.Clone()
 				fresh.ClientCAs = s.federationTrust()
 				tc := tls.Server(conn, fresh)
-				tc.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
-				if err := tc.Handshake(); err != nil {
+				if err := guard.Handshake(tc, tlsHandshakeTimeout); err != nil {
 					if errors.Is(err, io.EOF) {
 						s.log.Debug("federate handshake failed", "remote", conn.RemoteAddr(), "err", err)
 					} else {
@@ -192,7 +191,6 @@ func (s *Server) startFederation() error {
 					conn.Close()
 					return
 				}
-				tc.SetDeadline(time.Time{})
 				guard.SignedIn(conn)
 				name := conn.RemoteAddr().String()
 				st := tc.ConnectionState()

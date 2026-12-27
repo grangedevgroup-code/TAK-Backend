@@ -105,6 +105,29 @@ func (h *Holding) Resize(bytes int64) error {
 	return nil
 }
 
+// TryHold holds memory for what is kept now, of which a small amount needs none, or returns false at once when there is no room for it.
+func (h *Holding) TryHold(kept int64) bool {
+	if kept <= SmallBytes {
+		h.Empty()
+		return true
+	}
+	bytes := wholeSteps(kept)
+	if h == nil || bytes == h.bytes.Load() {
+		return true
+	}
+	h.b.mu.Lock()
+	defer h.b.mu.Unlock()
+	if h.isClosed {
+		return false
+	}
+	if !h.fits(bytes) {
+		h.b.cutOffSlowest(h)
+		return false
+	}
+	h.change(bytes)
+	return true
+}
+
 // waitForRoom gives up the lock of the budget until enough is free, and reports whether that took too long.
 func (h *Holding) waitForRoom(bytes int64) bool {
 	b := h.b
@@ -185,6 +208,16 @@ func (h *Holding) Read(r io.Reader, size, kept int) ([]byte, error) {
 		copy(larger, data)
 		data = larger
 	}
+}
+
+// Empty gives everything back and lets the client go on.
+func (h *Holding) Empty() {
+	if h.held() == 0 {
+		return
+	}
+	h.b.mu.Lock()
+	defer h.b.mu.Unlock()
+	h.change(0)
 }
 
 // Close gives everything back.

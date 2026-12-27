@@ -516,11 +516,9 @@ func (s *Server) serveFeedConn(f DataFeedConfig, c *Client, conn net.Conn, secur
 	var id *Identity
 	if secure {
 		tc := conn.(*tls.Conn)
-		tc.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
-		if err := tc.Handshake(); err != nil {
+		if err := guard.Handshake(tc, tlsHandshakeTimeout); err != nil {
 			return
 		}
-		tc.SetDeadline(time.Time{})
 		pc := tc.ConnectionState().PeerCertificates
 		if len(pc) == 0 {
 			return

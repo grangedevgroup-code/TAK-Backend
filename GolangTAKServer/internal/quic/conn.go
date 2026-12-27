@@ -8,9 +8,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 var (
@@ -44,6 +47,10 @@ const (
 	maxAckDelay    = 25 * time.Millisecond
 	minFrameRoom   = 48
 	inboxDatagrams = 256
+	// What the peer is told that it may send in one datagram, so larger ones are ignored.
+	maxReceivedDatagram = 1452
+	// copiesKept is how much more memory than its size waiting data takes at most, while its buffer grows.
+	copiesKept = 2
 )
 
 type rangeSet []ackRange
@@ -79,6 +86,14 @@ type cryptoStream struct {
 	lost    []ackRange
 	inNext  uint64
 	inParts map[uint64][]byte
+}
+
+func bytesOf(parts map[uint64][]byte) int {
+	bytes := 0
+	for _, part := range parts {
+		bytes += len(part)
+	}
+	return bytes
 }
 
 type sentPacket struct {
@@ -176,6 +191,8 @@ type Conn struct {
 
 	stream   *Stream
 	onStream func(*Stream)
+	// held is the memory for what a client sent and nobody has read yet.
+	held *memory.Holding
 }
 
 func randomCID() []byte {
@@ -238,7 +255,7 @@ func (c *Conn) ourTransportParams() transportParams {
 		maxStreamsBidi:   1,
 		activeCIDLimit:   2,
 		disableMigration: true,
-		maxUDPPayload:    1452,
+		maxUDPPayload:    maxReceivedDatagram,
 		initialSCID:      c.ourCID,
 	}
 	if !c.client {
@@ -327,6 +344,35 @@ func (c *Conn) dropSpace(sp int) {
 	s.ackNeeded = false
 }
 
+// hasRoomFor holds memory for everything that waits and for this much more, or returns false when there is none left.
+func (c *Conn) hasRoomFor(more int) bool {
+	if c.held == nil {
+		return true
+	}
+	kept := more
+	for _, s := range c.spaces {
+		kept += bytesOf(s.crypto.inParts)
+		if !c.handshakeDone {
+			kept += int(s.crypto.inNext)
+		}
+	}
+	if c.stream != nil {
+		kept += c.stream.waiting()
+	}
+	return c.held.TryHold(int64(kept * copiesKept))
+}
+
+// isWaitedFor reports whether the reader has nothing to read until this frame arrives, so that it frees memory in the end.
+func (c *Conn) isWaitedFor(f frame) bool {
+	if f.typ != frStream || c.stream == nil || c.stream.id != f.streamID {
+		return false
+	}
+	st := c.stream
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.rbuf) == 0 && f.offset <= st.rnext && st.rnext < f.offset+uint64(len(f.data))
+}
+
 func (c *Conn) handleDatagram(dg datagram) {
 	d := dg.data
 	c.rxBytes += len(d)
@@ -382,6 +428,10 @@ func (c *Conn) handleDatagram(dg datagram) {
 		frames, err := parseFrames(payload)
 		if err != nil {
 			c.fail(err)
+			return
+		}
+		if !c.hasRoomFor(len(payload)) && !slices.ContainsFunc(frames, c.isWaitedFor) {
+			// A packet that is not confirmed counts as lost, so the client sends it again.
 			return
 		}
 		if int64(pn) > s.largestRecv {
@@ -978,6 +1028,7 @@ func (c *Conn) terminate(err error) {
 
 func (c *Conn) run(onExit func()) {
 	defer onExit()
+	defer c.held.Close()
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
@@ -1109,6 +1160,16 @@ func (st *Stream) signal() {
 	notify(st.wnotify)
 }
 
+// waiting is how many bytes nobody has read yet.
+func (st *Stream) waiting() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.rbuf) + bytesOf(st.rparts)
+}
+
+// SignedIn lets the client use all of the memory from now on.
+func (st *Stream) SignedIn() { st.c.held.SignedIn() }
+
 func (st *Stream) receive(off uint64, data []byte, fin bool) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -1216,6 +1277,7 @@ func (st *Stream) Read(p []byte) (int, error) {
 			if st.c.rxMaxData-st.c.rxConsumed < connRecvWindowBytes/2 {
 				st.c.maxDataUpdate, update = true, true
 			}
+			st.c.hasRoomFor(0)
 			st.c.mu.Unlock()
 			if update {
 				st.c.poke()

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/grpcx"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
@@ -104,11 +105,13 @@ func (s *Server) startFederationV2() error {
 	hs := &http.Server{
 		Handler:           http.HandlerFunc(fs.serve),
 		ReadHeaderTimeout: 20 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+		MaxHeaderBytes:    maxHTTP2PartBytes,
+		HTTP2:             &http.HTTP2Config{MaxReadFrameSize: maxHTTP2PartBytes},
 		ErrorLog:          log.New(io.Discard, "", 0),
 		BaseContext:       func(net.Listener) context.Context { return s.ctx },
 		ConnContext:       withConnection,
 	}
+	guard.CountHeaders(hs)
 	s.lmu.Lock()
 	s.https = append(s.https, hs)
 	s.lmu.Unlock()

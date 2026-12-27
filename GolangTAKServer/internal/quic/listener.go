@@ -8,6 +8,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 const ALPN = "takstream"
@@ -114,7 +116,7 @@ func (l *Listener) readLoop() {
 			time.Sleep(time.Millisecond)
 			continue
 		}
-		if n == 0 {
+		if n == 0 || n > maxReceivedDatagram {
 			continue
 		}
 		d := buf[:n]
@@ -165,6 +167,7 @@ func (l *Listener) readLoop() {
 
 func (l *Listener) newServerConn(addr net.Addr, dcid, scid []byte) *Conn {
 	c := newConn(false, l.pc, addr, l.idle)
+	c.held = memory.Reading.Hold(true, func() { c.Close() })
 	c.ourCID = randomCID()
 	c.origDCID = append([]byte(nil), dcid...)
 	c.peerCID = append([]byte(nil), scid...)

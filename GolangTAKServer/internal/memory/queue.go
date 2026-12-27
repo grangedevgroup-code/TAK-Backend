@@ -12,7 +12,7 @@ const (
 	// shareForLarge gives large items less, so that small ones still fit behind them.
 	shareForLarge = 3
 	largeBytes    = 64 << 10
-	// alwaysBytes is what a receiver may always have waiting, so one that keeps up gets messages even when memory is short.
+	// alwaysBytes is how much a receiver may always have waiting in small items, so one that keeps up gets them even when memory is short.
 	alwaysBytes = 64 << 10
 	// recheckEvery is how often a waiting sender looks whether other receivers have made room.
 	recheckEvery = 200 * time.Millisecond
@@ -45,6 +45,13 @@ type Size struct {
 	receivers atomic.Int32
 }
 
+func (s *Size) ifSmall() int64 {
+	if s.Bytes > largeBytes {
+		return 0
+	}
+	return s.Bytes
+}
+
 // Item is something that can wait for several receivers at once.
 type Item interface {
 	comparable
@@ -59,6 +66,7 @@ type Queue[T Item] struct {
 	mu       sync.Mutex
 	items    []T
 	own      int64
+	ownSmall int64
 	taken    T
 	isClosed bool
 }
@@ -80,6 +88,7 @@ func (q *Queue[T]) Offer(item T) bool {
 		return false
 	}
 	q.own += size.Bytes
+	q.ownSmall += size.ifSmall()
 	if size.receivers.Add(1) == 1 {
 		q.pool.used.Add(size.Bytes)
 	}
@@ -128,11 +137,10 @@ func (q *Queue[T]) hasRoom(size *Size) bool {
 	after := q.own + size.Bytes
 	free := q.pool.most.Load() - q.pool.used.Load()
 	isOnlyOne := q.own == 0 && (size.receivers.Load() > 0 || size.Bytes <= free)
-	part := free / shareOfFree
 	if size.Bytes > largeBytes {
-		part = free / shareForLarge
+		return isOnlyOne || after <= free/shareForLarge
 	}
-	return isOnlyOne || after <= max(alwaysBytes, part)
+	return isOnlyOne || q.ownSmall+size.Bytes <= alwaysBytes || after <= free/shareOfFree
 }
 
 // Next takes the next item, or reports that none is waiting, and lets go of the one before it, which has been written by now.
@@ -185,6 +193,7 @@ func (q *Queue[T]) release(item T) {
 	}
 	size := item.MemorySize()
 	q.own -= size.Bytes
+	q.ownSmall -= size.ifSmall()
 	if size.receivers.Add(-1) == 0 {
 		q.pool.used.Add(-size.Bytes)
 	}

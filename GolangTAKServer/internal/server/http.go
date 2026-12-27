@@ -74,6 +74,7 @@ func (s *Server) newHTTPServer(h http.Handler, tlsCfg *tls.Config) *http.Server 
 		BaseContext:       func(net.Listener) context.Context { return s.ctx },
 		ConnContext:       withConnection,
 	}
+	guard.CountHeaders(hs)
 	s.lmu.Lock()
 	s.https = append(s.https, hs)
 	s.lmu.Unlock()

@@ -1,7 +1,11 @@
 package media
 
 import (
+	"bufio"
 	"encoding/binary"
+	"fmt"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
@@ -64,5 +68,51 @@ func TestAPublisherCannotStartMessagesWithoutEnd(t *testing.T) {
 	}
 	if !p.ended() {
 		t.Error("a client without a sign-in has 55 unfinished messages open")
+	}
+}
+
+func requestWithHeaders(lines int, value string) string {
+	var b strings.Builder
+	b.WriteString("ANNOUNCE rtsp://a/b RTSP/1.0\r\nContent-Length: 10\r\n")
+	for i := range lines {
+		fmt.Fprintf(&b, "%x:%s\r\n", i, value)
+	}
+	return b.String() + "\r\n"
+}
+
+func TestARequestCannotHaveAnyNumberOfHeaders(t *testing.T) {
+	const usual, tooMany = 100, 5000
+	read := func(lines int) error {
+		_, err := ReadRequest(bufio.NewReader(strings.NewReader(requestWithHeaders(lines, "")+"0123456789")), nil)
+		return err
+	}
+	if err := read(usual); err != nil {
+		t.Errorf("a request with %d headers was refused: %v", usual, err)
+	}
+	if err := read(tooMany); err == nil {
+		t.Errorf("a request with %d headers was taken", tooMany)
+	}
+}
+
+func TestTheHeadersOfAnUnfinishedRequestAreCountedAsMemory(t *testing.T) {
+	const lines, valueBytes = 50, 1000
+	held := memory.Reading.Hold(true, nil)
+	defer held.Close()
+	before := memory.Reading.Used()
+	client, server := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := ReadRequest(bufio.NewReader(client), held)
+		ended <- err
+	}()
+	io.WriteString(server, requestWithHeaders(lines, strings.Repeat("x", valueBytes))+"0")
+	// The second write returns once the reader has taken it, after everything before it was counted.
+	io.WriteString(server, "1")
+	if used := memory.Reading.Used() - before; used < lines*valueBytes {
+		t.Errorf("%d bytes are counted while the server keeps %d bytes of headers", used, lines*valueBytes)
+	}
+	server.Close()
+	if err := <-ended; err == nil {
+		t.Error("half of a request was taken")
 	}
 }

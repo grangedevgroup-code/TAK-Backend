@@ -144,3 +144,36 @@ func TestReadHoldsMemoryOnlyForWhatHasArrived(t *testing.T) {
 		t.Errorf("a document let go of the message around it: %v", err)
 	}
 }
+
+func TestTryingToHoldNeverWaits(t *testing.T) {
+	b := testBudget()
+	first, second := b.Hold(false, nil), b.Hold(false, nil)
+	if !first.TryHold(SmallBytes) || b.Used() != 0 {
+		t.Errorf("a small amount holds %d bytes", b.Used())
+	}
+	if !first.TryHold(testMost-1) || b.Used() != testMost {
+		t.Errorf("%d bytes are held", b.Used())
+	}
+	began := time.Now()
+	if second.TryHold(SmallBytes + 1) {
+		t.Error("more than there is was given away")
+	}
+	if time.Since(began) >= testWait {
+		t.Error("the second one waited")
+	}
+	if !first.TryHold(SmallBytes+1) || !second.TryHold(SmallBytes+1) || b.Used() != 2*heldStepBytes {
+		t.Errorf("%d bytes are held after one gave most of it back", b.Used())
+	}
+	first.Close()
+	if first.TryHold(testMost) {
+		t.Error("a closed one got memory")
+	}
+	second.Empty()
+	if b.Used() != 0 {
+		t.Errorf("%d bytes are held at the end", b.Used())
+	}
+	var none *Holding
+	if !none.TryHold(testMost) {
+		t.Error("memory that nobody counts was refused")
+	}
+}

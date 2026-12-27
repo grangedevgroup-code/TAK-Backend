@@ -2,6 +2,7 @@ package media
 
 import (
 	"bufio"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +23,8 @@ import (
 const (
 	udpPacketBytes = 65536
 	// After a failed accept, the listener pauses briefly so a persistent error does not spin the CPU.
-	retryPause = 50 * time.Millisecond
+	retryPause          = 50 * time.Millisecond
+	tlsHandshakeTimeout = 20 * time.Second
 )
 
 var (
@@ -258,6 +260,11 @@ func (c *rtspConn) serve() {
 		c.nc.Close()
 		c.held.Close()
 	}()
+	if encrypted, ok := c.nc.(*tls.Conn); ok {
+		if err := guard.Handshake(encrypted, tlsHandshakeTimeout); err != nil {
+			return
+		}
+	}
 	for {
 		c.nc.SetReadDeadline(time.Now().Add(c.s.IdleTimeout))
 		b, err := c.br.Peek(1)

@@ -16,9 +16,10 @@ import (
 
 // everyServicePort turns on each service with a port of its own.
 func everyServicePort(t *testing.T, c *Config) {
-	c.Video = VideoServerConfig{Enabled: true, RTSPPort: freePort(t), RTMPPort: freePort(t)}
+	c.Video = VideoServerConfig{Enabled: true, RTSPPort: freePort(t), RTSPSPort: freePort(t), RTMPPort: freePort(t)}
 	c.Voice.Enabled, c.Voice.Port = true, freePort(t)
 	c.Federation.Enabled, c.Federation.HTTPSPort, c.Ports.Federation = true, freePort(t), freePort(t)
+	c.Federation.Token, c.Ports.FederationV2 = FedTokenConfig{Enabled: true, Port: freePort(t)}, freePort(t)
 	c.Meshtastic = MeshtasticConfig{Enabled: true, BrokerPort: freePort(t), Root: "msh/US", Channels: []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}}}
 }
 

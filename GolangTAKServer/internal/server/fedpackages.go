@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/cot"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/guard"
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/takproto"
 )
 
@@ -153,6 +154,7 @@ func (s *Server) startFederationHTTPS() error {
 		ConnContext:       withConnection,
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
 	}
+	guard.CountHeaders(hs)
 	s.lmu.Lock()
 	s.https = append(s.https, hs)
 	s.lmu.Unlock()

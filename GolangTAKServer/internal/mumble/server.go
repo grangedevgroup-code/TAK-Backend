@@ -471,11 +471,9 @@ func (u *user) state(full bool) []byte {
 func (s *Server) serveConn(nc net.Conn) {
 	defer nc.Close()
 	if tc, ok := nc.(*tls.Conn); ok {
-		tc.SetDeadline(time.Now().Add(handshakeTimeout))
-		if err := tc.Handshake(); err != nil {
+		if err := guard.Handshake(tc, handshakeTimeout); err != nil {
 			return
 		}
-		tc.SetDeadline(time.Time{})
 	}
 	br := bufio.NewReader(nc)
 	held := memory.Reading.Hold(true, func() { nc.Close() })

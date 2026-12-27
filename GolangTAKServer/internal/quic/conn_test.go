@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/memory"
 )
 
 const testWait = 10 * time.Second
@@ -351,5 +353,97 @@ func TestAHandshakeThatNeverEndsIsGivenUp(t *testing.T) {
 	<-done
 	if err := newConn(false, nil, nil, 0).Close(); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestWaitingDataIsCountedAsMemory(t *testing.T) {
+	const gapBytes, waitingBytes = 10, 100000
+	_, server := pair(t, direct)
+	c, before := server.c, memory.Reading.Used()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := server.receive(server.rnext+gapBytes, make([]byte, waitingBytes), false); err != nil {
+		t.Fatal(err)
+	}
+	if !c.hasRoomFor(0) || memory.Reading.Used()-before < waitingBytes {
+		t.Errorf("%d bytes are counted for %d that wait for a gap", memory.Reading.Used()-before, waitingBytes)
+	}
+	server.rparts = map[uint64][]byte{}
+	if !c.hasRoomFor(0) || memory.Reading.Used() != before {
+		t.Errorf("%d bytes are still counted when nothing waits", memory.Reading.Used()-before)
+	}
+}
+
+func TestALargeMessageArrivesAlthoughMemoryIsShort(t *testing.T) {
+	const (
+		serverBytes  = 2 << 20
+		messageBytes = 1 << 20
+		readPause    = 200 * time.Millisecond
+	)
+	client, server := pair(t, direct)
+	total := memory.Total()
+	memory.Divide(serverBytes)
+	defer memory.Divide(total)
+	message := make([]byte, messageBytes)
+	for i := range message {
+		message[i] = byte(i >> 8)
+	}
+	sent := make(chan error, 1)
+	go func() {
+		_, err := client.Write(message)
+		sent <- err
+	}()
+	time.Sleep(readPause)
+	if waiting := server.waiting(); waiting >= messageBytes/2 {
+		t.Errorf("%d bytes wait although memory is short", waiting)
+	}
+	server.SetReadDeadline(time.Now().Add(testWait))
+	got := make([]byte, messageBytes)
+	if n, err := io.ReadFull(server, got); err != nil || !bytes.Equal(got, message) {
+		t.Fatalf("%d of %d bytes arrived: %v", n, messageBytes, err)
+	}
+	if err := <-sent; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAMissingPartIsTakenWhenWaitingDataFillsTheMemory(t *testing.T) {
+	const (
+		serverBytes  = 1 << 20
+		waitingBytes = 1 << 18
+		missing      = "0123456789"
+	)
+	client, server := pair(t, direct)
+	total := memory.Total()
+	memory.Divide(serverBytes)
+	defer memory.Divide(total)
+	server.c.mu.Lock()
+	err := server.receive(server.rnext+uint64(len(missing)), make([]byte, waitingBytes), false)
+	hasRoom := server.c.hasRoomFor(1)
+	server.c.mu.Unlock()
+	if err != nil || hasRoom {
+		t.Fatalf("the memory is not full: %v", err)
+	}
+	send(t, client, missing)
+	receive(t, server, missing+string(make([]byte, waitingBytes)))
+}
+
+func TestDatagramsLargerThanAnnouncedAreIgnored(t *testing.T) {
+	const wait = 100 * time.Millisecond
+	client, server := pair(t, direct)
+	received := func() int {
+		server.c.mu.Lock()
+		defer server.c.mu.Unlock()
+		return server.c.rxBytes
+	}
+	large := append([]byte{0x40}, server.c.ourCID...)
+	large = append(large, make([]byte, maxReceivedDatagram)...)
+	before := received()
+	if _, err := client.c.pc.WriteTo(large, client.c.addr); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(wait)
+	if after := received(); after-before >= len(large) {
+		t.Errorf("a datagram of %d bytes was handled", len(large))
 	}
 }

@@ -177,13 +177,11 @@ func (s *Server) serveStreamInput(conn net.Conn, kind string, in *InputConfig, i
 	var id *Identity
 	var peer []*x509.Certificate
 	if tc, ok := conn.(*tls.Conn); ok {
-		tc.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
-		if err := tc.Handshake(); err != nil {
+		if err := guard.Handshake(tc, tlsHandshakeTimeout); err != nil {
 			s.log.Debug("tls handshake failed", "remote", remote, "err", err)
 			conn.Close()
 			return
 		}
-		tc.SetDeadline(time.Time{})
 		peer = tc.ConnectionState().PeerCertificates
 	} else if qs, ok := conn.(*quic.Stream); ok {
 		peer = qs.ConnectionState().PeerCertificates

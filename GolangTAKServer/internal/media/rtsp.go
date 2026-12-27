@@ -21,6 +21,8 @@ import (
 
 const (
 	maxRTSPHeaderBytes = 64 << 10
+	// Each header line takes far more memory than its few bytes, and cameras send fewer than 20.
+	maxRTSPHeaderLines = 128
 	maxRTSPBodyBytes   = 256 << 10
 )
 
@@ -42,45 +44,52 @@ type Response struct {
 
 func (r *Response) Get(k string) string { return r.Header[strings.ToLower(k)] }
 
-func readHeaderLines(br *bufio.Reader) (first string, h map[string]string, err error) {
-	h = map[string]string{}
-	total := 0
-	for {
+// rtspHead is the first line and the headers of a message, and how many bytes they had.
+type rtspHead struct {
+	first  string
+	fields map[string]string
+	size   int
+}
+
+// readHead reads up to the empty line after the headers and holds memory for them, unless there is no holding.
+func readHead(br *bufio.Reader, held *memory.Holding) (rtspHead, error) {
+	head := rtspHead{fields: map[string]string{}}
+	for lines := 0; ; lines++ {
 		part, err := br.ReadSlice('\n')
 		line := string(part)
-		total += len(line)
-		if total > maxRTSPHeaderBytes || errors.Is(err, bufio.ErrBufferFull) {
-			return "", nil, errors.New("rtsp header too large")
+		head.size += len(line)
+		if head.size > maxRTSPHeaderBytes || lines > maxRTSPHeaderLines || errors.Is(err, bufio.ErrBufferFull) {
+			return head, errors.New("rtsp header too large")
 		}
 		if err != nil {
-			return "", nil, err
+			return head, err
+		}
+		if err := held.HoldOne(int64(head.size)); err != nil {
+			return head, err
 		}
 		line = strings.TrimRight(line, "\r\n")
-		if first == "" {
-			if line == "" {
-				continue
-			}
-			first = line
+		if head.first == "" {
+			head.first = line
 			continue
 		}
 		if line == "" {
-			return first, h, nil
+			return head, nil
 		}
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
 		key := strings.ToLower(strings.TrimSpace(k))
-		if old, dup := h[key]; dup && key == "www-authenticate" {
-			h[key] = old + "\n" + strings.TrimSpace(v)
+		if old, dup := head.fields[key]; dup && key == "www-authenticate" {
+			head.fields[key] = old + "\n" + strings.TrimSpace(v)
 			continue
 		}
-		h[key] = strings.TrimSpace(v)
+		head.fields[key] = strings.TrimSpace(v)
 	}
 }
 
-func readBody(br *bufio.Reader, h map[string]string, held *memory.Holding) ([]byte, error) {
-	cl := h["content-length"]
+func readBody(br *bufio.Reader, head rtspHead, held *memory.Holding) ([]byte, error) {
+	cl := head.fields["content-length"]
 	if cl == "" {
 		return nil, nil
 	}
@@ -88,44 +97,44 @@ func readBody(br *bufio.Reader, h map[string]string, held *memory.Holding) ([]by
 	if err != nil || n < 0 || n > maxRTSPBodyBytes {
 		return nil, errors.New("bad rtsp content length")
 	}
-	return held.Read(br, n, 0)
+	return held.Read(br, n, head.size)
 }
 
-// ReadRequest reads a request and holds memory for its body, unless there is no holding.
+// ReadRequest reads a request and holds memory for it, unless there is no holding.
 func ReadRequest(br *bufio.Reader, held *memory.Holding) (*Request, error) {
-	first, h, err := readHeaderLines(br)
+	head, err := readHead(br, held)
 	if err != nil {
 		return nil, err
 	}
-	f := strings.Fields(first)
+	f := strings.Fields(head.first)
 	if len(f) != 3 || !strings.HasPrefix(f[2], "RTSP/") {
-		return nil, fmt.Errorf("bad rtsp request line %q", first)
+		return nil, fmt.Errorf("bad rtsp request line %q", head.first)
 	}
-	body, err := readBody(br, h, held)
+	body, err := readBody(br, head, held)
 	if err != nil {
 		return nil, err
 	}
-	return &Request{Method: strings.ToUpper(f[0]), URL: f[1], Header: h, Body: body}, nil
+	return &Request{Method: strings.ToUpper(f[0]), URL: f[1], Header: head.fields, Body: body}, nil
 }
 
 func ReadResponse(br *bufio.Reader) (*Response, error) {
-	first, h, err := readHeaderLines(br)
+	head, err := readHead(br, nil)
 	if err != nil {
 		return nil, err
 	}
-	f := strings.SplitN(first, " ", 3)
+	f := strings.SplitN(head.first, " ", 3)
 	if len(f) < 2 || !strings.HasPrefix(f[0], "RTSP/") {
-		return nil, fmt.Errorf("bad rtsp status line %q", first)
+		return nil, fmt.Errorf("bad rtsp status line %q", head.first)
 	}
 	code, err := strconv.Atoi(f[1])
 	if err != nil {
-		return nil, fmt.Errorf("bad rtsp status line %q", first)
+		return nil, fmt.Errorf("bad rtsp status line %q", head.first)
 	}
-	resp := &Response{Status: code, Header: h}
+	resp := &Response{Status: code, Header: head.fields}
 	if len(f) == 3 {
 		resp.Reason = f[2]
 	}
-	resp.Body, err = readBody(br, h, nil)
+	resp.Body, err = readBody(br, head, nil)
 	return resp, err
 }
 
