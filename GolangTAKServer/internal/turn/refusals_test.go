@@ -183,6 +183,28 @@ func TestTheRelayRunsOutOfPorts(t *testing.T) {
 	}
 }
 
+func TestCallsWorkWhenTheUsualRelayPortsAreTaken(t *testing.T) {
+	for port := DefaultRelayPortMin; port <= DefaultRelayPortMax; port++ {
+		// A port that cannot be opened is taken already.
+		if busy, err := net.ListenUDP("udp", &net.UDPAddr{Port: port}); err == nil {
+			defer busy.Close()
+		}
+	}
+	var log bytes.Buffer
+	const usualPorts = DefaultRelayPortMax - DefaultRelayPortMin + 1
+	srv := startTURN(t, Config{PortMin: DefaultRelayPortMin, PortMax: DefaultRelayPortMax, MaxPerUser: 2 * usualPorts, Log: slog.New(slog.NewTextHandler(&log, nil))})
+	for range usualPorts {
+		c := signedInClient(t, srv)
+		c.expect("a relay on another port", 0, c.ask(methodAllocate, overUDP))
+	}
+	c := signedInClient(t, srv)
+	c.expect("more relays than there are usual ports", 508, c.ask(methodAllocate, overUDP))
+	srv.Close()
+	if said := strings.Count(log.String(), "other relay ports"); said != 1 {
+		t.Errorf("the log says %d times that other ports are used: %s", said, log.String())
+	}
+}
+
 func TestOldPermissionsAndChannelsEnd(t *testing.T) {
 	srv := startTURN(t, Config{AllowPeer: func(net.IP) bool { return true }})
 	c := signedInClient(t, srv)

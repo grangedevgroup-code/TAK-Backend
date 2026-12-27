@@ -345,6 +345,7 @@ func (s *Server) allocation(from *net.UDPAddr) *allocation {
 	return s.allocs[allocKey(from)]
 }
 
+// listenRelay opens a port of the range, or any free port when other programs or Windows hold the whole usual range.
 func (s *Server) listenRelay() (*net.UDPConn, error) {
 	span := s.cfg.PortMax - s.cfg.PortMin + 1
 	var b [2]byte
@@ -359,17 +360,29 @@ func (s *Server) listenRelay() (*net.UDPConn, error) {
 		}
 		reason = err
 	}
-	return nil, fmt.Errorf("no free relay port between %d and %d: %w", s.cfg.PortMin, s.cfg.PortMax, reason)
+	reason = fmt.Errorf("no free relay port between %d and %d: %w", s.cfg.PortMin, s.cfg.PortMax, reason)
+	isUsualRange := s.cfg.PortMin == DefaultRelayPortMin && s.cfg.PortMax == DefaultRelayPortMax
+	if isUsualRange && s.Allocations() < span {
+		c, err := net.ListenUDP("udp", nil)
+		if err == nil {
+			s.warnNoPort("calls use other relay ports, which a firewall or router may not let through", reason)
+			return c, nil
+		}
+		reason = errors.Join(reason, err)
+	}
+	s.warnNoPort("a call cannot use the relay because no relay port can be opened", reason)
+	return nil, reason
 }
 
-func (s *Server) warnNoPort(reason error) {
+// warnNoPort logs what happens without the relay's own ports, once in a while.
+func (s *Server) warnNoPort(result string, reason error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Since(s.warnedAt) < noPortWarningGap {
 		return
 	}
 	s.warnedAt = time.Now()
-	s.cfg.Log.Warn("a call cannot use the relay because no relay port can be opened; other programs hold them or, on Windows, they are reserved "+
+	s.cfg.Log.Warn(result+"; other programs hold the ports of its range or, on Windows, they are reserved "+
 		"(netsh int ipv4 show excludedportrange protocol=udp), so set calls.relayPorts to another range", "err", reason)
 }
 
@@ -397,7 +410,6 @@ func (s *Server) allocate(from *net.UDPAddr, m *message, key []byte, user string
 	}
 	relay, err := s.listenRelay()
 	if err != nil {
-		s.warnNoPort(err)
 		s.fail(from, m, 508, "Insufficient Capacity", key)
 		return
 	}
