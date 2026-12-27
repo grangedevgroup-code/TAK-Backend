@@ -137,7 +137,9 @@ type testClient struct {
 	session uint32
 	crypt   *cryptState
 	chans   map[string]uint32
-	msgs    chan [2]any
+	// The sessions the server showed during sign-in and did not take back.
+	shown map[uint32]bool
+	msgs  chan [2]any
 }
 
 func dialClient(t *testing.T, addr, user, pass string) (*testClient, error) {
@@ -145,7 +147,7 @@ func dialClient(t *testing.T, addr, user, pass string) (*testClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &testClient{t: t, nc: nc, br: bufio.NewReader(nc), chans: map[string]uint32{}, msgs: make(chan [2]any, 1000)}
+	c := &testClient{t: t, nc: nc, br: bufio.NewReader(nc), chans: map[string]uint32{}, shown: map[uint32]bool{}, msgs: make(chan [2]any, 1000)}
 	c.write(msgVersion, pbBuf(nil).Uint(1, serverVersion))
 	c.write(msgAuthenticate, pbBuf(nil).Str(1, user).Str(2, pass).Bool(5, true))
 	for {
@@ -166,6 +168,10 @@ func dialClient(t *testing.T, addr, user, pass string) (*testClient, error) {
 			c.crypt = cs
 		case msgChannelState:
 			c.chans[m.str(3)] = uint32(m.uint(1))
+		case msgUserState:
+			c.shown[uint32(m.uint(userStateSession))] = true
+		case msgUserRemove:
+			delete(c.shown, uint32(m.uint(userRemoveSession)))
 		case msgServerSync:
 			c.session = uint32(m.uint(1))
 			go c.loop()

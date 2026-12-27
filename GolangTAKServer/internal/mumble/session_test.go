@@ -162,6 +162,46 @@ func TestChangedChannelsReachConnectedUsers(t *testing.T) {
 	b.expect(msgChannelRemove, nil)
 }
 
+func TestWhoIsDisconnectedLeavesTheListAtOnce(t *testing.T) {
+	s, addr := startTestServer(t)
+	for range 20 {
+		a := signIn(t, addr, "alpha", "a")
+		if !s.Kick(a.session, "") {
+			t.Fatal("a connected user was not found")
+		}
+		if listed := s.Users(); len(listed) != 0 {
+			t.Fatalf("a disconnected user is still listed: %v", listed)
+		}
+	}
+}
+
+func TestANewcomerIsNotShownWhoLeftMeanwhile(t *testing.T) {
+	s, addr := startTestServer(t)
+	a := signIn(t, addr, "alpha", "a")
+	isConnected := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.users[a.session] != nil
+	}
+	s.Joined = func(string) {
+		s.Kick(a.session, "")
+		for deadline := time.Now().Add(5 * time.Second); isConnected() && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if b := signIn(t, addr, "bravo", "b"); b.shown[a.session] {
+		t.Error("someone who left during the sign-in is shown as connected")
+	}
+}
+
+func TestAReplacedConnectionIsNotShownToTheNewOne(t *testing.T) {
+	_, addr := startTestServer(t)
+	first := signIn(t, addr, "alpha", "a")
+	if second := signIn(t, addr, "alpha", "a"); second.shown[first.session] {
+		t.Error("the replaced connection is shown to the new one")
+	}
+}
+
 func TestSignInLimits(t *testing.T) {
 	s, addr := startTestServer(t)
 	if _, err := dialClient(t, addr, "bad\x01name", "a"); err == nil || !strings.Contains(err.Error(), "invalid user name") {

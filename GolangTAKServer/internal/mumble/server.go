@@ -11,6 +11,7 @@ import (
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/textcut"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"slices"
 	"sort"
@@ -271,11 +272,16 @@ func (s *Server) userList() []*user {
 	return out
 }
 
+// present lists the users without those whose connection is closed, who are removed once their last message is handled.
+func (s *Server) present() []*user {
+	return slices.DeleteFunc(s.userList(), (*user).isClosed)
+}
+
 func (s *Server) Users() []UserInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []UserInfo
-	for _, u := range s.users {
+	for _, u := range s.present() {
 		ch := ""
 		if c, ok := s.channels[u.channel]; ok {
 			ch = c.Name
@@ -384,14 +390,28 @@ func frame(typ uint16, payload []byte) []byte {
 }
 
 func (u *user) send(typ uint16, payload []byte) {
-	if !u.out.Offer(memory.NewPacket(frame(typ, payload))) && typ != msgUDPTunnel {
+	if !u.offer(typ, payload) {
 		u.close()
 	}
+}
+
+// offer queues a message and reports whether the user can go on, which only voice may miss.
+func (u *user) offer(typ uint16, payload []byte) bool {
+	return u.out.Offer(memory.NewPacket(frame(typ, payload))) || typ == msgUDPTunnel
 }
 
 func (u *user) sendNow(typ uint16, payload []byte) {
 	u.nc.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	u.nc.Write(frame(typ, payload))
+}
+
+func (u *user) isClosed() bool {
+	select {
+	case <-u.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (u *user) close() {
@@ -643,15 +663,6 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 	s.nextSession++
 	u.crypt = newCryptState()
 	s.users[u.session] = u
-	chans := make([]*Channel, 0, len(s.channels))
-	for _, c := range s.channels {
-		chans = append(chans, c)
-	}
-	others := s.userList()
-	states := map[*user][]byte{}
-	for _, o := range others {
-		states[o] = o.state(true)
-	}
 	s.mu.Unlock()
 	// The account may have changed after the sign-in and before this connection was listed.
 	if s.Joined != nil && !u.guest {
@@ -667,7 +678,6 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 		)
 		old.close()
 	}
-	sort.Slice(chans, func(i, j int) bool { return chans[i].ID < chans[j].ID })
 	u.send(
 		msgCryptSetup,
 		pbBuf(
@@ -685,23 +695,11 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 			Bool(codecVersionPreferAlpha, true).
 			Bool(codecVersionOpus, true),
 	)
-	for _, c := range chans {
-		u.send(msgChannelState, s.channelState(c, u))
-	}
-	for _, o := range others {
-		if o != u {
-			u.send(msgUserState, states[o])
-		}
-	}
-	mine := states[u]
-	for _, o := range others {
-		o.send(msgUserState, mine)
-	}
+	rights := s.introduce(u)
 	welcome := s.Welcome
 	if welcome == "" {
 		welcome = "Welcome to " + s.Name + " voice."
 	}
-	root := s.channels[0]
 	u.send(
 		msgServerSync,
 		pbBuf(
@@ -709,7 +707,7 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 		).Uint(serverSyncSession, uint64(u.session)).
 			Uint(serverSyncMaxBandwidth, maxBandwidthBPS).
 			Str(serverSyncWelcome, welcome).
-			Uint(serverSyncPermissions, s.perms(u, root)),
+			Uint(serverSyncPermissions, rights),
 	)
 	u.send(
 		msgServerConfig,
@@ -725,6 +723,38 @@ func (s *Server) authenticate(u *user, payload []byte) bool {
 	)
 	s.Log.Info("voice user connected", "user", u.name, "remote", u.nc.RemoteAddr().String())
 	return true
+}
+
+// introduce shows a new user the channels and people, tells the others about them, and returns their rights in the root channel.
+func (s *Server) introduce(u *user) uint64 {
+	var full []*user
+	tell := func(to *user, typ uint16, payload []byte) {
+		if !to.offer(typ, payload) {
+			full = append(full, to)
+		}
+	}
+	// Whoever leaves or joins after this lock is announced after these lists.
+	s.mu.Lock()
+	for _, id := range slices.Sorted(maps.Keys(s.channels)) {
+		tell(u, msgChannelState, s.channelState(s.channels[id], u))
+	}
+	others := s.present()
+	for _, o := range others {
+		if o != u {
+			tell(u, msgUserState, o.state(true))
+		}
+	}
+	mine := u.state(true)
+	for _, o := range others {
+		tell(o, msgUserState, mine)
+	}
+	rights := s.perms(u, s.channels[0])
+	s.mu.Unlock()
+	// Closing can wait for the other side, which must not hold up everybody else.
+	for _, o := range full {
+		o.close()
+	}
+	return rights
 }
 
 func (s *Server) remove(u *user) {

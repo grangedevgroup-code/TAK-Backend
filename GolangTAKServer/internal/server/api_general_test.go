@@ -263,6 +263,9 @@ func TestClientListAndDisconnect(t *testing.T) {
 		{"DELETE", "/api/clients/999999", "", 404, "no such client"},
 		{"DELETE", "/api/clients/" + id, "", 200, `"ok":true`},
 	})
+	if _, body := doReq(t, http.DefaultClient, "GET", plainURL(s, "/api/clients"), nil, admin); strings.Contains(string(body), "dana-phone") {
+		t.Error("a disconnected device is still listed")
+	}
 	waitFor(t, "the device to be disconnected", 5*time.Second, phone.IsClosed)
 	s.hub.Remove(phone)
 	waitFor(t, "the device to be listed as disconnected", 5*time.Second, func() bool {

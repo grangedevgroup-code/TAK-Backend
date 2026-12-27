@@ -135,11 +135,14 @@ func (h *Hub) CountFrom(ip string) int {
 	return n
 }
 
+// Clients lists the open connections, without those that are closed and removed once their last message is handled.
 func (h *Hub) Clients() []*Client {
 	h.mu.RLock()
 	out := make([]*Client, 0, len(h.clients))
 	for _, c := range h.clients {
-		out = append(out, c)
+		if !c.IsClosed() {
+			out = append(out, c)
+		}
 	}
 	h.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
