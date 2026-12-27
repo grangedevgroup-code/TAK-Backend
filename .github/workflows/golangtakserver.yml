@@ -139,13 +139,12 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          # The install of release 1.6.6 never returns on FreeBSD, so this build is installed alone until 1.6.7 is out.
-          - { name: freebsd, version: '15.1', arch: x86-64, program: freebsd-amd64, release: 'no' }
-          - { name: freebsd, version: '15.1', arch: x86-64, program: freebsd-386, release: 'no' }
+          - { name: freebsd, version: '15.1', arch: x86-64, program: freebsd-amd64 }
+          - { name: freebsd, version: '15.1', arch: x86-64, program: freebsd-386 }
           - { name: openbsd, version: '8.0', arch: x86-64, program: openbsd-amd64 }
           - { name: netbsd, version: '11.0', arch: x86-64, program: netbsd-amd64 }
-          - { name: freebsd, version: '15.1', arch: arm64, program: freebsd-arm64, release: 'no' }
-          - { name: freebsd, version: '15.1', arch: arm64, program: freebsd-armv7, release: 'no' }
+          - { name: freebsd, version: '15.1', arch: arm64, program: freebsd-arm64 }
+          - { name: freebsd, version: '15.1', arch: arm64, program: freebsd-armv7 }
           - { name: openbsd, version: '8.0', arch: arm64, program: openbsd-arm64 }
           - { name: netbsd, version: '11.0', arch: arm64, program: netbsd-arm64 }
     steps:
