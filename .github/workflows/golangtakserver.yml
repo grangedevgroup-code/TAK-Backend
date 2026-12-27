@@ -121,7 +121,7 @@ jobs:
         if: matrix.emulator != 'ubuntu'
       - name: Emulate the processors that Docker's emulators leave out
         if: matrix.emulator == 'ubuntu'
-        run: sudo apt-get -qq update && sudo apt-get -qq install -y qemu-user-static
+        run: sudo apt-get -qq update && sudo apt-get -qq install -y qemu-user qemu-user-binfmt
       # Docker 29.4.2 on GitHub's machines refuses network calls of 32-bit x86 programs, so podman runs these.
       - name: Install, update, use and remove
         env:
