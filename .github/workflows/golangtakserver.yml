@@ -39,6 +39,9 @@ jobs:
       - name: Allow private namespaces for the installer tests
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Show the UDP ports that Windows keeps for itself
+        if: runner.os == 'Windows'
+        run: netsh int ipv4 show excludedportrange protocol=udp
       - name: Test
         run: go test -count=1 ./...
       - name: Test with the race detector

@@ -89,6 +89,34 @@ func TestManyRequestsOnOneConnectionAreNotAddedUp(t *testing.T) {
 	}
 }
 
+func TestSignsOfLifeOverHTTP2AreNotAddedUp(t *testing.T) {
+	const (
+		pings    = 2000
+		settings = "\x00\x00\x00\x04\x00\x00\x00\x00\x00"
+		ping     = "\x00\x00\x08\x06\x00\x00\x00\x00\x0012345678"
+	)
+	free := memory.Reading.Used()
+	web := serveWeb(t, true)
+	conn, err := tls.Dial("tcp", web.Listener.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{protocolHTTP2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(countWait))
+	io.WriteString(conn, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"+settings)
+	go func() {
+		for range pings {
+			io.WriteString(conn, ping)
+		}
+	}()
+	if _, err := io.CopyN(io.Discard, conn, int64(pings*len(ping))); err != nil {
+		t.Fatalf("the server did not answer every sign of life: %v", err)
+	}
+	if used := memory.Reading.Used(); used != free {
+		t.Errorf("%d bytes are counted for a quiet connection", used-free)
+	}
+}
+
 func TestHeadersEndTheConnectionWhenThereIsNoMemory(t *testing.T) {
 	total := memory.Total()
 	memory.Divide(largeHeaderBytes)

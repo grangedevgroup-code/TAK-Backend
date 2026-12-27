@@ -101,16 +101,10 @@ func connectTo(t *testing.T, address string) net.Conn {
 }
 
 func TestEveryPortCountsWhatStrangersSend(t *testing.T) {
-	s := newTestServerIn(t, t.TempDir(), func(c *Config) { everyServicePort(t, c) })
+	newTestServerIn(t, t.TempDir(), func(c *Config) { everyServicePort(t, c) })
+	addresses := openPorts(t)
+	waitUntilFree(t, 0)
 	free := memory.Reading.Used()
-	s.lmu.Lock()
-	var addresses []string
-	for _, one := range s.closers {
-		if ln, ok := one.(net.Listener); ok {
-			addresses = append(addresses, ln.Addr().String())
-		}
-	}
-	s.lmu.Unlock()
 	encrypted, plain := 0, 0
 	for _, address := range addresses {
 		if isEncrypted(address) {

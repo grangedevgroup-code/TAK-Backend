@@ -1,8 +1,11 @@
 package turn
 
 import (
+	"bytes"
 	"encoding/binary"
+	"log/slog"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,8 +17,33 @@ const (
 
 var loopback = net.IPv4(127, 0, 0, 1)
 
+// freeRelayPorts finds ports for the relay, because Windows may keep the usual ones for itself.
+func freeRelayPorts(t *testing.T) (first, last int) {
+	t.Helper()
+	const lowest, highest, wanted = 20000, 48000, 10
+	for first = lowest; first < highest; first += wanted {
+		var open []*net.UDPConn
+		for port := first; port < first+wanted; port++ {
+			if conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: port}); err == nil {
+				open = append(open, conn)
+			}
+		}
+		for _, conn := range open {
+			conn.Close()
+		}
+		if len(open) == wanted {
+			return first, first + wanted - 1
+		}
+	}
+	t.Fatal("no free ports for the relay")
+	return 0, 0
+}
+
 func startTURN(t *testing.T, cfg Config) *Server {
 	t.Helper()
+	if cfg.PortMin == 0 {
+		cfg.PortMin, cfg.PortMax = freeRelayPorts(t)
+	}
 	cfg.Realm, cfg.Secret = "test", []byte(testSecret)
 	srv, err := Listen("127.0.0.1:0", cfg)
 	if err != nil {
@@ -137,8 +165,16 @@ func TestTheRelayRunsOutOfPorts(t *testing.T) {
 	}
 	defer busy.Close()
 	port := busy.LocalAddr().(*net.UDPAddr).Port
-	c := signedInClient(t, startTURN(t, Config{PortMin: port, PortMax: port}))
-	c.expect("an allocation without a free port", 508, c.ask(methodAllocate, overUDP))
+	var log bytes.Buffer
+	srv := startTURN(t, Config{PortMin: port, PortMax: port, Log: slog.New(slog.NewTextHandler(&log, nil))})
+	c := signedInClient(t, srv)
+	for range 2 {
+		c.expect("an allocation without a free port", 508, c.ask(methodAllocate, overUDP))
+	}
+	srv.Close()
+	if said := strings.Count(log.String(), "calls.relayPorts"); said != 1 {
+		t.Errorf("the log says %d times what to do about the ports: %s", said, log.String())
+	}
 	for _, address := range []string{"nowhere", busy.LocalAddr().String()} {
 		if srv, err := Listen(address, Config{}); err == nil {
 			srv.Close()

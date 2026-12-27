@@ -29,7 +29,9 @@ const (
 	janitorInterval    = 30 * time.Second
 	DefaultPort        = 3478
 	maxUDPBytes        = 65536
-	protocolUDP        = 17
+	// How often the log repeats that no relay port can be opened.
+	noPortWarningGap = time.Minute
+	protocolUDP      = 17
 
 	// Default relay port range when none is configured.
 	DefaultRelayPortMin = 49160
@@ -80,6 +82,8 @@ type Server struct {
 	nonceK []byte
 	done   chan struct{}
 	wg     sync.WaitGroup
+	// warnedAt is when the log last said that no relay port can be opened.
+	warnedAt time.Time
 }
 
 func Listen(addr string, cfg Config) (*Server, error) {
@@ -346,14 +350,27 @@ func (s *Server) listenRelay() (*net.UDPConn, error) {
 	var b [2]byte
 	rand.Read(b[:])
 	start := int(binary.BigEndian.Uint16(b[:])) % span
+	var reason error
 	for i := 0; i < span; i++ {
 		port := s.cfg.PortMin + (start+i)%span
 		c, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
 		if err == nil {
 			return c, nil
 		}
+		reason = err
 	}
-	return nil, fmt.Errorf("no free relay port between %d and %d", s.cfg.PortMin, s.cfg.PortMax)
+	return nil, fmt.Errorf("no free relay port between %d and %d: %w", s.cfg.PortMin, s.cfg.PortMax, reason)
+}
+
+func (s *Server) warnNoPort(reason error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if time.Since(s.warnedAt) < noPortWarningGap {
+		return
+	}
+	s.warnedAt = time.Now()
+	s.cfg.Log.Warn("a call cannot use the relay because no relay port can be opened; other programs hold them or, on Windows, they are reserved "+
+		"(netsh int ipv4 show excludedportrange protocol=udp), so set calls.relayPorts to another range", "err", reason)
 }
 
 func (s *Server) allocate(from *net.UDPAddr, m *message, key []byte, user string) {
@@ -380,6 +397,7 @@ func (s *Server) allocate(from *net.UDPAddr, m *message, key []byte, user string
 	}
 	relay, err := s.listenRelay()
 	if err != nil {
+		s.warnNoPort(err)
 		s.fail(from, m, 508, "Insufficient Capacity", key)
 		return
 	}

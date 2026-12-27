@@ -96,23 +96,26 @@ func TestARequestCannotHaveAnyNumberOfHeaders(t *testing.T) {
 
 func TestTheHeadersOfAnUnfinishedRequestAreCountedAsMemory(t *testing.T) {
 	const lines, valueBytes = 50, 1000
-	held := memory.Reading.Hold(true, nil)
-	defer held.Close()
-	before := memory.Reading.Used()
-	client, server := io.Pipe()
-	ended := make(chan error, 1)
-	go func() {
-		_, err := ReadRequest(bufio.NewReader(client), held)
-		ended <- err
-	}()
-	io.WriteString(server, requestWithHeaders(lines, strings.Repeat("x", valueBytes))+"0")
-	// The second write returns once the reader has taken it, after everything before it was counted.
-	io.WriteString(server, "1")
-	if used := memory.Reading.Used() - before; used < lines*valueBytes {
-		t.Errorf("%d bytes are counted while the server keeps %d bytes of headers", used, lines*valueBytes)
-	}
-	server.Close()
-	if err := <-ended; err == nil {
-		t.Error("half of a request was taken")
+	whole := requestWithHeaders(lines, strings.Repeat("x", valueBytes))
+	for name, start := range map[string]string{"headers": strings.TrimSuffix(whole, "\r\n"), "a body": whole + "0"} {
+		held := memory.Reading.Hold(true, nil)
+		before := memory.Reading.Used()
+		client, server := io.Pipe()
+		ended := make(chan error, 1)
+		go func() {
+			_, err := ReadRequest(bufio.NewReader(client), held)
+			ended <- err
+		}()
+		io.WriteString(server, start)
+		// The second write returns once the reader has taken it, after everything before it was counted.
+		io.WriteString(server, "1")
+		if used := memory.Reading.Used() - before; used < lines*valueBytes {
+			t.Errorf("%d bytes are counted while the server keeps %d bytes of headers and waits for the end of %s", used, lines*valueBytes, name)
+		}
+		server.Close()
+		if err := <-ended; err == nil {
+			t.Errorf("a request without the end of %s was taken", name)
+		}
+		held.Close()
 	}
 }

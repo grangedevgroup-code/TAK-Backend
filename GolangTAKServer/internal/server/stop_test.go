@@ -23,6 +23,25 @@ func everyServicePort(t *testing.T, c *Config) {
 	c.Meshtastic = MeshtasticConfig{Enabled: true, BrokerPort: freePort(t), Root: "msh/US", Channels: []MeshtasticChannel{{Name: "LongFast", Key: "AQ=="}}}
 }
 
+// openPorts finds every port of this test run that somebody listens on, also those that the server would forget to list.
+func openPorts(t *testing.T) (addresses []string) {
+	t.Helper()
+	first := portBlock.Addr().(*net.TCPAddr).Port + 1
+	for port := first; port < first+portsPerRun-1; port++ {
+		address := "127.0.0.1:" + strconv.Itoa(port)
+		if ln, err := net.Listen("tcp", address); err == nil {
+			ln.Close()
+		} else {
+			addresses = append(addresses, address)
+		}
+	}
+	const servicePorts = 16
+	if len(addresses) < servicePorts {
+		t.Fatalf("only %d ports are open: %v", len(addresses), addresses)
+	}
+	return addresses
+}
+
 func TestStoppingDoesNotWaitForStrangers(t *testing.T) {
 	const (
 		arrival     = 300 * time.Millisecond
@@ -84,33 +103,23 @@ func TestEveryPortLimitsItsConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Stop()
+	addresses := openPorts(t)
 	talking, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(s.Config().Ports.TCP))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer talking.Close()
 	talking.Write([]byte("<event version='2.0' uid='"))
-	s.lmu.Lock()
-	defer s.lmu.Unlock()
-	ports := 0
-	for _, one := range s.closers {
-		ln, ok := one.(net.Listener)
-		if !ok {
-			continue
-		}
-		ports++
+	for _, address := range addresses {
 		talking.Write([]byte("x"))
-		c, err := net.Dial("tcp", ln.Addr().String())
+		c, err := net.Dial("tcp", address)
 		if err != nil {
 			t.Fatal(err)
 		}
 		c.SetReadDeadline(time.Now().Add(answerWait))
 		if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Errorf("%s took a connection although the server was full", ln.Addr())
+			t.Errorf("%s took a connection although the server was full", address)
 		}
 		c.Close()
-	}
-	if ports == 0 {
-		t.Error("the server keeps no list of its ports")
 	}
 }

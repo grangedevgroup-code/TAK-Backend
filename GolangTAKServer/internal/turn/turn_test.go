@@ -49,14 +49,15 @@ func txid() [12]byte {
 
 func TestTURNRelay(t *testing.T) {
 	secret := []byte("turn-secret")
+	firstPort, lastPort := freeRelayPorts(t)
 	srv, err := Listen(
 		"127.0.0.1:0",
 		Config{
 			Realm:     "test",
 			Secret:    secret,
 			RelayIP:   net.IPv4(127, 0, 0, 1),
-			PortMin:   49300,
-			PortMax:   49340,
+			PortMin:   firstPort,
+			PortMax:   lastPort,
 			AllowPeer: func(net.IP) bool { return true },
 		},
 	)
