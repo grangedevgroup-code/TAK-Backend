@@ -1838,5 +1838,8 @@
  "user already exists": "Naudotojas jau yra",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Vardus gali sudaryti raidės, skaitmenys, '.', '_' ir '-' (1-64 simboliai)",
  "Running in a container: pull the new image and recreate the container instead.": "Veikia konteineryje: vietoj to atsisiųskite naują atvaizdą ir iš naujo sukurkite konteinerį.",
- "This is a development build, so it does not update itself.": "Tai kūrimo versija, todėl ji pati neatsinaujina."
+ "This is a development build, so it does not update itself.": "Tai kūrimo versija, todėl ji pati neatsinaujina.",
+ "Maps for devices": "Žemėlapiai įrenginiams",
+ "Add Google and Esri maps to connection packages": "Pridėti „Google“ ir „Esri“ žemėlapius prie ryšio paketų",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Žemėlapiai rodomi ATAK ir WinTAK vaizdų sąraše. Įrenginiai juos įkelia iš „Google“ ir „Esri“, todėl reikia interneto."
 }

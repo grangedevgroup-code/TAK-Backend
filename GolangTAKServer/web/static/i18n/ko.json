@@ -1838,5 +1838,8 @@
  "user already exists": "사용자가 이미 있습니다",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "이름에는 영문자, 숫자, '.', '_', '-' 를 쓸 수 있습니다 (1-64자)",
  "Running in a container: pull the new image and recreate the container instead.": "컨테이너에서 실행 중입니다. 대신 새 이미지를 받아 컨테이너를 다시 만드세요.",
- "This is a development build, so it does not update itself.": "개발 빌드이므로 자동으로 업데이트되지 않습니다."
+ "This is a development build, so it does not update itself.": "개발 빌드이므로 자동으로 업데이트되지 않습니다.",
+ "Maps for devices": "기기용 지도",
+ "Add Google and Esri maps to connection packages": "연결 패키지에 Google 및 Esri 지도 추가",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "지도는 ATAK와 WinTAK의 이미지 목록에 표시됩니다. 기기가 Google과 Esri에서 지도를 불러오므로 인터넷이 필요합니다."
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -29,13 +30,19 @@ func serviceName() string {
 	return "golangtakserver"
 }
 
+// programFiles is the folder for programs, which Windows names differently to a 32-bit program on a 64-bit system.
+func programFiles() string {
+	for _, name := range []string{"ProgramW6432", "ProgramFiles"} {
+		if dir := os.Getenv(name); dir != "" {
+			return dir
+		}
+	}
+	return `C:\Program Files`
+}
+
 func installDir() string {
 	if runtime.GOOS == "windows" {
-		base := os.Getenv("ProgramFiles")
-		if base == "" {
-			base = `C:\Program Files`
-		}
-		return filepath.Join(base, "GolangTAKServer")
+		return filepath.Join(programFiles(), "GolangTAKServer")
 	}
 	return unixInstallDir()
 }
@@ -656,17 +663,35 @@ func cmdRestart(a *args) error {
 	return nil
 }
 
+// stateWithoutRights says what the service tells about the server to an account that may not read its data.
+func stateWithoutRights(st string) string {
+	who := "root"
+	if runtime.GOOS == "windows" {
+		who = "administrator"
+	}
+	if st == service.StatusRunning {
+		return "running; run this command as " + who + " to see more"
+	}
+	return "unknown, because only " + who + " may read its data; run this command as " + who
+}
+
 func cmdStatus(a *args) error {
 	dir := dataDir(a)
 	svc := installedService(dir)
 	st, _ := service.Status(svc)
 	running := false
-	if l, err := flock.Acquire(server.LockPath(dir)); err == nil {
+	l, err := flock.Acquire(server.LockPath(dir))
+	if err == nil {
 		l.Release()
 	} else if errors.Is(err, flock.ErrLocked) {
 		running = true
 	}
 	fmt.Printf("  %-12s %s (%s)\n", "Service", st, service.Manager())
+	if errors.Is(err, fs.ErrPermission) {
+		fmt.Printf("  %-12s %s\n", "Server", stateWithoutRights(st))
+		fmt.Printf("  %-12s %s\n", "Data", dir)
+		return nil
+	}
 	if !running {
 		fmt.Printf("  %-12s not running\n", "Server")
 		fmt.Printf("  %-12s %s\n", "Data", dir)

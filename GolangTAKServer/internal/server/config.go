@@ -257,6 +257,7 @@ type Config struct {
 	Web            WebConfig           `json:"web"`
 	ACME           ACMEConfig          `json:"letsEncrypt"`
 	TileURL        string              `json:"tileUrl"`
+	MapSources     bool                `json:"mapSources"`
 	LogLevel       string              `json:"logLevel"`
 	ACMEEmail      string              `json:"acmeEmail"`
 	ACMEDomain     string              `json:"acmeDomain"`
@@ -283,6 +284,7 @@ func DefaultConfig() Config {
 		Protobuf:       true,
 		Replay:         "all",
 		Channels:       true,
+		MapSources:     true,
 		Mesh: MeshConfig{
 			Enabled: true,
 			Send:    false,

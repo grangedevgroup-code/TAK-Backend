@@ -1838,5 +1838,8 @@
  "user already exists": "Používateľ už existuje",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Mená môžu obsahovať písmená, číslice, '.', '_' a '-' (1-64 znakov)",
  "Running in a container: pull the new image and recreate the container instead.": "Beží v kontajneri: namiesto toho stiahnite nový obraz a vytvorte kontajner znova.",
- "This is a development build, so it does not update itself.": "Toto je vývojová zostava, preto sa sama neaktualizuje."
+ "This is a development build, so it does not update itself.": "Toto je vývojová zostava, preto sa sama neaktualizuje.",
+ "Maps for devices": "Mapy pre zariadenia",
+ "Add Google and Esri maps to connection packages": "Pridať mapy Google a Esri do balíkov pripojenia",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Mapy sa zobrazia v zozname snímok v ATAK a WinTAK. Zariadenia ich načítavajú z Google a Esri, preto potrebujú internet."
 }

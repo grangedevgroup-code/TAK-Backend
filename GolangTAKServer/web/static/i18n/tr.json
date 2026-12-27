@@ -1838,5 +1838,8 @@
  "user already exists": "Kullanıcı zaten var",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Adlar harf, rakam, '.', '_' ve '-' içerebilir (1-64 karakter)",
  "Running in a container: pull the new image and recreate the container instead.": "Bir kapsayıcıda çalışıyor: bunun yerine yeni imajı çekin ve kapsayıcıyı yeniden oluşturun.",
- "This is a development build, so it does not update itself.": "Bu bir geliştirme derlemesidir, bu nedenle kendini güncellemez."
+ "This is a development build, so it does not update itself.": "Bu bir geliştirme derlemesidir, bu nedenle kendini güncellemez.",
+ "Maps for devices": "Cihazlar için haritalar",
+ "Add Google and Esri maps to connection packages": "Bağlantı paketlerine Google ve Esri haritalarını ekle",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Haritalar ATAK ve WinTAK’ın görüntü listesinde görünür. Cihazlar bunları Google ve Esri’den yükler, bu yüzden internet gerekir."
 }

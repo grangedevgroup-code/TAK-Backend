@@ -1838,5 +1838,8 @@
  "user already exists": "Lietotājs jau pastāv",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Vārdos drīkst būt burti, cipari, '.', '_' un '-' (1-64 rakstzīmes)",
  "Running in a container: pull the new image and recreate the container instead.": "Darbojas konteinerā: tā vietā lejupielādējiet jauno attēlu un izveidojiet konteineru no jauna.",
- "This is a development build, so it does not update itself.": "Šī ir izstrādes versija, tāpēc tā pati neatjaunināsies."
+ "This is a development build, so it does not update itself.": "Šī ir izstrādes versija, tāpēc tā pati neatjaunināsies.",
+ "Maps for devices": "Kartes ierīcēm",
+ "Add Google and Esri maps to connection packages": "Pievienot Google un Esri kartes savienojuma pakotnēm",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Kartes parādās ATAK un WinTAK attēlu sarakstā. Ierīces tās ielādē no Google un Esri, tāpēc ir vajadzīgs internets."
 }

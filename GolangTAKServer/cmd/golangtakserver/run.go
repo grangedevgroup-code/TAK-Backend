@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -263,6 +264,11 @@ func cmdSupervise(a *args) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if slices.Contains(a.pos, "--service") {
+		if err := service.RecordSupervisor(serviceConfig("", exe)); err != nil {
+			fmt.Fprintf(os.Stderr, "%s supervise: the commands stop and status will not find this process: %v\n", time.Now().Format(time.RFC3339), err)
+		}
 	}
 	stop := stopSignals()
 	backoff := time.Second

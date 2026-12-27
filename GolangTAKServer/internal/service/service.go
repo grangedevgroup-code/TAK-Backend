@@ -8,7 +8,11 @@ import (
 	"time"
 )
 
-const statusPollInterval = 300 * time.Millisecond
+const (
+	statusPollInterval = 300 * time.Millisecond
+	openOutputWait     = 2 * time.Second
+	restartStopWait    = 30 * time.Second
+)
 
 const (
 	StatusRunning      = "running"
@@ -31,7 +35,13 @@ type Config struct {
 func run(timeout time.Duration, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput() // #nosec G702 -- fixed system tools, arguments built by the server
+	command := exec.CommandContext(ctx, name, args...) // #nosec G702 -- fixed system tools, arguments built by the server
+	// A server that the command starts can keep its output open for as long as it runs.
+	command.WaitDelay = openOutputWait
+	out, err := command.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
 	return strings.TrimSpace(string(out)), err
 }
 

@@ -1838,5 +1838,8 @@
  "user already exists": "Корисникот веќе постои",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Имињата може да содржат букви, бројки, '.', '_' и '-' (1-64 знаци)",
  "Running in a container: pull the new image and recreate the container instead.": "Работи во контејнер: наместо тоа, преземете ја новата слика и повторно создадете го контејнерот.",
- "This is a development build, so it does not update itself.": "Ова е развојна верзија, па не се ажурира сама."
+ "This is a development build, so it does not update itself.": "Ова е развојна верзија, па не се ажурира сама.",
+ "Maps for devices": "Карти за уредите",
+ "Add Google and Esri maps to connection packages": "Додај карти од Google и Esri во пакетите за поврзување",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Картите се појавуваат во списокот со снимки на ATAK и WinTAK. Уредите ги вчитуваат од Google и Esri, па им треба интернет."
 }

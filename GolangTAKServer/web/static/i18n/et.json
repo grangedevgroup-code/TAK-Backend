@@ -1838,5 +1838,8 @@
  "user already exists": "Kasutaja on juba olemas",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Nimedes võivad olla tähed, numbrid, '.', '_' ja '-' (1-64 märki)",
  "Running in a container: pull the new image and recreate the container instead.": "Töötab konteineris: tõmba selle asemel uus tõmmis ja loo konteiner uuesti.",
- "This is a development build, so it does not update itself.": "See on arendusversioon, seega ei uuenda see ennast ise."
+ "This is a development build, so it does not update itself.": "See on arendusversioon, seega ei uuenda see ennast ise.",
+ "Maps for devices": "Kaardid seadmetele",
+ "Add Google and Esri maps to connection packages": "Lisa Google’i ja Esri kaardid ühenduspakettidesse",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Kaardid ilmuvad ATAK-i ja WinTAK-i pildiloendisse. Seadmed laadivad need Google’ist ja Esrist, seega vajavad nad internetti."
 }

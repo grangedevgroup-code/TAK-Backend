@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -280,7 +281,7 @@ rcvar="` + c.Name + `_enable"
 pidfile="/var/run/` + c.Name + `.pid"
 procname="/usr/sbin/daemon"
 command="/usr/sbin/daemon"
-command_args="-r -R 3 -P ${pidfile} -o /var/log/` + c.Name + `.log ` + shellQuote(c.Executable) + ` ` + strings.ReplaceAll(strings.Join(args, " "), `"`, `\"`) + `"
+command_args="-f -r -R 3 -P ${pidfile} -o /var/log/` + c.Name + `.log ` + shellQuote(c.Executable) + ` ` + strings.ReplaceAll(strings.Join(args, " "), `"`, `\"`) + `"
 load_rc_config $name
 : ${` + c.Name + `_enable:="NO"}
 run_rc_command "$1"
@@ -451,20 +452,35 @@ func Uninstall(c Config) error {
 
 func pidFile(c Config) string { return "/var/run/" + c.Name + ".pid" }
 
-func supervisorRunning(c Config) bool {
-	b, err := os.ReadFile(pidFile(c))
-	if err != nil {
-		return false
+// RecordSupervisor notes this process as the one that keeps the server running, so that stop and status find it.
+func RecordSupervisor(c Config) error {
+	return os.WriteFile(pidFile(c), []byte(strconv.Itoa(os.Getpid())), 0o644) // #nosec G306 -- a PID file holds no secret, and status reads it without root
+}
+
+func supervisorRunning(c Config) bool { return supervisorPID(c) > 0 }
+
+// supervisorPID returns the process that keeps the server running, or 0.
+func supervisorPID(c Config) int {
+	if b, err := os.ReadFile(pidFile(c)); err == nil {
+		if pid := parsePID(string(b)); pid > 0 && syscall.Kill(pid, 0) == nil {
+			return pid
+		}
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	// Up to 1.6.6 a supervisor that cron started at boot did not record itself.
+	out, err := run(10*time.Second, "pgrep", "-f", "^"+regexp.QuoteMeta(c.Executable)+" supervise run")
+	if err != nil {
+		return 0
+	}
+	first, _, _ := strings.Cut(out, "\n")
+	return parsePID(first)
+}
+
+func parsePID(text string) int {
+	pid, err := strconv.Atoi(strings.TrimSpace(text))
 	if err != nil || pid <= 0 {
-		return false
+		return 0
 	}
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return p.Signal(syscall.Signal(0)) == nil
+	return pid
 }
 
 func Start(c Config) error {
@@ -523,13 +539,9 @@ func Stop(c Config) error {
 	case mgrRCD:
 		out, err = run(60*time.Second, "service", c.Name, "stop")
 	case mgrCron, mgrNone:
-		b, rerr := os.ReadFile(pidFile(c))
-		if rerr != nil {
-			return nil
-		}
-		if pid, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil {
-			if p, ferr := os.FindProcess(pid); ferr == nil {
-				p.Signal(syscall.SIGTERM)
+		if pid := supervisorPID(c); pid > 0 {
+			if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+				return fmt.Errorf("stopping process %d: %w", pid, err)
 			}
 		}
 		os.Remove(pidFile(c))
@@ -550,6 +562,7 @@ func Restart(c Config) error {
 	}
 	Stop(c)
 	time.Sleep(time.Second)
+	WaitFor(c, StatusStopped, restartStopWait)
 	return Start(c)
 }
 

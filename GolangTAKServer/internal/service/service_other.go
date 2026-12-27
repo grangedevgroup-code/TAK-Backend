@@ -31,4 +31,7 @@ func Status(c Config) (string, error) { return StatusNotInstalled, nil }
 
 func PIDFile(c Config) string { return "" }
 
+// RecordSupervisor has nothing to do here, because no supervisor of ours keeps the server running.
+func RecordSupervisor(Config) error { return nil }
+
 func LogHint(c Config) string { return "" }

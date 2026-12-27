@@ -1838,5 +1838,8 @@
  "user already exists": "Korisnik već postoji",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Imena smiju sadržavati slova, znamenke, '.', '_' i '-' (1-64 znaka)",
  "Running in a container: pull the new image and recreate the container instead.": "Radi u spremniku: umjesto toga preuzmite novu sliku i ponovno izradite spremnik.",
- "This is a development build, so it does not update itself.": "Ovo je razvojna verzija, pa se ne ažurira sama."
+ "This is a development build, so it does not update itself.": "Ovo je razvojna verzija, pa se ne ažurira sama.",
+ "Maps for devices": "Karte za uređaje",
+ "Add Google and Esri maps to connection packages": "Dodaj karte Google i Esri u pakete za povezivanje",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Karte se pojavljuju na popisu snimaka u ATAK-u i WinTAK-u. Uređaji ih učitavaju s Googlea i Esrija, pa im treba internet."
 }

@@ -38,26 +38,30 @@ function Install-GolangTAKServer {
                     $releases = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$repo/releases?per_page=50" -Headers @{ 'User-Agent' = 'golangtakserver-installer' }
                     $tag = ($releases | Where-Object { $_.tag_name -like "$tagPrefix*" } | Select-Object -First 1).tag_name
                 } catch {
-                    Write-Host 'Could not look up the latest release.'
+                    Write-Verbose 'GitHub did not answer the lookup'
                 }
             }
+            $asset = "golangtakserver-windows-$arch.exe"
             if ($tag) {
-                $asset = "golangtakserver-windows-$arch.exe"
                 $base = "https://github.com/$repo/releases/download/$tag"
                 Write-Host "Downloading GolangTAKServer $($tag.Substring($tagPrefix.Length)) for windows/$arch"
-                try {
-                    Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $exe
-                    $sumsFile = Join-Path $work 'SHA256SUMS'
-                    Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sumsFile
-                    $line = Get-Content $sumsFile | Where-Object { $_ -match ('\s\*?' + [regex]::Escape($asset) + '\s*$') } | Select-Object -First 1
-                    if (-not $line) { throw "no checksum published for $asset" }
-                    $want = ($line -split '\s+')[0].ToLower()
-                    $got = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLower()
-                    if ($want -ne $got) { throw "checksum mismatch for $asset (expected $want, got $got)" }
-                } catch {
-                    Write-Host "Download failed: $($_.Exception.Message)"
-                    Remove-Item -Force -ErrorAction SilentlyContinue $exe
-                }
+            } else {
+                # GitHub answers only 60 lookups an hour from one address, but always serves the files of the latest release.
+                $base = "https://github.com/$repo/releases/latest/download"
+                Write-Host "Downloading the latest GolangTAKServer for windows/$arch"
+            }
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $exe
+                $sumsFile = Join-Path $work 'SHA256SUMS'
+                Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sumsFile
+                $line = Get-Content $sumsFile | Where-Object { $_ -match ('\s\*?' + [regex]::Escape($asset) + '\s*$') } | Select-Object -First 1
+                if (-not $line) { throw "no checksum published for $asset" }
+                $want = ($line -split '\s+')[0].ToLower()
+                $got = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLower()
+                if ($want -ne $got) { throw "checksum mismatch for $asset (expected $want, got $got)" }
+            } catch {
+                Write-Host "Download failed: $($_.Exception.Message)"
+                Remove-Item -Force -ErrorAction SilentlyContinue $exe
             }
         }
 
@@ -120,5 +124,10 @@ try {
 }
 if ($PSCommandPath) {
     exit $golangtakserverExit
+}
+# Windows gives the new command only to windows opened later, so this one is told here.
+$golangtakserverFolder = Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'GolangTAKServer'
+if ((Test-Path $golangtakserverFolder) -and ($env:Path -split ';') -notcontains $golangtakserverFolder) {
+    $env:Path = $env:Path.TrimEnd(';') + ';' + $golangtakserverFolder
 }
 $global:LASTEXITCODE = $golangtakserverExit

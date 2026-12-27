@@ -9448,6 +9448,11 @@
           "Tile URL with {z}, {x} and {y}. Point it at a local tile server for networks without internet.",
         ),
         field(
+          "Maps for devices",
+          checkbox("mapsources", cfg.mapSources, "Add Google and Esri maps to connection packages"),
+          "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.",
+        ),
+        field(
           "Log level",
           select(
             "loglevel",
@@ -10687,6 +10692,7 @@
         extraNames: splitList(val(form, "extra")),
         bind: val(form, "bind"),
         tileUrl: val(form, "tile"),
+        mapSources: val(form, "mapsources"),
         logLevel: val(form, "loglevel"),
         allowAnonymous: val(form, "anon"),
         anonymousGroup: val(form, "anongroup"),

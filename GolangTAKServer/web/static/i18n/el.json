@@ -1838,5 +1838,8 @@
  "user already exists": "Ο χρήστης υπάρχει ήδη",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Τα ονόματα μπορούν να περιέχουν γράμματα, ψηφία, '.', '_' και '-' (1-64 χαρακτήρες)",
  "Running in a container: pull the new image and recreate the container instead.": "Εκτελείται σε κοντέινερ: αντί γι' αυτό, κατεβάστε τη νέα εικόνα και δημιουργήστε ξανά το κοντέινερ.",
- "This is a development build, so it does not update itself.": "Αυτή είναι έκδοση ανάπτυξης, οπότε δεν ενημερώνεται μόνη της."
+ "This is a development build, so it does not update itself.": "Αυτή είναι έκδοση ανάπτυξης, οπότε δεν ενημερώνεται μόνη της.",
+ "Maps for devices": "Χάρτες για συσκευές",
+ "Add Google and Esri maps to connection packages": "Προσθήκη χαρτών Google και Esri στα πακέτα σύνδεσης",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Οι χάρτες εμφανίζονται στη λίστα εικόνων του ATAK και του WinTAK. Οι συσκευές τους φορτώνουν από την Google και την Esri, άρα χρειάζονται διαδίκτυο."
 }

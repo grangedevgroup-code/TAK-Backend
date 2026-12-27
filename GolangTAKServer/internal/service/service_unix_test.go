@@ -5,6 +5,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func testConfig() Config {
@@ -41,13 +42,29 @@ func TestOtherServiceFiles(t *testing.T) {
 		t.Fatalf("sysv:\n%s", s)
 	}
 	if r := rcdScript(c); !strings.Contains(r, `command="/usr/sbin/daemon"`) ||
-		!strings.Contains(r, `command_args="-r -R 3 -P ${pidfile}`) ||
+		!strings.Contains(r, `command_args="-f -r -R 3 -P ${pidfile}`) ||
 		!strings.Contains(r, "'/opt/Golang TAK Server/golangtakserver' run --service") {
 		t.Fatalf("rc.d:\n%s", r)
 	}
 	if l := cronLine(c); !strings.HasPrefix(l, "@reboot '/opt/Golang TAK Server/golangtakserver' supervise run") ||
 		!strings.HasSuffix(l, "# golangtakserver") {
 		t.Fatalf("cron: %s", l)
+	}
+}
+
+// FreeBSD's daemon kept the output of the start command open, and the installer waited for as long as the server ran.
+func TestACommandThatLeavesAProgramBehindReturns(t *testing.T) {
+	const programRuns, patience = "20", 10 * time.Second
+	began := time.Now()
+	out, err := run(time.Minute, "sh", "-c", "sleep "+programRuns+" & echo started")
+	if err != nil || out != "started" {
+		t.Fatalf("output %q, error %v", out, err)
+	}
+	if took := time.Since(began); took > patience {
+		t.Fatalf("returned after %v", took)
+	}
+	if _, err := run(time.Minute, "sh", "-c", "exit 3"); err == nil {
+		t.Fatal("a command that failed counts as done")
 	}
 }
 

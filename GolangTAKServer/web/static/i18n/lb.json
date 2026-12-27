@@ -1838,5 +1838,8 @@
  "user already exists": "De Benotzer gëtt et schonn",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Nimm däerfe Buschtawen, Zifferen, '.', '_' a '-' enthalen (1-64 Zeechen)",
  "Running in a container: pull the new image and recreate the container instead.": "Leeft an engem Container: lued amplaz dat neit Image erof a maach de Container nei.",
- "This is a development build, so it does not update itself.": "Dëst ass eng Entwécklungsversioun, dofir aktualiséiert se sech net selwer."
+ "This is a development build, so it does not update itself.": "Dëst ass eng Entwécklungsversioun, dofir aktualiséiert se sech net selwer.",
+ "Maps for devices": "Kaarte fir Apparater",
+ "Add Google and Esri maps to connection packages": "Google- an Esri-Kaarte bei d’Verbindungspäck derbäisetzen",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "D’Kaarte stinn an der Billerlëscht vun ATAK a WinTAK. D’Apparater luede se vu Google an Esri a brauchen dofir Internet."
 }

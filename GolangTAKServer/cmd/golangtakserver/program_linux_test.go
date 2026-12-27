@@ -220,6 +220,19 @@ func prepared(t *testing.T) string {
 	return dir
 }
 
+// An account without rights cannot see whether the server runs, so status must not call it stopped.
+func TestStatusWithoutRightsSaysSo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may read every folder")
+	}
+	dir := prepared(t)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	runCommands(t, []commandCase{{"status", 0, "unknown, because only root may read its data"}})
+}
+
 const pluginManifest = `{"name":"beacon","version":"1.2","command":"run.sh","settings":[{"key":"rate","label":"Rate"}]}`
 
 var linkCode = regexp.MustCompile(`(?m)^(\S{40,})$`)

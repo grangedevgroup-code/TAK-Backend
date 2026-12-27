@@ -1838,5 +1838,8 @@
  "user already exists": "El usuario ya existe",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Los nombres pueden llevar letras, dígitos, '.', '_' y '-' (1-64 caracteres)",
  "Running in a container: pull the new image and recreate the container instead.": "Se ejecuta en un contenedor: descargue la imagen nueva y vuelva a crear el contenedor.",
- "This is a development build, so it does not update itself.": "Esta es una compilación de desarrollo, por lo que no se actualiza sola."
+ "This is a development build, so it does not update itself.": "Esta es una compilación de desarrollo, por lo que no se actualiza sola.",
+ "Maps for devices": "Mapas para los dispositivos",
+ "Add Google and Esri maps to connection packages": "Añadir mapas de Google y Esri a los paquetes de conexión",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Los mapas aparecen en la lista de imágenes de ATAK y WinTAK. Los dispositivos los cargan de Google y Esri, así que necesitan internet."
 }

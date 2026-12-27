@@ -1838,5 +1838,8 @@
  "user already exists": "Brukeren finnes allerede",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Navn kan inneholde bokstaver, sifre, '.', '_' og '-' (1-64 tegn)",
  "Running in a container: pull the new image and recreate the container instead.": "Kjører i en container: hent i stedet det nye bildet, og opprett containeren på nytt.",
- "This is a development build, so it does not update itself.": "Dette er en utviklingsversjon, så den oppdaterer seg ikke selv."
+ "This is a development build, so it does not update itself.": "Dette er en utviklingsversjon, så den oppdaterer seg ikke selv.",
+ "Maps for devices": "Kart til enheter",
+ "Add Google and Esri maps to connection packages": "Legg til Google- og Esri-kart i tilkoblingspakker",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Kartene vises i bildelisten i ATAK og WinTAK. Enhetene henter dem fra Google og Esri, så de trenger internett."
 }

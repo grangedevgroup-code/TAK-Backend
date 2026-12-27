@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/server"
+	"github.com/grangedevgroup-code/TAK-Backend/GolangTAKServer/internal/service"
 )
 
 func TestParseArgs(t *testing.T) {
@@ -170,5 +171,31 @@ func TestSplitEnv(t *testing.T) {
 	}
 	if len(splitEnv("")) != 0 {
 		t.Fatal("empty input produced values")
+	}
+}
+
+func TestAServerThatRunsIsCalledRunningWithoutRights(t *testing.T) {
+	if got := stateWithoutRights(service.StatusRunning); !strings.HasPrefix(got, "running;") {
+		t.Errorf("a running service is shown as %q", got)
+	}
+	if got := stateWithoutRights(service.StatusStopped); !strings.HasPrefix(got, "unknown,") {
+		t.Errorf("a stopped service is shown as %q", got)
+	}
+}
+
+// A 32-bit program that used the folder Windows names to it would leave a second copy beside the 64-bit one.
+func TestTheProgramHasOneFolderOnWindows(t *testing.T) {
+	t.Setenv("ProgramFiles", `C:\Program Files (x86)`)
+	t.Setenv("ProgramW6432", `C:\Program Files`)
+	if got := programFiles(); got != `C:\Program Files` {
+		t.Errorf("a 32-bit program installs into %s", got)
+	}
+	t.Setenv("ProgramW6432", "")
+	if got := programFiles(); got != `C:\Program Files (x86)` {
+		t.Errorf("32-bit Windows gives %s", got)
+	}
+	t.Setenv("ProgramFiles", "")
+	if got := programFiles(); got != `C:\Program Files` {
+		t.Errorf("without a setting it is %s", got)
 	}
 }

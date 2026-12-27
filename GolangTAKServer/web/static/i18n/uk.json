@@ -1838,5 +1838,8 @@
  "user already exists": "Користувач уже існує",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Імена можуть містити літери, цифри, '.', '_' і '-' (1-64 символи)",
  "Running in a container: pull the new image and recreate the container instead.": "Працює в контейнері: натомість завантажте новий образ і створіть контейнер заново.",
- "This is a development build, so it does not update itself.": "Це збірка для розробки, тому вона не оновлюється сама."
+ "This is a development build, so it does not update itself.": "Це збірка для розробки, тому вона не оновлюється сама.",
+ "Maps for devices": "Мапи для пристроїв",
+ "Add Google and Esri maps to connection packages": "Додавати мапи Google та Esri до пакетів підключення",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Мапи з’являються у списку зображень ATAK і WinTAK. Пристрої завантажують їх із Google та Esri, тому потрібен інтернет."
 }

@@ -1838,5 +1838,8 @@
  "user already exists": "Utilizatorul există deja",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Numele pot conține litere, cifre, '.', '_' și '-' (1-64 de caractere)",
  "Running in a container: pull the new image and recreate the container instead.": "Rulează într-un container: descarcă noua imagine și recreează containerul.",
- "This is a development build, so it does not update itself.": "Aceasta este o versiune de dezvoltare, deci nu se actualizează singură."
+ "This is a development build, so it does not update itself.": "Aceasta este o versiune de dezvoltare, deci nu se actualizează singură.",
+ "Maps for devices": "Hărți pentru dispozitive",
+ "Add Google and Esri maps to connection packages": "Adaugă hărți Google și Esri în pachetele de conectare",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Hărțile apar în lista de imagini din ATAK și WinTAK. Dispozitivele le încarcă de la Google și Esri, deci au nevoie de internet."
 }

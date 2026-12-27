@@ -22,6 +22,8 @@ detect_os() {
 
 detect_arch() {
 	m="$(uname -m)"
+	# NetBSD names the family of boards there and the processor only with -p.
+	if [ "$m" = evbarm ]; then m="$(uname -p)"; fi
 	case "$m" in
 		x86_64 | amd64) echo amd64 ;;
 		aarch64 | arm64 | armv8*) echo arm64 ;;
@@ -67,7 +69,7 @@ download() {
 	fi
 }
 
-sha256() {
+checksum_of() {
 	if have sha256sum; then
 		sha256sum "$1" | awk '{print $1}'
 	elif have shasum; then
@@ -86,22 +88,8 @@ latest_tag() {
 	tmpjson="$WORK/releases.json"
 	if download "$api" "$tmpjson" 2>/dev/null; then
 		tag="$(grep -o "\"tag_name\": *\"${TAG_PREFIX}[^\"]*\"" "$tmpjson" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')"
-		if [ -n "$tag" ]; then
-			echo "$tag"
-			return
-		fi
+		echo "$tag"
 	fi
-	# The API is rate limited, so fall back to the tag the latest release page redirects to.
-	page="https://github.com/$REPO/releases/latest"
-	loc=""
-	if have curl; then
-		loc="$(curl -fsSIL --retry 3 --connect-timeout 20 -o /dev/null -w '%{url_effective}' "$page" 2>/dev/null || true)"
-	elif have wget; then
-		loc="$(wget -S --spider -T 30 "$page" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tail -n 1 | tr -d '\r')"
-	fi
-	case "$loc" in
-		*/tag/"$TAG_PREFIX"*) echo "${loc##*/tag/}" ;;
-	esac
 }
 
 make_workdir() {
@@ -154,28 +142,30 @@ main() {
 		else
 			TAG="$(latest_tag || true)"
 		fi
+		asset="golangtakserver-$OS-$ARCH"
 		if [ -n "$TAG" ]; then
-			asset="golangtakserver-$OS-$ARCH"
 			base="https://github.com/$REPO/releases/download/$TAG"
 			say "Downloading GolangTAKServer ${TAG#"$TAG_PREFIX"} for $OS/$ARCH"
-			if download "$base/$asset" "$WORK/golangtakserver" && download "$base/SHA256SUMS" "$WORK/SHA256SUMS"; then
-				want="$(awk -v a="$asset" '{n = $2; sub(/^\*/, "", n); if (n == a) { print $1; exit } }' "$WORK/SHA256SUMS")"
-				got="$(sha256 "$WORK/golangtakserver")"
-				if [ -z "$want" ]; then
-					die "no checksum published for $asset"
-				fi
-				if [ -n "$got" ] && [ "$got" != "$want" ]; then
-					die "checksum mismatch for $asset (expected $want, got $got)"
-				fi
-				[ -n "$got" ] || say "No SHA-256 tool found; skipping checksum verification"
-				chmod +x "$WORK/golangtakserver"
-				BIN="$WORK/golangtakserver"
-			else
-				say "Download failed."
-				rm -f "$WORK/golangtakserver"
-			fi
 		else
-			say "Could not find a GolangTAKServer release."
+			# GitHub answers only 60 lookups an hour from one address, but always serves the files of the latest release.
+			base="https://github.com/$REPO/releases/latest/download"
+			say "Downloading the latest GolangTAKServer for $OS/$ARCH"
+		fi
+		if download "$base/$asset" "$WORK/golangtakserver" && download "$base/SHA256SUMS" "$WORK/SHA256SUMS"; then
+			want="$(awk -v a="$asset" '{n = $2; sub(/^\*/, "", n); if (n == a) { print $1; exit } }' "$WORK/SHA256SUMS")"
+			got="$(checksum_of "$WORK/golangtakserver")"
+			if [ -z "$want" ]; then
+				die "no checksum published for $asset"
+			fi
+			if [ -n "$got" ] && [ "$got" != "$want" ]; then
+				die "checksum mismatch for $asset (expected $want, got $got)"
+			fi
+			[ -n "$got" ] || say "No SHA-256 tool found; skipping checksum verification"
+			chmod +x "$WORK/golangtakserver"
+			BIN="$WORK/golangtakserver"
+		else
+			say "Download failed."
+			rm -f "$WORK/golangtakserver"
 		fi
 	fi
 

@@ -1838,5 +1838,8 @@
  "user already exists": "Notandinn er þegar til",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Nöfn mega innihalda bókstafi, tölustafi, '.', '_' og '-' (1-64 stafir)",
  "Running in a container: pull the new image and recreate the container instead.": "Keyrir í gámi: sæktu í staðinn nýju myndina og búðu gáminn til aftur.",
- "This is a development build, so it does not update itself.": "Þetta er þróunarútgáfa og uppfærir sig því ekki sjálf."
+ "This is a development build, so it does not update itself.": "Þetta er þróunarútgáfa og uppfærir sig því ekki sjálf.",
+ "Maps for devices": "Kort fyrir tæki",
+ "Add Google and Esri maps to connection packages": "Bæta kortum frá Google og Esri við tengipakka",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Kortin birtast í myndalista ATAK og WinTAK. Tækin sækja þau frá Google og Esri og þurfa því internet."
 }

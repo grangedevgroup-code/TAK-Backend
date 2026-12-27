@@ -1838,5 +1838,8 @@
  "user already exists": "このユーザーはすでに存在します",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "名前に使えるのは英字、数字、'.'、'_'、'-' です (1-64 文字)",
  "Running in a container: pull the new image and recreate the container instead.": "コンテナー内で実行中です。代わりに新しいイメージを取得し、コンテナーを作り直してください。",
- "This is a development build, so it does not update itself.": "これは開発ビルドのため、自動では更新されません。"
+ "This is a development build, so it does not update itself.": "これは開発ビルドのため、自動では更新されません。",
+ "Maps for devices": "端末用の地図",
+ "Add Google and Esri maps to connection packages": "接続パッケージに Google と Esri の地図を追加",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "地図は ATAK と WinTAK の画像一覧に表示されます。端末は Google と Esri から読み込むため、インターネット接続が必要です。"
 }

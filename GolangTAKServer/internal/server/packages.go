@@ -268,6 +268,7 @@ func (s *Server) BuildPackage(kind PackageKind, user, host string) ([]byte, stri
 		[]string{"cot_streams", "com.atakmap.app_preferences"},
 	)
 	entries = append([]zipEntry{{Name: "certs/" + prefName, Data: []byte(pref)}}, entries...)
+	entries = append(entries, s.mapSourceEntries()...)
 	var names []string
 	for _, e := range entries {
 		names = append(names, e.Name)
@@ -331,6 +332,9 @@ func (s *Server) buildProfile(r *http.Request, enrollment bool, secago int64) ([
 	entries := []zipEntry{{Name: folder + "/preference.pref", Data: []byte(pref)}, {Name: trustPath, Data: trust}}
 	for _, f := range profiles.files {
 		entries = append(entries, zipEntry{Name: folder + "/" + f.Name, Data: f.Data, Path: f.Path})
+	}
+	if enrollment {
+		entries = append(entries, s.mapSourceEntries()...)
 	}
 	var names []string
 	for _, e := range entries {

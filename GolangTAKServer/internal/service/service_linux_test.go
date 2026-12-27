@@ -241,3 +241,45 @@ func TestServiceWithoutManager(t *testing.T) {
 		t.Error("only Windows starts programs as a service")
 	}
 }
+
+// A supervisor that cron started at boot left no PID file up to 1.6.6, and the server ran on after stop and uninstall.
+func TestASupervisorWithoutRecordIsFoundAndStopped(t *testing.T) {
+	if !testroot.Enter(t) {
+		return
+	}
+	testroot.Tools(t, map[string]string{"pgrep": `exec /usr/bin/pgrep "$@"`})
+	c := rootConfig(t)
+	keepsItsName := "#!/bin/bash\nexec -a \"$0 $*\" /usr/bin/sleep 60\n"
+	if err := os.WriteFile(c.Executable, []byte(keepsItsName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start(c); err != nil {
+		t.Fatal(err)
+	}
+	forget := func() int {
+		t.Helper()
+		if err := os.Remove(PIDFile(c)); err != nil {
+			t.Fatal(err)
+		}
+		if !WaitFor(c, StatusRunning, 5*time.Second) {
+			t.Fatal("the running supervisor is not found")
+		}
+		return supervisorPID(c)
+	}
+	first := forget()
+	if err := Restart(c); err != nil {
+		t.Fatal(err)
+	}
+	if second := forget(); second == first {
+		t.Error("a restart left the old supervisor running")
+	}
+	if err := Stop(c); err != nil {
+		t.Fatal(err)
+	}
+	if !WaitFor(c, StatusStopped, 5*time.Second) {
+		t.Error("the supervisor runs on after stop")
+	}
+	if err := RecordSupervisor(c); err != nil || supervisorPID(c) != os.Getpid() {
+		t.Errorf("a supervisor that records itself is found as process %d (%v)", supervisorPID(c), err)
+	}
+}

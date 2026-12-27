@@ -1838,5 +1838,8 @@
  "user already exists": "Përdoruesi ekziston tashmë",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Emrat mund të përmbajnë shkronja, shifra, '.', '_' dhe '-' (1-64 karaktere)",
  "Running in a container: pull the new image and recreate the container instead.": "Po funksionon në një kontejner: në vend të kësaj, shkarkoni imazhin e ri dhe krijojeni sërish kontejnerin.",
- "This is a development build, so it does not update itself.": "Ky është një version zhvillimi, ndaj nuk përditësohet vetë."
+ "This is a development build, so it does not update itself.": "Ky është një version zhvillimi, ndaj nuk përditësohet vetë.",
+ "Maps for devices": "Harta për pajisjet",
+ "Add Google and Esri maps to connection packages": "Shto hartat e Google dhe Esri te paketat e lidhjes",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Hartat shfaqen në listën e pamjeve të ATAK dhe WinTAK. Pajisjet i ngarkojnë nga Google dhe Esri, prandaj u duhet internet."
 }

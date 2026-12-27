@@ -1838,5 +1838,8 @@
  "user already exists": "A felhasználó már létezik",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "A nevek betűket, számokat, '.', '_' és '-' karaktert tartalmazhatnak (1-64 karakter)",
  "Running in a container: pull the new image and recreate the container instead.": "Konténerben fut: helyette töltsd le az új image-et, és hozd létre újra a konténert.",
- "This is a development build, so it does not update itself.": "Ez fejlesztői változat, ezért nem frissíti magát."
+ "This is a development build, so it does not update itself.": "Ez fejlesztői változat, ezért nem frissíti magát.",
+ "Maps for devices": "Térképek az eszközöknek",
+ "Add Google and Esri maps to connection packages": "Google- és Esri-térképek hozzáadása a kapcsolati csomagokhoz",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "A térképek az ATAK és a WinTAK képlistájában jelennek meg. Az eszközök a Google-tól és az Esritől töltik be őket, ezért internet kell hozzájuk."
 }

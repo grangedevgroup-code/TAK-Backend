@@ -1838,5 +1838,8 @@
  "user already exists": "Uporabnik že obstaja",
  "names may use letters, digits, '.', '_' and '-' (1-64 characters)": "Imena lahko vsebujejo črke, števke, '.', '_' in '-' (1-64 znakov)",
  "Running in a container: pull the new image and recreate the container instead.": "Teče v vsebniku: namesto tega prenesite novo sliko in znova ustvarite vsebnik.",
- "This is a development build, so it does not update itself.": "To je razvojna različica, zato se ne posodablja sama."
+ "This is a development build, so it does not update itself.": "To je razvojna različica, zato se ne posodablja sama.",
+ "Maps for devices": "Zemljevidi za naprave",
+ "Add Google and Esri maps to connection packages": "Dodaj zemljevide Google in Esri v pakete za povezavo",
+ "The maps appear in the imagery list of ATAK and WinTAK. Devices load them from Google and Esri, so they need internet.": "Zemljevidi so na seznamu posnetkov v programih ATAK in WinTAK. Naprave jih nalagajo iz storitev Google in Esri, zato potrebujejo internet."
 }
